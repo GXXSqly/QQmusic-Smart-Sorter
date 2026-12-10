@@ -16,6 +16,7 @@ from .prompts import (
     serialize_songs_for_prompt,
     to_music_profile,
 )
+from .retry import async_retry_with_backoff, is_retryable_api_error
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*(\{.*?\})\s*```", re.DOTALL)
 
@@ -33,6 +34,8 @@ class OpenAICompatibleProvider(FeatureProvider):
         model: str,
         embedding_model: str | None = None,
         batch_size: int = 12,
+        max_retries: int = 3,
+        retry_base_delay: float = 1.0,
     ) -> None:
         if not base_url:
             raise ValueError("QMSS_OPENAI_BASE_URL must be configured for `openai_compatible` mode.")
@@ -43,6 +46,8 @@ class OpenAICompatibleProvider(FeatureProvider):
         self._model = model
         self._embedding_model = (embedding_model or "").strip()
         self._batch_size = max(1, batch_size)
+        self._max_retries = max(0, max_retries)
+        self._retry_base_delay = max(0.0, retry_base_delay)
         # Local servers (Strata / Ollama) often accept a dummy key when auth is disabled
         self._client = AsyncOpenAI(
             base_url=base_url,
@@ -69,8 +74,10 @@ class OpenAICompatibleProvider(FeatureProvider):
 
         schema_hint = (
             '输出严格 JSON 对象，格式为：{"profiles":[{"song_id":123,"primary_genre":"...",'
-            '"sub_genre":"...","instrumentation":"...","energy":5.5,"valence":6.0,'
-            '"tempo_feel":5.0,"acousticness":4.5,"vibe_summary":"..."}]}，不要输出多余说明文字。'
+            '"sub_genre":"...","instrumentation":"...","detected_version":"original",'
+            '"energy":5.5,"valence":6.0,"tempo_feel":5.0,"acousticness":4.5,"vibe_summary":"..."}]}，'
+            "其中 detected_version 仅限 original|live_original|live_cover|live_collab|cover|remix|acoustic|instrumental，"
+            "不要输出多余说明文字。"
         )
 
         for start in range(0, len(songs), self._batch_size):
@@ -99,18 +106,43 @@ class OpenAICompatibleProvider(FeatureProvider):
             {"role": "user", "content": user_prompt},
         ]
         try:
-            resp = await self._client.chat.completions.create(
-                model=self._model,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=0.2,
-                response_format={"type": "json_object"},
+            resp = await async_retry_with_backoff(
+                lambda: self._client.chat.completions.create(
+                    model=self._model,
+                    messages=messages,  # type: ignore[arg-type]
+                    temperature=0.2,
+                    response_format={"type": "json_object"},
+                ),
+                max_retries=self._max_retries,
+                base_delay=self._retry_base_delay,
+                op_name=f"openai.chat.completions({self._model})",
             )
-        except Exception:
-            # Fallback for local endpoints that reject `response_format`
-            resp = await self._client.chat.completions.create(
-                model=self._model,
-                messages=messages,  # type: ignore[arg-type]
-                temperature=0.2,
+        except Exception as exc:
+            # Only fall back when the server rejects `response_format` (e.g. local Ollama/Strata 400/422),
+            # never on auth errors (401/403) or exhausted transient errors (429/5xx).
+            status = getattr(exc, "status_code", None)
+            msg = str(exc).lower()
+            is_format_unsupported = (
+                not is_retryable_api_error(exc)
+                and status not in {401, 403, 404}
+                and (
+                    status in {400, 422}
+                    or "response_format" in msg
+                    or "json_object" in msg
+                    or "unsupported" in msg
+                )
+            )
+            if not is_format_unsupported:
+                raise
+            resp = await async_retry_with_backoff(
+                lambda: self._client.chat.completions.create(
+                    model=self._model,
+                    messages=messages,  # type: ignore[arg-type]
+                    temperature=0.2,
+                ),
+                max_retries=self._max_retries,
+                base_delay=self._retry_base_delay,
+                op_name=f"openai.chat.completions.fallback({self._model})",
             )
         return (resp.choices[0].message.content or "").strip()
 
@@ -135,9 +167,14 @@ class OpenAICompatibleProvider(FeatureProvider):
         chunk_size = 32
         for start in range(0, len(texts), chunk_size):
             batch_texts = list(texts[start : start + chunk_size])
-            resp = await self._client.embeddings.create(
-                model=self._embedding_model,
-                input=batch_texts,
+            resp = await async_retry_with_backoff(
+                lambda bt=batch_texts: self._client.embeddings.create(
+                    model=self._embedding_model,
+                    input=bt,
+                ),
+                max_retries=self._max_retries,
+                base_delay=self._retry_base_delay,
+                op_name=f"openai.embeddings({self._embedding_model})",
             )
             for item in sorted(resp.data, key=lambda d: d.index):
                 vectors.append(list(item.embedding))

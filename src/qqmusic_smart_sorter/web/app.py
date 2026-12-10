@@ -209,6 +209,10 @@ class UndoSnapshotRequest(BaseModel):
     allow_diff: bool = False
 
 
+class RefreshVersionsRequest(BaseModel):
+    provider: AIProviderMode | None = None
+
+
 class DiffPatrolRequest(BaseModel):
     active_dirid: int | None = None
 
@@ -989,7 +993,12 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
                     prog.total = len(missing_ai)
                     prog.message = f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量..."
                     new_profiles = await provider.enrich_profiles(missing_ai)
-                    db.upsert_profiles(new_profiles, provider_key)
+                    cacheable_profiles = [
+                        p
+                        for p in new_profiles
+                        if not native_map[p.song_id].fetch_degraded
+                    ]
+                    db.upsert_profiles(cacheable_profiles, provider_key)
                     for p in new_profiles:
                         profile_map[p.song_id] = p
 
@@ -1328,6 +1337,29 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
             )
         return {"dirid": dirid, "title": ctx.title, "comparisons": comparisons}
 
+    async def _latch_cloud_update_time(
+        client: SafeQQMusicClient,
+        dirid: int,
+        *,
+        fallback: int = 0,
+    ) -> int:
+        """Query cloud playlist catalog once after write-back to latch exact post-write `update_time`."""
+        try:
+            playlists = await client.list_created_playlists()
+            valid_pls = [p for p in playlists if not p.invalid]
+            with SongCacheDB(db_path) as db_cat:
+                db_cat.save_playlist_catalog(
+                    [(p.dirid, p.id, p.title, p.songnum, p.update_time) for p in valid_pls]
+                )
+                saved_cat = db_cat.load_playlist_catalog()
+            state._catalog_by_dirid = {p.dirid: p for p in saved_cat}
+            matched_pl = state._catalog_by_dirid.get(dirid)
+            if matched_pl is not None and matched_pl.cloud_update_time > 0:
+                return matched_pl.cloud_update_time
+        except Exception:
+            pass
+        return fallback
+
     @app.post("/api/playlists/{dirid}/apply")
     async def apply_sort(dirid: int, req: ApplySortRequest) -> dict[str, Any]:
         ctx = state.loaded.get(dirid)
@@ -1363,6 +1395,17 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
             if live_pairs == target_pairs:
                 live_ids = [s.id for s in live_songs]
                 live_metas = [TrackMeta.from_song(s) for s in live_songs]
+                known_ut = 0
+                cat_item = state._catalog_by_dirid.get(ctx.dirid)
+                if cat_item is not None and cat_item.cloud_update_time > 0:
+                    known_ut = cat_item.cloud_update_time
+                with SongCacheDB(db_path) as db:
+                    if known_ut <= 0:
+                        prev_cache = db.load_playlist_tracks_cache(ctx.dirid)
+                        if prev_cache is not None and prev_cache.cloud_update_time > 0:
+                            known_ut = prev_cache.cloud_update_time
+                if known_ut <= 0:
+                    known_ut = await _latch_cloud_update_time(client, ctx.dirid, fallback=0)
                 with SongCacheDB(db_path) as db:
                     db.save_playlist_state(
                         dirid=ctx.dirid,
@@ -1376,6 +1419,7 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
                         title=ctx.title,
                         declared_total=detail_resp.total,
                         tracks=[t.to_dict() for t in live_metas],
+                        cloud_update_time=known_ut,
                     )
                 ctx.tracks = live_metas
                 ctx.anchor_song_ids = live_ids
@@ -1385,6 +1429,7 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
                 return {
                     "ok": True,
                     "changed": False,
+                    "cloud_update_time": known_ut,
                     "message": "云端顺序已与目标完全一致，已更新本地基线（新歌标识已归档）。",
                 }
 
@@ -1437,7 +1482,9 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
             expected_ids = [t.song_id for t in reordered_tracks]
             verified = verified_ids == expected_ids
 
+            latched_ut = 0
             if verified:
+                latched_ut = await _latch_cloud_update_time(client, ctx.dirid, fallback=0)
                 verified_metas = [TrackMeta.from_song(s) for s in verified_songs]
                 with SongCacheDB(db_path) as db:
                     db.save_playlist_state(
@@ -1452,6 +1499,7 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
                         title=ctx.title,
                         declared_total=verified_detail.total,
                         tracks=[t.to_dict() for t in verified_metas],
+                        cloud_update_time=latched_ut,
                     )
                 # Update session baseline to reflect new cloud order cleanly
                 ctx.tracks = verified_metas
@@ -1469,6 +1517,7 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
                 "snapshot_id": snapshot.snapshot_id,
                 "verified_count": len(verified_ids),
                 "total": len(expected_ids),
+                "cloud_update_time": latched_ut,
                 "message": (
                     f"已同步至 QQ 音乐云端并回读验证一致（{len(verified_ids)}/{len(expected_ids)}）！"
                     if verified
@@ -1482,16 +1531,71 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
         version: str = Query(default=""),
         limit: int = Query(default=300, ge=1, le=1000),
     ) -> dict[str, Any]:
+        default_provider_key: str | None = None
+        try:
+            default_provider_key = create_provider(cfg).cache_key
+        except Exception:
+            default_provider_key = None
+
         with SongCacheDB(db_path) as db:
             songs = db.list_cached_songs(search=q, version_filter=version, limit=limit)
             stats = db.stats()
             size_bytes = db.db_size_bytes()
             resolved_db_path = str(db.db_path.resolve())
+            missing_ver_count = db.count_profiles_missing_version(default_provider_key)
         return {
             "songs": songs,
             "stats": stats,
             "db_path": resolved_db_path,
             "db_size_kb": round(size_bytes / 1024.0, 1),
+            "missing_version_count": missing_ver_count,
+            "default_provider_key": default_provider_key or "",
+        }
+
+    @app.post("/api/cache/refresh_versions")
+    async def refresh_missing_versions(
+        req: RefreshVersionsRequest | None = None,
+    ) -> dict[str, Any]:
+        override_mode = req.provider if req is not None else None
+        try:
+            provider = create_provider(cfg, override_mode=override_mode)
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+        provider_key = provider.cache_key
+        if provider_key.startswith("native_only"):
+            raise HTTPException(
+                status_code=400,
+                detail="无 API Key 原生模式不支持 AI 版本识别补全，请切换至 Gemini 或 OpenAI 兼容引擎。",
+            )
+
+        with SongCacheDB(db_path) as db:
+            targets = db.list_natives_missing_version(provider_key)
+            if not targets:
+                return {
+                    "ok": True,
+                    "updated_count": 0,
+                    "provider_key": provider_key,
+                    "remaining_missing": 0,
+                    "message": "当前引擎下的已缓存曲目均已包含 AI 版本识别，无需补全。",
+                }
+
+        refreshed = await provider.enrich_profiles(targets)
+        updated_ids = {p.song_id for p in refreshed}
+        with SongCacheDB(db_path) as db:
+            db.upsert_profiles(refreshed, provider_key)
+            remaining = db.count_profiles_missing_version(provider_key)
+
+        for dirid in list(state.loaded.keys()):
+            if any(t.song_id in updated_ids for t in state.loaded[dirid].tracks):
+                state.loaded.pop(dirid, None)
+
+        return {
+            "ok": True,
+            "updated_count": len(refreshed),
+            "provider_key": provider_key,
+            "remaining_missing": remaining,
+            "message": f"已增量补全 {len(refreshed)} 首旧缓存曲目的 AI 版本识别！",
         }
 
     @app.delete("/api/cache/songs/{song_id}")
@@ -1589,7 +1693,9 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
             )
             actual_ids = [s.id for s in verified]
             matched = actual_ids == [p[0] for p in restore_pairs]
+            latched_ut = 0
             if matched:
+                latched_ut = await _latch_cloud_update_time(client, snapshot.dirid, fallback=0)
                 verified_metas = [TrackMeta.from_song(s) for s in verified]
                 with SongCacheDB(db_path) as db:
                     db.save_playlist_state(
@@ -1604,6 +1710,7 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
                         title=snapshot.playlist_title,
                         declared_total=verified_detail.total,
                         tracks=[t.to_dict() for t in verified_metas],
+                        cloud_update_time=latched_ut,
                     )
                 state.loaded.pop(snapshot.dirid, None)
 
@@ -1611,6 +1718,7 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
                 "ok": matched,
                 "snapshot_id": snapshot.snapshot_id,
                 "playlist_title": snapshot.playlist_title,
+                "cloud_update_time": latched_ut,
                 "message": (
                     f"已将歌单「{snapshot.playlist_title}」还原至快照顺序并回读一致！"
                     if matched

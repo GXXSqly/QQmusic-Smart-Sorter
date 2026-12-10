@@ -328,16 +328,55 @@ def cache(
         help="Filter by version type: original | live | cover | remix | acoustic | instrumental.",
     ),
     limit: int = typer.Option(50, "--limit", "-n", min=1, max=500, help="Max rows to display."),
+    backfill_versions: bool = typer.Option(
+        False,
+        "--backfill-versions",
+        help="Incrementally refresh legacy cached AI profiles that are missing `detected_version`.",
+    ),
+    provider: Annotated[
+        AIProviderMode | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="Optional AI provider override when using `--backfill-versions`.",
+        ),
+    ] = None,
 ) -> None:
     """Inspect all songs currently cached in local SQLite (`data/songs_profile.db`)."""
+    from .providers import create_provider
     from .storage import SongCacheDB
 
     settings = get_settings()
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+    db_path = settings.data_dir / "songs_profile.db"
+
+    if backfill_versions:
+        try:
+            ai_provider = create_provider(settings, override_mode=provider)
+            if ai_provider.cache_key.startswith("native_only"):
+                raise ValueError("无 API Key 原生模式不支持 AI 版本识别补全，请使用 Gemini 或 OpenAI 兼容引擎。")
+            with SongCacheDB(db_path) as db:
+                targets = db.list_natives_missing_version(ai_provider.cache_key)
+            if not targets:
+                console.print(f"[green]引擎 {ai_provider.cache_key} 下的所有缓存均已包含 AI 版本识别，无需补全。[/green]")
+            else:
+                console.print(
+                    f"正在使用 [bold cyan]{ai_provider.cache_key}[/bold cyan] 增量补全 "
+                    f"[bold]{len(targets)}[/bold] 首旧缓存曲目的 AI 版本识别..."
+                )
+                refreshed = asyncio.run(ai_provider.enrich_profiles(targets))
+                with SongCacheDB(db_path) as db:
+                    db.upsert_profiles(refreshed, ai_provider.cache_key)
+                console.print(f"[bold green]✅ 已成功补全 {len(refreshed)} 首曲目的 AI 版本识别！[/bold green]")
+        except Exception as exc:
+            console.print(f"[bold red]增量补全版本识别失败：[/bold red]{exc}")
+            raise typer.Exit(code=1) from exc
+
+    with SongCacheDB(db_path) as db:
         items = db.list_cached_songs(search=search, version_filter=version, limit=limit)
         stats = db.stats()
         size_kb = db.db_size_bytes() / 1024.0
-        db_path = db.db_path.resolve()
+        resolved_db_path = db.db_path.resolve()
+        missing_ver_cnt = db.count_profiles_missing_version()
 
     table = Table(
         title=f"本地 SQLite 已缓存歌曲库（共 {stats['native_songs']} 首 · 显示 {len(items)} 首）",
@@ -369,7 +408,14 @@ def cache(
         )
 
     console.print(table)
-    console.print(f"[dim]缓存文件：{db_path}（{size_kb:.1f} KB）| AI 画像条数：{stats['ai_profiles']}[/dim]")
+    console.print(
+        f"[dim]缓存文件：{resolved_db_path}（{size_kb:.1f} KB）| AI 画像条数：{stats['ai_profiles']}[/dim]"
+    )
+    if missing_ver_cnt > 0:
+        console.print(
+            f"[yellow]提示：检测到 {missing_ver_cnt} 条旧缓存缺少 AI 细粒度版本识别，"
+            "可运行 `qmss cache --backfill-versions` 一键按需补全。[/yellow]"
+        )
 
 
 @app.command()

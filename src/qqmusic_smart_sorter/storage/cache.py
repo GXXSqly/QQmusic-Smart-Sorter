@@ -147,11 +147,19 @@ class SongCacheDB:
         ).fetchall()
         return {int(row[0]): SongNativeFeatures.model_validate_json(row[1]) for row in rows}
 
-    def upsert_native(self, features: Sequence[SongNativeFeatures]) -> None:
+    def upsert_native(
+        self,
+        features: Sequence[SongNativeFeatures],
+        *,
+        skip_degraded: bool = True,
+    ) -> int:
         if not features:
-            return
+            return 0
+        eligible = [f for f in features if not (skip_degraded and f.fetch_degraded)]
+        if not eligible:
+            return 0
         now = _utc_now_iso()
-        rows = [(f.song_id, f.model_dump_json(), now) for f in features]
+        rows = [(f.song_id, f.model_dump_json(), now) for f in eligible]
         self._conn.executemany(
             """
             INSERT INTO songs_native (song_id, payload_json, updated_at)
@@ -163,6 +171,7 @@ class SongCacheDB:
             rows,
         )
         self._conn.commit()
+        return len(rows)
 
     # --- AI / Native structured profiles + embeddings ---
 
@@ -375,6 +384,47 @@ class SongCacheDB:
 
         return items
 
+    def list_natives_missing_version(self, provider_key: str) -> list[SongNativeFeatures]:
+        """Return native features for songs whose cached AI profile under `provider_key` lacks `detected_version`."""
+        if provider_key.startswith("native_only"):
+            return []
+        rows = self._conn.execute(
+            """
+            SELECT p.song_id, p.payload_json, n.payload_json
+            FROM songs_profile AS p
+            INNER JOIN songs_native AS n ON n.song_id = p.song_id
+            WHERE p.provider_key = ?
+            ORDER BY p.updated_at ASC
+            """,
+            (provider_key,),
+        ).fetchall()
+        missing: list[SongNativeFeatures] = []
+        for _sid, pjson, njson in rows:
+            prof = SongMusicProfile.model_validate_json(pjson)
+            if prof.needs_version_backfill:
+                missing.append(SongNativeFeatures.model_validate_json(njson))
+        return missing
+
+    def count_profiles_missing_version(self, provider_key: str | None = None) -> int:
+        """Count cached AI profiles missing `detected_version` (all AI providers if `provider_key` is None)."""
+        if provider_key is not None:
+            if provider_key.startswith("native_only"):
+                return 0
+            rows = self._conn.execute(
+                "SELECT payload_json FROM songs_profile WHERE provider_key = ?",
+                (provider_key,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM songs_profile WHERE provider_key NOT LIKE 'native_only%'"
+            ).fetchall()
+        count = 0
+        for (pjson,) in rows:
+            prof = SongMusicProfile.model_validate_json(pjson)
+            if prof.needs_version_backfill:
+                count += 1
+        return count
+
     def delete_song_cache(self, song_id: int) -> bool:
         """Delete both native signals and AI profiles for one song so it can be re-analyzed."""
         cur1 = self._conn.execute("DELETE FROM songs_native WHERE song_id = ?", (song_id,))
@@ -491,6 +541,35 @@ class SongCacheDB:
             )
             for row in rows
         }
+
+    def update_playlist_catalog_entry(
+        self,
+        *,
+        dirid: int,
+        cloud_update_time: int,
+        songnum: int | None = None,
+    ) -> None:
+        """Update cached catalog timestamp (and optional songnum) after a cloud write-back."""
+        now = _utc_now_iso()
+        if songnum is not None:
+            self._conn.execute(
+                """
+                UPDATE playlist_catalog
+                SET cloud_update_time = ?, songnum = ?, updated_at = ?
+                WHERE dirid = ?
+                """,
+                (int(cloud_update_time), int(songnum), now, int(dirid)),
+            )
+        else:
+            self._conn.execute(
+                """
+                UPDATE playlist_catalog
+                SET cloud_update_time = ?, updated_at = ?
+                WHERE dirid = ?
+                """,
+                (int(cloud_update_time), now, int(dirid)),
+            )
+        self._conn.commit()
 
     def invalidate_playlist_tracks_cache(self, dirid: int) -> None:
         self._conn.execute("DELETE FROM playlist_tracks_cache WHERE dirid = ?", (int(dirid),))

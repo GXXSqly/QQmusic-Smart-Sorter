@@ -387,6 +387,7 @@ async def sort_playlist_workflow(
                 ) as progress:
                     task_id = progress.add_task("拉取 QQ 音乐原生信号", total=len(missing_native_songs))
                     fetched_batch: list[SongNativeFeatures] = []
+                    degraded_native_count = 0
                     for s in missing_native_songs:
                         feat = await client.fetch_song_native_features(
                             s,
@@ -394,7 +395,10 @@ async def sort_playlist_workflow(
                             include_lyric=include_lyric,
                         )
                         native_map[s.id] = feat
-                        fetched_batch.append(feat)
+                        if feat.fetch_degraded:
+                            degraded_native_count += 1
+                        else:
+                            fetched_batch.append(feat)
                         # Persist incrementally every 5 tracks so interrupted runs never lose work
                         if len(fetched_batch) >= 5:
                             db.upsert_native(fetched_batch)
@@ -402,6 +406,11 @@ async def sort_playlist_workflow(
                         progress.advance(task_id)
                     if fetched_batch:
                         db.upsert_native(fetched_batch)
+                    if degraded_native_count > 0:
+                        console.print(
+                            f"[yellow]⚠ 有 {degraded_native_count} 首歌曲的原生信号抓取遇到瞬时网络/限流异常，"
+                            "已跳过写入永久缓存，下次运行时将自动重试补齐。[/yellow]"
+                        )
 
             ordered_natives = [native_map[s.id] for s in songs]
 
@@ -421,7 +430,10 @@ async def sort_playlist_workflow(
                     "生成结构化音乐画像与语义向量（脱敏文本元数据，绝不发送 Cookie）..."
                 )
                 new_profiles = await provider.enrich_profiles(missing_ai_natives)
-                db.upsert_profiles(new_profiles, provider_key)
+                cacheable_profiles = [
+                    p for p in new_profiles if not native_map[p.song_id].fetch_degraded
+                ]
+                db.upsert_profiles(cacheable_profiles, provider_key)
                 for prof in new_profiles:
                     profile_map[prof.song_id] = prof
 
@@ -760,7 +772,10 @@ async def compare_playlist_workflow(
             if missing_ai:
                 console.print(f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌曲生成画像...")
                 new_profiles = await provider.enrich_profiles(missing_ai)
-                db.upsert_profiles(new_profiles, provider_key)
+                cacheable_profiles = [
+                    p for p in new_profiles if not native_map[p.song_id].fetch_degraded
+                ]
+                db.upsert_profiles(cacheable_profiles, provider_key)
                 for p in new_profiles:
                     profile_map[p.song_id] = p
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -36,10 +38,25 @@ def parse_login_type(method: str) -> QRLoginType:
 
 
 def _open_image_viewer(image_path: Path) -> bool:
-    """Open the saved QR image in the OS default image viewer so it is easy to scan."""
+    """Open the saved QR image in the OS default image viewer (Windows / macOS / Linux)."""
     try:
         if sys.platform.startswith("win"):
             os.startfile(str(image_path))  # type: ignore[attr-defined]
+            return True
+        if sys.platform == "darwin":
+            subprocess.Popen(
+                ["open", str(image_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return True
+        xdg_open = shutil.which("xdg-open")
+        if xdg_open:
+            subprocess.Popen(
+                [xdg_open, str(image_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             return True
     except OSError:
         return False

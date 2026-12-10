@@ -7,7 +7,20 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
 
-from .base import SongMusicProfile, SongNativeFeatures
+from .base import CURRENT_PROFILE_SCHEMA_VERSION, SongMusicProfile, SongNativeFeatures
+
+VALID_AI_DETECTED_VERSIONS: frozenset[str] = frozenset(
+    {
+        "original",
+        "live_original",
+        "live_cover",
+        "live_collab",
+        "cover",
+        "remix",
+        "acoustic",
+        "instrumental",
+    }
+)
 
 SYSTEM_INSTRUCTION = """You are a senior musicologist, A&R curator, and professional DJ specializing in
 Mandopop, Cantopop, J-Pop, K-Pop, Western Pop/Rock/R&B/Electronic/Indie, ACG, and Instrumental soundtracks.
@@ -50,7 +63,7 @@ class SongProfileItemSchema(BaseModel):
     sub_genre: str = Field(description="更细分的子风格，例如：校园民谣吉他、复古放克迪斯科、英伦另类摇滚")
     instrumentation: str = Field(description="主要乐器与编曲质感，例如：木吉他+弦乐、合成器+放克贝斯、钢琴独奏")
     detected_version: str = Field(
-        default="original",
+        default="",
         description="精确版本标识，仅限: original | live_original | live_cover | live_collab | cover | remix | acoustic | instrumental",
     )
     energy: float = Field(ge=0.0, le=10.0, description="能量/激昂度 0-10")
@@ -101,16 +114,19 @@ def serialize_songs_for_prompt(songs: Sequence[SongNativeFeatures]) -> str:
 
 def to_music_profile(item: SongProfileItemSchema, provider_tag: str) -> SongMusicProfile:
     """Convert strict schema item to `SongMusicProfile`."""
+    raw_version = (item.detected_version or "").strip().lower()
+    normalized_version = raw_version if raw_version in VALID_AI_DETECTED_VERSIONS else ""
     return SongMusicProfile(
         song_id=item.song_id,
         primary_genre=item.primary_genre.strip(),
         sub_genre=item.sub_genre.strip(),
         instrumentation=item.instrumentation.strip(),
-        detected_version=item.detected_version.strip().lower(),
+        detected_version=normalized_version,
         energy=round(max(0.0, min(10.0, float(item.energy))), 2),
         valence=round(max(0.0, min(10.0, float(item.valence))), 2),
         tempo_feel=round(max(0.0, min(10.0, float(item.tempo_feel))), 2),
         acousticness=round(max(0.0, min(10.0, float(item.acousticness))), 2),
         vibe_summary=item.vibe_summary.strip(),
         provider_tag=provider_tag,
+        profile_schema_version=CURRENT_PROFILE_SCHEMA_VERSION,
     )

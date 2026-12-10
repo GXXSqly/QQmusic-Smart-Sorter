@@ -13,6 +13,8 @@ from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
 
+CURRENT_PROFILE_SCHEMA_VERSION = 2
+
 
 class SongNativeFeatures(BaseModel):
     """Sanitized song metadata & QQ Music native signals (NEVER includes account cookies)."""
@@ -36,6 +38,8 @@ class SongNativeFeatures(BaseModel):
     similar_song_ids: list[int] = Field(default_factory=list)
     related_playlist_titles: list[str] = Field(default_factory=list)
     lyric_snippet: str = ""
+    fetch_degraded: bool = False
+    fetch_errors: list[str] = Field(default_factory=list)
 
     @property
     def release_year(self) -> int | None:
@@ -58,8 +62,18 @@ class SongMusicProfile(BaseModel):
     acousticness: float = Field(default=5.0, ge=0.0, le=10.0)
     vibe_summary: str = ""
     provider_tag: str = ""
+    profile_schema_version: int = 1
     embedding: list[float] = Field(default_factory=list)
     embedding_model: str = ""
+
+    @property
+    def needs_version_backfill(self) -> bool:
+        """True if this AI profile predates `detected_version` schema support."""
+        if self.provider_tag.startswith("native_only"):
+            return False
+        return (not self.detected_version) or (
+            self.profile_schema_version < CURRENT_PROFILE_SCHEMA_VERSION
+        )
 
     def embedding_input_text(self, native: SongNativeFeatures | None = None) -> str:
         """Build a concise, rich musical description string for semantic embedding."""

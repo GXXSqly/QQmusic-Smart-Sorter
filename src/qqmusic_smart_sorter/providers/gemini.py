@@ -15,6 +15,7 @@ from .prompts import (
     serialize_songs_for_prompt,
     to_music_profile,
 )
+from .retry import async_retry_with_backoff
 
 
 class GeminiProvider(FeatureProvider):
@@ -34,6 +35,8 @@ class GeminiProvider(FeatureProvider):
         thinking_level: str = "LOW",
         embedding_dim: int = 768,
         batch_size: int = 16,
+        max_retries: int = 3,
+        retry_base_delay: float = 1.0,
     ) -> None:
         self._mode = mode
         self._model = model
@@ -41,6 +44,8 @@ class GeminiProvider(FeatureProvider):
         self._thinking_level = (thinking_level or "").strip().upper()
         self._embedding_dim = embedding_dim
         self._batch_size = max(1, batch_size)
+        self._max_retries = max(0, max_retries)
+        self._retry_base_delay = max(0.0, retry_base_delay)
 
         if mode == "gemini_vertex":
             if not project:
@@ -115,19 +120,29 @@ class GeminiProvider(FeatureProvider):
         }
         if thinking_cfg is not None:
             try:
-                return await self._client.aio.models.generate_content(
-                    model=self._model,
-                    contents=prompt,
-                    config=types.GenerateContentConfig(**base_kwargs, thinking_config=thinking_cfg),
+                return await async_retry_with_backoff(
+                    lambda: self._client.aio.models.generate_content(
+                        model=self._model,
+                        contents=prompt,
+                        config=types.GenerateContentConfig(**base_kwargs, thinking_config=thinking_cfg),
+                    ),
+                    max_retries=self._max_retries,
+                    base_delay=self._retry_base_delay,
+                    op_name=f"gemini.generate_content({self._model})",
                 )
             except Exception as exc:
                 # Gracefully fall back if a user switches .env to a non-thinking model
                 if "thinking" not in str(exc).lower():
                     raise
-        return await self._client.aio.models.generate_content(
-            model=self._model,
-            contents=prompt,
-            config=types.GenerateContentConfig(**base_kwargs),
+        return await async_retry_with_backoff(
+            lambda: self._client.aio.models.generate_content(
+                model=self._model,
+                contents=prompt,
+                config=types.GenerateContentConfig(**base_kwargs),
+            ),
+            max_retries=self._max_retries,
+            base_delay=self._retry_base_delay,
+            op_name=f"gemini.generate_content({self._model})",
         )
 
     @staticmethod
@@ -148,13 +163,18 @@ class GeminiProvider(FeatureProvider):
         chunk_size = 64
         for start in range(0, len(texts), chunk_size):
             batch_texts = list(texts[start : start + chunk_size])
-            resp = await self._client.aio.models.embed_content(
-                model=self._embedding_model,
-                contents=batch_texts,
-                config=types.EmbedContentConfig(
-                    task_type="SEMANTIC_SIMILARITY",
-                    output_dimensionality=self._embedding_dim,
+            resp = await async_retry_with_backoff(
+                lambda bt=batch_texts: self._client.aio.models.embed_content(
+                    model=self._embedding_model,
+                    contents=bt,
+                    config=types.EmbedContentConfig(
+                        task_type="SEMANTIC_SIMILARITY",
+                        output_dimensionality=self._embedding_dim,
+                    ),
                 ),
+                max_retries=self._max_retries,
+                base_delay=self._retry_base_delay,
+                op_name=f"gemini.embed_content({self._embedding_model})",
             )
             for emb in resp.embeddings or []:
                 vectors.append(list(emb.values or []))

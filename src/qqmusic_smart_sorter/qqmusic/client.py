@@ -3,14 +3,27 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import random
 import re
 import time
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
+from typing import TypeVar
 
-from qqmusic_api import Client, Credential, CredentialRefreshError
+from qqmusic_api import (
+    Client,
+    Credential,
+    CredentialExpiredError,
+    CredentialInvalidError,
+    CredentialRefreshError,
+    HTTPError,
+    LoginAuthExpiredError,
+    NetworkError,
+    RatelimitedError,
+    TimeoutNetworkError,
+)
 from qqmusic_api.models.base import Song
 from qqmusic_api.models.search import SongSearch
 from qqmusic_api.models.songlist import CreateDeleteSonglistResp, GetSonglistDetailResponse
@@ -18,6 +31,24 @@ from qqmusic_api.models.user import UserPlaylistSummary
 from qqmusic_api.modules.search import SearchType
 
 from ..providers.base import SongNativeFeatures
+
+logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
+
+_AUTH_FATAL_ERRORS = (
+    CredentialExpiredError,
+    CredentialInvalidError,
+    LoginAuthExpiredError,
+)
+_TRANSIENT_FETCH_ERRORS = (
+    NetworkError,
+    TimeoutNetworkError,
+    HTTPError,
+    RatelimitedError,
+    TimeoutError,
+    ConnectionError,
+    OSError,
+)
 
 PHASE0_TEST_PLAYLIST_PREFIX = "[QMSS-Phase0-Test]"
 FAVORITES_DIRID = 201
@@ -409,14 +440,65 @@ class SafeQQMusicClient:
         await self._polite_pause()
         return await self.raw.songlist.delete(dirid=dirid)
 
+    async def _call_native_endpoint(
+        self,
+        op_name: str,
+        song_id: int,
+        call: Callable[[], Awaitable[_T]],
+        *,
+        max_retries: int = 1,
+        retry_delay: float = 1.0,
+    ) -> tuple[_T | None, str | None, bool]:
+        """Call one native metadata endpoint, re-raising auth failures and classifying transient errors.
+
+        Returns `(result_or_none, error_message_or_none, is_transient_error)`.
+        """
+        attempts = max(0, int(max_retries))
+        for attempt in range(attempts + 1):
+            try:
+                await self._polite_pause()
+                return (await call(), None, False)
+            except _AUTH_FATAL_ERRORS:
+                raise
+            except _TRANSIENT_FETCH_ERRORS as exc:
+                if attempt < attempts:
+                    wait = retry_delay * (2.0 if isinstance(exc, RatelimitedError) else 1.0)
+                    logger.warning(
+                        "Native endpoint %s failed for song_id=%s (%s: %s); retrying in %.1fs",
+                        op_name,
+                        song_id,
+                        type(exc).__name__,
+                        exc,
+                        wait,
+                    )
+                    if wait > 0.0:
+                        await asyncio.sleep(wait)
+                    continue
+                err = f"{op_name}: {type(exc).__name__}: {exc}"
+                logger.warning("Native endpoint %s transient failure for song_id=%s: %s", op_name, song_id, err)
+                return (None, err, True)
+            except Exception as exc:
+                err = f"{op_name}: {type(exc).__name__}: {exc}"
+                logger.warning("Native endpoint %s failed for song_id=%s: %s", op_name, song_id, err)
+                return (None, err, False)
+        return (None, f"{op_name}: exhausted retries", True)
+
     async def fetch_song_native_features(
         self,
         song: Song,
         *,
         include_related_playlists: bool = True,
         include_lyric: bool = True,
+        max_retries: int = 1,
+        retry_delay: float = 1.0,
     ) -> SongNativeFeatures:
-        """Fetch sanitized native signals for one track (cached globally in SQLite by caller)."""
+        """Fetch sanitized native signals for one track (cached globally in SQLite by caller).
+
+        Distinguishes official empty metadata from transient/core API failures: when core
+        endpoints (`get_detail`/`get_similar_song`) or transient network/rate-limit errors fail,
+        the returned `SongNativeFeatures` is flagged with `fetch_degraded=True` so callers avoid
+        permanently poisoning `songs_native`.
+        """
         singers = [s.name for s in song.singer if s.name]
         genre = ""
         language = ""
@@ -425,11 +507,19 @@ class SafeQQMusicClient:
         similar_song_ids: list[int] = []
         related_titles: list[str] = []
         lyric_snippet = ""
+        errors: list[str] = []
+        transient_failure = False
+        core_failure = False
 
-        # 1) Detail: genre, language, pub_time
-        try:
-            await self._polite_pause()
-            detail = await self.raw.song.get_detail(song.id)
+        # 1) Detail: genre, language, pub_time (core metadata)
+        detail, err, is_transient = await self._call_native_endpoint(
+            "get_detail",
+            song.id,
+            lambda: self.raw.song.get_detail(song.id),
+            max_retries=max_retries,
+            retry_delay=retry_delay,
+        )
+        if detail is not None:
             genres = [item.value for item in detail.genre if item.value]
             languages = [item.value for item in detail.lan if item.value]
             pub_times = [item.value for item in detail.pub_time if item.value]
@@ -439,21 +529,34 @@ class SafeQQMusicClient:
                 language = "/".join(languages[:2])
             if pub_times:
                 pub_time = pub_times[0]
-        except Exception:
-            pass
+        elif err is not None:
+            errors.append(err)
+            core_failure = True
+            transient_failure = transient_failure or is_transient
 
         # 2) Labels (cleaned of listener counts & awards noise)
-        try:
-            await self._polite_pause()
-            labels_resp = await self.raw.song.get_labels(song.id)
+        labels_resp, err, is_transient = await self._call_native_endpoint(
+            "get_labels",
+            song.id,
+            lambda: self.raw.song.get_labels(song.id),
+            max_retries=max_retries,
+            retry_delay=retry_delay,
+        )
+        if labels_resp is not None:
             raw_labels.extend(lbl.tag_txt for lbl in labels_resp.labels if lbl.tag_txt)
-        except Exception:
-            pass
+        elif err is not None:
+            errors.append(err)
+            transient_failure = transient_failure or is_transient
 
-        # 3) Similar song graph + attached tags
-        try:
-            await self._polite_pause()
-            sim_resp = await self.raw.song.get_similar_song(song.id)
+        # 3) Similar song graph + attached tags (core official similarity graph)
+        sim_resp, err, is_transient = await self._call_native_endpoint(
+            "get_similar_song",
+            song.id,
+            lambda: self.raw.song.get_similar_song(song.id),
+            max_retries=max_retries,
+            retry_delay=retry_delay,
+        )
+        if sim_resp is not None:
             seen_ids: set[int] = set()
             for group in sim_resp.song:
                 for sim_track in group.song:
@@ -470,28 +573,51 @@ class SafeQQMusicClient:
                     )
                     if txt:
                         raw_labels.append(str(txt))
-        except Exception:
-            pass
+        elif err is not None:
+            errors.append(err)
+            core_failure = True
+            transient_failure = transient_failure or is_transient
 
         # 4) Related public playlists (strong mood/scene co-occurrence clues)
         if include_related_playlists:
-            try:
-                await self._polite_pause()
-                rel_resp = await self.raw.song.get_related_songlist(song.id)
+            rel_resp, err, is_transient = await self._call_native_endpoint(
+                "get_related_songlist",
+                song.id,
+                lambda: self.raw.song.get_related_songlist(song.id),
+                max_retries=max_retries,
+                retry_delay=retry_delay,
+            )
+            if rel_resp is not None:
                 for pl in rel_resp.songlist[:5]:
                     if pl.title:
                         related_titles.append(pl.title.strip())
-            except Exception:
-                pass
+            elif err is not None:
+                errors.append(err)
+                transient_failure = transient_failure or is_transient
 
-        # 5) Short lyric snippet (mood/theme context for AI)
+        # 5) Short lyric snippet (mood/theme context for AI; non-transient API "no lyric" is benign)
         if include_lyric and song.mid:
-            try:
-                await self._polite_pause()
-                lrc_resp = await self.raw.lyric.get_lyric(song.mid, song_type=song.type)
+            lrc_resp, err, is_transient = await self._call_native_endpoint(
+                "get_lyric",
+                song.id,
+                lambda: self.raw.lyric.get_lyric(song.mid, song_type=song.type),
+                max_retries=max_retries,
+                retry_delay=retry_delay,
+            )
+            if lrc_resp is not None:
                 lyric_snippet = extract_lyric_snippet(lrc_resp.lyric)
-            except Exception:
-                pass
+            elif err is not None:
+                errors.append(err)
+                transient_failure = transient_failure or is_transient
+
+        fetch_degraded = transient_failure or core_failure or (len(errors) >= 2)
+        if fetch_degraded:
+            logger.warning(
+                "Song %s (%s) native feature fetch degraded (%d errors); will NOT be cached permanently.",
+                song.id,
+                song.name,
+                len(errors),
+            )
 
         album_name = song.album.name if song.album else ""
         subtitle = song.subtitle or ""
@@ -523,6 +649,8 @@ class SafeQQMusicClient:
             similar_song_ids=similar_song_ids,
             related_playlist_titles=related_titles,
             lyric_snippet=lyric_snippet,
+            fetch_degraded=fetch_degraded,
+            fetch_errors=errors,
         )
 
     async def probe_song_native_signals(self, song: Song) -> SongNativeSignalReport:
