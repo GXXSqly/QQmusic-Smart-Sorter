@@ -9,6 +9,7 @@ Security invariants:
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,7 +22,9 @@ from ..config import Settings, get_settings
 from .routes import (
     build_auth_router,
     build_cache_router,
+    build_lifecycle_router,
     build_playlists_router,
+    build_settings_router,
     build_sort_router,
 )
 from .state import StudioState
@@ -31,13 +34,25 @@ STATIC_INDEX_PATH = STATIC_DIR / "index.html"
 APP_ICON_PATH = Path(__file__).resolve().parents[3] / "assets" / "app_icon.ico"
 
 
-def create_web_app(settings: Settings | None = None) -> FastAPI:
+def create_web_app(
+    settings: Settings | None = None,
+    *,
+    env_path: Path | None = None,
+    auto_exit_grace_seconds: float = 0.0,
+    shutdown_callback: Callable[[], None] | None = None,
+) -> FastAPI:
     """Build and configure the modular localhost FastAPI app."""
     cfg = settings or get_settings()
-    state = StudioState(cfg)
+    state = StudioState(
+        cfg,
+        env_path=env_path,
+        auto_exit_grace_seconds=auto_exit_grace_seconds,
+        shutdown_callback=shutdown_callback,
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
+        state.lifecycle.start()
         try:
             yield
         finally:
@@ -51,9 +66,17 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
     app.state.studio = state
 
     @app.middleware("http")
-    async def _no_cache_static(request: Request, call_next):
-        response = await call_next(request)
-        if request.url.path.startswith("/static/") or request.url.path == "/":
+    async def _track_requests_and_no_cache(request: Request, call_next):
+        path = request.url.path
+        is_lifecycle = path.startswith("/api/lifecycle/")
+        if not is_lifecycle:
+            state.in_flight_requests += 1
+        try:
+            response = await call_next(request)
+        finally:
+            if not is_lifecycle:
+                state.in_flight_requests = max(0, state.in_flight_requests - 1)
+        if path.startswith("/static/") or path == "/":
             response.headers["Cache-Control"] = "no-cache"
         return response
 
@@ -72,6 +95,8 @@ def create_web_app(settings: Settings | None = None) -> FastAPI:
         return FileResponse(APP_ICON_PATH, media_type="image/x-icon")
 
     app.include_router(build_auth_router(state))
+    app.include_router(build_settings_router(state))
+    app.include_router(build_lifecycle_router(state))
     app.include_router(build_playlists_router(state))
     app.include_router(build_sort_router(state))
     app.include_router(build_cache_router(state))

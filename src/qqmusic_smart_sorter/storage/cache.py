@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from ..qqmusic.client import detect_song_version
+from ..qqmusic.client import build_qqmusic_song_url, detect_song_version
 
 
 @dataclass(frozen=True)
@@ -296,12 +296,36 @@ class SongCacheDB:
     def db_size_bytes(self) -> int:
         return self.db_path.stat().st_size if self.db_path.exists() else 0
 
+    def get_active_account_song_ids(self) -> set[int]:
+        """Collect distinct `song_id` values belonging to the active account's cached/tracked playlists."""
+        ids: set[int] = set()
+        for (tracks_json,) in self._conn.execute(
+            "SELECT tracks_json FROM playlist_tracks_cache"
+        ).fetchall():
+            try:
+                for item in json.loads(tracks_json):
+                    sid = item.get("song_id") if isinstance(item, dict) else None
+                    if sid is not None:
+                        ids.add(int(sid))
+            except Exception:
+                continue
+        for (song_ids_json,) in self._conn.execute(
+            "SELECT song_ids_json FROM playlist_last_state"
+        ).fetchall():
+            try:
+                for sid in json.loads(song_ids_json):
+                    ids.add(int(sid))
+            except Exception:
+                continue
+        return ids
+
     def list_cached_songs(
         self,
         *,
         search: str = "",
         version_filter: str = "",
         limit: int = 300,
+        song_ids_filter: set[int] | None = None,
     ) -> list[dict[str, object]]:
         """List all cached songs joined with their AI/Native music profiles (newest first)."""
         native_rows = self._conn.execute(
@@ -336,6 +360,8 @@ class SongCacheDB:
         items: list[dict[str, object]] = []
 
         for sid, njson, nupdated in native_rows:
+            if song_ids_filter is not None and int(sid) not in song_ids_filter:
+                continue
             feat = SongNativeFeatures.model_validate_json(njson)
             song_profiles = profiles_by_song.get(int(sid), [])
             primary_prof = song_profiles[0] if song_profiles else None
@@ -376,6 +402,8 @@ class SongCacheDB:
             items.append(
                 {
                     "song_id": feat.song_id,
+                    "song_mid": feat.song_mid,
+                    "qqmusic_url": build_qqmusic_song_url(feat.song_mid),
                     "title": feat.title,
                     "subtitle": feat.subtitle,
                     "singers": feat.singers,

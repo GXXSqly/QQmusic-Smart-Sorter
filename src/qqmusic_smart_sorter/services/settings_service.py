@@ -1,0 +1,298 @@
+"""Safe settings view, atomic `.env` persistence, and AI connectivity probe.
+
+Security invariants:
+- NEVER returns raw API keys to callers or HTTP clients (masked display only).
+- Validates inputs against newline/control-char injection before touching `.env`.
+- Preserves existing comments, unrelated keys, and untouched secrets when updating `.env`.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any
+
+from ..config import AIProviderMode, Settings
+from ..providers import SongNativeFeatures, create_provider
+
+VALID_THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
+
+PROVIDER_LABELS: dict[AIProviderMode, str] = {
+    AIProviderMode.GEMINI_AI_STUDIO: "Google AI Studio (Gemini)",
+    AIProviderMode.GEMINI_VERTEX: "Google Cloud Vertex AI",
+    AIProviderMode.OPENAI_COMPATIBLE: "OpenAI 兼容端点 / 本地模型",
+    AIProviderMode.NATIVE_ONLY: "无 API Key 原生模式",
+}
+
+_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+_NEEDS_QUOTE_RE = re.compile(r'[\s#"\'`$]')
+
+
+def mask_secret(value: str | None) -> str:
+    """Return a masked representation of an API key (NEVER the raw secret)."""
+    raw = (value or "").strip()
+    if not raw:
+        return ""
+    if len(raw) >= 10:
+        return f"{raw[:4]}••••{raw[-4:]}"
+    if len(raw) >= 5:
+        return f"{raw[:2]}••••{raw[-2:]}"
+    return "••••"
+
+
+def format_provider_chip_text(settings: Settings) -> str:
+    """Return a concise, accurate header chip label for the active AI engine."""
+    mode = settings.ai_provider
+    if mode == AIProviderMode.NATIVE_ONLY:
+        return "无 Key 原生模式"
+    if mode == AIProviderMode.OPENAI_COMPATIBLE:
+        model = (settings.openai_model or "未配置模型").strip()
+        return f"OpenAI 兼容 · {model}"
+    if mode == AIProviderMode.GEMINI_VERTEX:
+        return f"Vertex · {settings.gemini_model}"
+    return f"{settings.gemini_model} + {settings.gemini_embedding_model}"
+
+
+def sanitize_env_value(value: str | None) -> str:
+    """Validate and clean a single `.env` value against control-char / newline injection."""
+    text = (value or "").strip()
+    if any(ch in text for ch in ("\r", "\n", "\x00")):
+        raise ValueError("配置值不能包含换行符或非法控制字符。")
+    return text
+
+
+def _format_env_assignment(key: str, value: str) -> str:
+    cleaned = sanitize_env_value(value)
+    if not cleaned:
+        return f"{key}="
+    if _NEEDS_QUOTE_RE.search(cleaned):
+        escaped = cleaned.replace("\\", "\\\\").replace('"', '\\"')
+        return f'{key}="{escaped}"'
+    return f"{key}={cleaned}"
+
+
+def update_env_file(env_path: Path, updates: dict[str, str]) -> None:
+    """Atomically update selected keys in `.env` while preserving comments and other keys."""
+    if not updates:
+        return
+
+    clean_updates = {k: sanitize_env_value(v) for k, v in updates.items()}
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+
+    existing_lines: list[str] = []
+    if env_path.exists():
+        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
+
+    seen: set[str] = set()
+    output_lines: list[str] = []
+    for line in existing_lines:
+        match = _ENV_LINE_RE.match(line)
+        if match:
+            key = match.group(1)
+            if key in clean_updates:
+                if key not in seen:
+                    output_lines.append(_format_env_assignment(key, clean_updates[key]))
+                    seen.add(key)
+                continue
+        output_lines.append(line)
+
+    remaining = [k for k in clean_updates if k not in seen]
+    if remaining:
+        if output_lines and output_lines[-1].strip() != "":
+            output_lines.append("")
+        for key in remaining:
+            output_lines.append(_format_env_assignment(key, clean_updates[key]))
+
+    content = "\n".join(output_lines) + "\n"
+    tmp_path = env_path.with_name(f".{env_path.name}.tmp.{os.getpid()}.{time.time_ns()}")
+    try:
+        tmp_path.write_text(content, encoding="utf-8")
+        try:
+            os.chmod(tmp_path, 0o600)
+        except OSError:
+            pass
+        os.replace(tmp_path, env_path)
+    finally:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+
+
+def build_settings_view(settings: Settings, *, env_path: Path) -> dict[str, Any]:
+    """Build a browser-safe settings snapshot (all secrets strictly masked)."""
+    return {
+        "ai_provider": settings.ai_provider.value,
+        "provider_label": PROVIDER_LABELS.get(settings.ai_provider, settings.ai_provider.value),
+        "provider_chip": format_provider_chip_text(settings),
+        "gemini_model": settings.gemini_model,
+        "gemini_embedding_model": settings.gemini_embedding_model,
+        "gemini_thinking_level": (settings.gemini_thinking_level or "LOW").upper(),
+        "has_gemini_api_key": bool(settings.gemini_api_key),
+        "gemini_api_key_masked": mask_secret(settings.gemini_api_key),
+        "google_cloud_project": settings.google_cloud_project or "",
+        "google_cloud_location": settings.google_cloud_location,
+        "openai_base_url": settings.openai_base_url or "",
+        "openai_model": settings.openai_model or "",
+        "openai_embedding_model": settings.openai_embedding_model or "",
+        "has_openai_api_key": bool(settings.openai_api_key),
+        "openai_api_key_masked": mask_secret(settings.openai_api_key),
+        "request_delay_min": settings.request_delay_min,
+        "request_delay_max": settings.request_delay_max,
+        "env_path": str(env_path.resolve()),
+        "env_exists": env_path.exists(),
+        "thinking_levels": list(VALID_THINKING_LEVELS),
+    }
+
+
+def merge_settings_patch(
+    current: Settings,
+    *,
+    ai_provider: AIProviderMode | None = None,
+    gemini_api_key: str | None = None,
+    clear_gemini_api_key: bool = False,
+    gemini_model: str | None = None,
+    gemini_embedding_model: str | None = None,
+    gemini_thinking_level: str | None = None,
+    google_cloud_project: str | None = None,
+    google_cloud_location: str | None = None,
+    openai_base_url: str | None = None,
+    openai_api_key: str | None = None,
+    clear_openai_api_key: bool = False,
+    openai_model: str | None = None,
+    openai_embedding_model: str | None = None,
+) -> tuple[Settings, dict[str, str]]:
+    """Validate and merge a settings update patch into a new `Settings` + `.env` diff map.
+
+    Empty secret fields preserve the existing secret unless `clear_*_api_key=True`.
+    """
+    updates_model: dict[str, Any] = {}
+    env_updates: dict[str, str] = {}
+
+    if ai_provider is not None:
+        updates_model["ai_provider"] = ai_provider
+        env_updates["QMSS_AI_PROVIDER"] = ai_provider.value
+
+    if clear_gemini_api_key:
+        updates_model["gemini_api_key"] = None
+        env_updates["GEMINI_API_KEY"] = ""
+    elif gemini_api_key is not None and gemini_api_key.strip() != "":
+        cleaned = sanitize_env_value(gemini_api_key)
+        updates_model["gemini_api_key"] = cleaned
+        env_updates["GEMINI_API_KEY"] = cleaned
+
+    if gemini_model is not None:
+        cleaned = sanitize_env_value(gemini_model)
+        if not cleaned:
+            raise ValueError("Gemini 模型名称不能为空（推荐 `gemini-4-neon`）。")
+        updates_model["gemini_model"] = cleaned
+        env_updates["QMSS_GEMINI_MODEL"] = cleaned
+
+    if gemini_embedding_model is not None:
+        cleaned = sanitize_env_value(gemini_embedding_model)
+        if not cleaned:
+            raise ValueError("Gemini 向量模型名称不能为空（推荐 `gemini-embedding-2`）。")
+        updates_model["gemini_embedding_model"] = cleaned
+        env_updates["QMSS_GEMINI_EMBEDDING_MODEL"] = cleaned
+
+    if gemini_thinking_level is not None:
+        level = sanitize_env_value(gemini_thinking_level).upper()
+        if level not in VALID_THINKING_LEVELS:
+            raise ValueError(
+                f"思考深度必须是 {' / '.join(VALID_THINKING_LEVELS)} 之一，收到：{level!r}"
+            )
+        updates_model["gemini_thinking_level"] = level
+        env_updates["QMSS_GEMINI_THINKING_LEVEL"] = level
+
+    if google_cloud_project is not None:
+        cleaned = sanitize_env_value(google_cloud_project)
+        updates_model["google_cloud_project"] = cleaned or None
+        env_updates["GOOGLE_CLOUD_PROJECT"] = cleaned
+
+    if google_cloud_location is not None:
+        cleaned = sanitize_env_value(google_cloud_location) or "us-central1"
+        updates_model["google_cloud_location"] = cleaned
+        env_updates["GOOGLE_CLOUD_LOCATION"] = cleaned
+
+    if openai_base_url is not None:
+        cleaned = sanitize_env_value(openai_base_url)
+        if cleaned and not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+            raise ValueError("OpenAI 兼容接口地址必须以 http:// 或 https:// 开头。")
+        updates_model["openai_base_url"] = cleaned or None
+        env_updates["QMSS_OPENAI_BASE_URL"] = cleaned
+
+    if clear_openai_api_key:
+        updates_model["openai_api_key"] = None
+        env_updates["QMSS_OPENAI_API_KEY"] = ""
+    elif openai_api_key is not None and openai_api_key.strip() != "":
+        cleaned = sanitize_env_value(openai_api_key)
+        updates_model["openai_api_key"] = cleaned
+        env_updates["QMSS_OPENAI_API_KEY"] = cleaned
+
+    if openai_model is not None:
+        cleaned = sanitize_env_value(openai_model)
+        updates_model["openai_model"] = cleaned or None
+        env_updates["QMSS_OPENAI_MODEL"] = cleaned
+
+    if openai_embedding_model is not None:
+        cleaned = sanitize_env_value(openai_embedding_model)
+        updates_model["openai_embedding_model"] = cleaned or None
+        env_updates["QMSS_OPENAI_EMBEDDING_MODEL"] = cleaned
+
+    merged = current.model_copy(update=updates_model)
+    return merged, env_updates
+
+
+def build_connectivity_sample_track() -> SongNativeFeatures:
+    """Return the standard sanitized sample track used for 1-song AI connectivity checks."""
+    return SongNativeFeatures(
+        song_id=97773,
+        song_mid="0039MnYb0qxYhV",
+        song_type=1,
+        title="晴天",
+        singers=["周杰伦"],
+        album="叶惠美",
+        bpm=0,
+        genre="Pop",
+        language="国语",
+        pub_time="2003-07-31",
+        official_labels=["华语流行", "校园怀旧"],
+        lyric_snippet="故事的小黄花 / 从出生那年就飘着 / 童年的荡秋千 / 随记忆一直晃到现在",
+    )
+
+
+async def test_ai_provider_connectivity(
+    settings: Settings,
+    *,
+    override_mode: AIProviderMode | None = None,
+) -> dict[str, Any]:
+    """Run a 1-song sanitized connectivity probe against the configured (or draft) AI provider."""
+    t0 = time.perf_counter()
+    provider = create_provider(settings, override_mode=override_mode)
+    sample = build_connectivity_sample_track()
+    enriched = await provider.enrich_profiles([sample])
+    elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+    prof = enriched[0]
+    return {
+        "ok": True,
+        "elapsed_ms": elapsed_ms,
+        "provider_key": provider.cache_key,
+        "sample_title": f"{sample.title} - {'/'.join(sample.singers)}",
+        "primary_genre": prof.primary_genre,
+        "sub_genre": prof.sub_genre,
+        "instrumentation": prof.instrumentation,
+        "detected_version": prof.detected_version or "original",
+        "energy": prof.energy,
+        "valence": prof.valence,
+        "tempo_feel": prof.tempo_feel,
+        "acousticness": prof.acousticness,
+        "vibe_summary": prof.vibe_summary,
+        "embedding_dim": len(prof.embedding),
+        "embedding_model": prof.embedding_model,
+        "message": (
+            f"连通性测试通过（{elapsed_ms} ms）！引擎 {provider.cache_key} 已成功解析《{sample.title}》。"
+        ),
+    }

@@ -10,7 +10,7 @@ from typing import Any
 import numpy as np
 
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from ..qqmusic.client import detect_song_version
+from ..qqmusic.client import build_qqmusic_song_url, detect_song_version
 from .models import TrackMeta
 
 _TITLE_BRACKET_RE = re.compile(r"[\(（\[【][^\)）\]】]*[\)）\]】]")
@@ -44,9 +44,12 @@ def analyze_playlist_health(
         if len(idxs) > 1:
             t0 = tracks[idxs[0]]
             n0 = natives[idxs[0]]
+            mid0 = t0.song_mid or n0.song_mid
             exact_duplicates.append(
                 {
                     "song_id": song_id,
+                    "song_mid": mid0,
+                    "qqmusic_url": build_qqmusic_song_url(mid0),
                     "title": t0.title,
                     "singers": list(t0.singers) or list(n0.singers) or ["未知歌手"],
                     "cover_url": t0.cover_url or n0.cover_url,
@@ -79,10 +82,13 @@ def analyze_playlist_health(
             is_original=track.ov if track.ov is not None else native.is_original,
             ai_detected_version=prof.detected_version,
         )
+        song_mid = track.song_mid or native.song_mid
         entry = {
             "pos": idx + 1,
             "orig_index": idx,
             "song_id": track.song_id,
+            "song_mid": song_mid,
+            "qqmusic_url": build_qqmusic_song_url(song_mid),
             "title": track.title,
             "singers": singers_list,
             "album": track.album or native.album,
@@ -154,11 +160,14 @@ def analyze_playlist_health(
                 reasons.append(f"能量{direction}（{p.energy:.1f} vs 歌单均值 {avg_energy:.1f}）")
             if not reasons:
                 reasons.append("与歌单内其他歌曲的氛围/配器重合度偏低，切歌较易跳戏")
+            outlier_mid = t.song_mid or nat.song_mid
             outlier_tracks.append(
                 {
                     "pos": i + 1,
                     "orig_index": i,
                     "song_id": t.song_id,
+                    "song_mid": outlier_mid,
+                    "qqmusic_url": build_qqmusic_song_url(outlier_mid),
                     "title": t.title,
                     "singers": list(t.singers) or list(nat.singers) or ["未知歌手"],
                     "album": t.album or nat.album,

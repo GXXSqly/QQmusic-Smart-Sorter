@@ -16,15 +16,22 @@ from ..state import StudioState
 
 def build_cache_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["cache"])
-    cfg = state.settings
     db_path = state.db_path
 
     @router.get("/api/cache/songs")
     async def list_cache_songs(
         q: str = Query(default=""),
         version: str = Query(default=""),
+        scope: str = Query(default="all"),
         limit: int = Query(default=300, ge=1, le=1000),
     ) -> dict[str, Any]:
+        cfg = state.settings
+        normalized_scope = "account" if scope.strip().lower() == "account" else "all"
+        cred, _ = state.load_keyring_credential()
+        if cred is not None and cred.is_valid():
+            state.ensure_active_account(cred.musicid)
+        auth_info = state.get_auth_summary()
+
         default_provider_key: str | None = None
         try:
             default_provider_key = create_provider(cfg).cache_key
@@ -32,7 +39,14 @@ def build_cache_router(state: StudioState) -> APIRouter:
             default_provider_key = None
 
         with SongCacheDB(db_path) as db:
-            songs = db.list_cached_songs(search=q, version_filter=version, limit=limit)
+            account_song_ids = db.get_active_account_song_ids()
+            song_filter = account_song_ids if normalized_scope == "account" else None
+            songs = db.list_cached_songs(
+                search=q,
+                version_filter=version,
+                limit=limit,
+                song_ids_filter=song_filter,
+            )
             stats = db.stats()
             size_bytes = db.db_size_bytes()
             resolved_db_path = str(db.db_path.resolve())
@@ -40,6 +54,15 @@ def build_cache_router(state: StudioState) -> APIRouter:
         return {
             "songs": songs,
             "stats": stats,
+            "scope": normalized_scope,
+            "account_song_count": len(account_song_ids),
+            "total_native_count": stats["native_songs"],
+            "active_account_logged_in": bool(auth_info.get("logged_in")),
+            "active_account_label": (
+                f"{auth_info.get('login_type_label', 'QQ 音乐')} · {auth_info.get('encrypt_uin_masked') or auth_info.get('musicid', '')}"
+                if auth_info.get("logged_in")
+                else "未登录"
+            ),
             "db_path": resolved_db_path,
             "db_size_kb": round(size_bytes / 1024.0, 1),
             "missing_version_count": missing_ver_count,
@@ -86,7 +109,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
             try:
                 with SongCacheDB(db_path) as db:
                     outcome = await refresh_missing_version_profiles(
-                        cfg,
+                        state.settings,
                         db,
                         override_mode=override_mode,
                         on_progress=_on_progress,
@@ -135,7 +158,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
         dirid: int | None = Query(default=None),
         limit: int = Query(default=30, ge=1, le=100),
     ) -> dict[str, Any]:
-        mgr = SnapshotManager(cfg.snapshot_dir)
+        mgr = SnapshotManager(state.settings.snapshot_dir)
         snaps = mgr.list_snapshots(dirid=dirid, limit=limit)
         return {
             "snapshots": [
@@ -156,14 +179,14 @@ def build_cache_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/snapshots/{snapshot_id}/undo")
     async def undo_snapshot(snapshot_id: str, req: UndoSnapshotRequest) -> dict[str, Any]:
-        mgr = SnapshotManager(cfg.snapshot_dir)
+        mgr = SnapshotManager(state.settings.snapshot_dir)
         try:
             snapshot = mgr.load_snapshot(snapshot_id)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
 
         async with state.io_lock:
-            client = await state.get_client()
+            client = await state.ensure_healthy_client_for_write()
             try:
                 with SongCacheDB(db_path) as db:
                     outcome = await undo_snapshot_safe(

@@ -18,7 +18,9 @@
     <button id="authPill" class="status-chip" type="button" onclick="openAuthModal()">
       <i class="status-dot"></i>检测登录态...
     </button>
-    <span id="aiPill" class="status-chip">AI 引擎...</span>
+    <button id="aiPill" class="status-chip" type="button" onclick="openSettingsModal()" title="配置 AI 引擎、模型、思考深度与 API Key">
+      <span class="chip-gear" aria-hidden="true">⚙</span><span>AI 引擎...</span>
+    </button>
     <button class="btn sm" type="button" onclick="openSnapshotsModal()">历史快照 / 还原</button>
   </div>
 </header>
@@ -42,6 +44,7 @@
         </button>
         <div class="sync-hint">拉取手机端新建或修改的歌单，并自动标出已整理歌单的新增曲目，方便一键增量插空。</div>
       </div>
+      <div id="batchNewQueueBar" class="batch-queue-bar" style="display:none;"></div>
     </div>
 
     <div id="playlistList" class="playlist-list">
@@ -67,6 +70,7 @@
 
     <!-- Playlist Editor View -->
     <div id="editorView" style="display:none;flex-direction:column;gap:20px;">
+      <div id="queueProgressRibbon" class="queue-progress-ribbon" style="display:none;"></div>
       <div class="card hero-banner">
         <div class="hero-top">
           <div class="hero-left">
@@ -83,7 +87,8 @@
           <div class="hero-actions">
             <select id="providerSelect" class="ctrl" onchange="reloadCurrentPlaylist(false)">
               <option value="gemini_ai_studio">Gemini 4 Neon（AI Studio 主力）</option>
-              <option value="openai_compatible">OpenAI 兼容 / 本地 Strata</option>
+              <option value="gemini_vertex">Google Cloud Vertex AI</option>
+              <option value="openai_compatible">OpenAI 兼容 / 本地模型</option>
               <option value="native_only">无 API Key 原生标签模式</option>
             </select>
             <button class="btn" type="button" onclick="openHealthModal()" title="检查当前歌单的重复曲目、非原唱版本与风格离群歌曲">歌单体检</button>
@@ -92,6 +97,8 @@
             <button class="btn hero" type="button" id="applyBtn" onclick="openApplyModal()">应用新顺序到 QQ 音乐</button>
           </div>
         </div>
+
+        <div id="readOnlyNotice" class="readonly-notice" style="display:none;"></div>
 
         <div class="mode-section">
           <div class="mode-section-label">听歌风格模式（点击瞬间重排，未点右上角同步前绝不改动云端）</div>
@@ -198,9 +205,17 @@
             <div id="cacheDbInfo" class="hero-sub">SQLite 路径加载中...</div>
           </div>
           <div class="hero-actions">
+            <div class="segmented" role="tablist" aria-label="已缓存曲库显示范围">
+              <button id="cacheScopeAll" class="seg-btn active" type="button" onclick="setCacheScope('all')">全部本机缓存</button>
+              <button id="cacheScopeAccount" class="seg-btn" type="button" onclick="setCacheScope('account')">仅看当前账号歌单</button>
+            </div>
             <button class="btn" type="button" onclick="loadCacheLibrary()">刷新列表</button>
             <button class="btn soft-emerald" type="button" onclick="switchWorkspaceTab('playlists')">返回歌单编排</button>
           </div>
+        </div>
+
+        <div id="cacheScopeHint" class="cache-scope-hint">
+          💡 <strong>共享与隔离说明：</strong>底层歌曲资料与 AI 画像属于公共音乐知识（不含账号隐私），同设备多账号共享复用、0 重复计费；各账号歌单目录与排序基线严格隔离存档。
         </div>
 
         <div class="filter-bar">
@@ -349,6 +364,128 @@
     <div style="display:flex;justify-content:flex-end;gap:10px;">
       <button class="btn" type="button" onclick="closeModal('applyModal')">先不改</button>
       <button class="btn hero" type="button" id="confirmApplyBtn" onclick="executeApply()">确认同步（自动备份快照）</button>
+    </div>
+  </div>
+</div>
+
+<!-- Settings Modal (AI Engine, Model, Thinking Level, Masked API Key & Connectivity Test) -->
+<div id="settingsModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('settingsModal')">
+  <div class="modal" style="max-width:640px;">
+    <div class="modal-header">
+      <h3>AI 引擎与本地设置</h3>
+      <button class="btn sm" type="button" onclick="closeModal('settingsModal')">关闭</button>
+    </div>
+
+    <div class="settings-form">
+      <div class="field-group">
+        <label class="field-label" for="setAiProvider">默认 AI 特征引擎</label>
+        <select id="setAiProvider" class="ctrl" style="width:100%;" onchange="onSettingsProviderChange()">
+          <option value="gemini_ai_studio">Google AI Studio（推荐主力 · Gemini 4 Neon + Embedding 2）</option>
+          <option value="gemini_vertex">Google Cloud Vertex AI（GCP 项目凭据）</option>
+          <option value="openai_compatible">OpenAI 兼容端点（DeepSeek / OpenAI / Qwen / Ollama / 本地模型）</option>
+          <option value="native_only">无 API Key 原生模式（0 费用，仅使用 QQ 音乐官方标签与相似图谱）</option>
+        </select>
+      </div>
+
+      <!-- Gemini AI Studio Key -->
+      <div id="setGroupGeminiStudio" class="settings-section-box" style="display:flex;flex-direction:column;gap:10px;">
+        <div class="field-group">
+          <div class="field-label-row">
+            <label class="field-label" for="setGeminiKey">Google AI Studio API Key（<code>GEMINI_API_KEY</code>）</label>
+            <span id="setGeminiKeyStatus" class="field-status"></span>
+          </div>
+          <input id="setGeminiKey" class="search-input" type="password" autocomplete="off"
+                 placeholder="粘贴你的 Google AI Studio API Key..." />
+          <label id="setClearGeminiWrap" class="inline-check" style="display:none;">
+            <input type="checkbox" id="setClearGeminiKey" />
+            <span>清空当前已保存的 GEMINI_API_KEY</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Vertex AI Fields -->
+      <div id="setGroupGeminiVertex" class="settings-grid" style="display:none;">
+        <div class="field-group">
+          <label class="field-label" for="setGcpProject">GCP Project ID（<code>GOOGLE_CLOUD_PROJECT</code>）</label>
+          <input id="setGcpProject" class="search-input" placeholder="例如 my-music-project" />
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="setGcpLocation">区域（<code>GOOGLE_CLOUD_LOCATION</code>）</label>
+          <input id="setGcpLocation" class="search-input" placeholder="us-central1" />
+        </div>
+      </div>
+
+      <!-- Shared Gemini Model & Thinking Level -->
+      <div id="setGroupGeminiCommon" class="settings-grid" style="display:grid;">
+        <div class="field-group">
+          <label class="field-label" for="setGeminiModel">乐评打标模型</label>
+          <input id="setGeminiModel" class="search-input" list="geminiModelHints" placeholder="gemini-4-neon" />
+          <datalist id="geminiModelHints">
+            <option value="gemini-4-neon"></option>
+            <option value="gemini-2.5-flash"></option>
+            <option value="gemini-2.5-pro"></option>
+          </datalist>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="setThinkingLevel">思考深度（Thinking Level）</label>
+          <select id="setThinkingLevel" class="ctrl" style="width:100%;">
+            <option value="MINIMAL">MINIMAL（极速）</option>
+            <option value="LOW">LOW（推荐 · 兼顾精准版本识别与响应速度）</option>
+            <option value="MEDIUM">MEDIUM（更深入分析）</option>
+            <option value="HIGH">HIGH（最高思考深度）</option>
+          </select>
+        </div>
+        <div class="field-group" style="grid-column:1 / -1;">
+          <label class="field-label" for="setGeminiEmbedding">语义向量模型（计算两首歌相似度）</label>
+          <input id="setGeminiEmbedding" class="search-input" placeholder="gemini-embedding-2" />
+        </div>
+      </div>
+
+      <!-- OpenAI Compatible Endpoint -->
+      <div id="setGroupOpenai" class="settings-section-box" style="display:none;flex-direction:column;gap:12px;">
+        <div class="field-group">
+          <label class="field-label" for="setOpenaiBaseUrl">接口地址 Base URL（需以 <code>http://</code> 或 <code>https://</code> 开头）</label>
+          <input id="setOpenaiBaseUrl" class="search-input" placeholder="例如 https://api.deepseek.com/v1 或 http://127.0.0.1:11434/v1" />
+        </div>
+        <div class="settings-grid">
+          <div class="field-group">
+            <label class="field-label" for="setOpenaiModel">对话模型名称</label>
+            <input id="setOpenaiModel" class="search-input" placeholder="例如 deepseek-chat / qwen3" />
+          </div>
+          <div class="field-group">
+            <label class="field-label" for="setOpenaiEmbedding">向量模型（可选，留空走 TF-IDF 兜底）</label>
+            <input id="setOpenaiEmbedding" class="search-input" placeholder="例如 text-embedding-3-small" />
+          </div>
+        </div>
+        <div class="field-group">
+          <label class="field-label" for="setOpenaiKey">API Key（本地 Ollama / Strata 可留空）</label>
+          <input id="setOpenaiKey" class="search-input" type="password" autocomplete="off" placeholder="留空保持不变" />
+          <label id="setClearOpenaiWrap" class="inline-check" style="display:none;">
+            <input type="checkbox" id="setClearOpenaiKey" />
+            <span>清空当前已保存的 OpenAI API Key</span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Native Only Info -->
+      <div id="setGroupNative" class="health-empty" style="display:none;line-height:1.65;">
+        ✨ <strong>零门槛模式</strong>：无需任何 API Key、0 费用直接运行！系统将完全使用 QQ 音乐官方流派、清洗后的风格标签、BPM 与官方相似歌曲图谱构建融合相似度矩阵。
+      </div>
+
+      <!-- Live Test Result -->
+      <div id="settingsTestResult" class="settings-test-result" style="display:none;"></div>
+
+      <div class="settings-footer">
+        <div id="settingsStorageMeta" class="settings-meta"></div>
+        <div class="settings-actions">
+          <button id="testAiBtn" class="btn soft-emerald" type="button" onclick="testAiSettings()">测试 AI 连通性</button>
+          <button id="saveSettingsBtn" class="btn hero" style="padding:9px 20px;font-size:13px;" type="button" onclick="saveSettings()">保存并立即生效</button>
+        </div>
+      </div>
+
+      <div class="qr-security-note" style="max-width:none;text-align:left;">
+        🔒 隐私保障：API Key 仅以原子方式安全写入本机 <code>.env</code> 文件（已加入 <code>.gitignore</code>），绝不回传完整密钥给浏览器，也绝不上传任何第三方服务器。
+      </div>
     </div>
   </div>
 </div>

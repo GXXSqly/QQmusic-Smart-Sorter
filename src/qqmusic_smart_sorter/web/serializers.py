@@ -5,7 +5,12 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from ..qqmusic import detect_song_version
+from ..qqmusic import (
+    FAVORITES_DIRID,
+    FAVORITES_READ_ONLY_REASON,
+    build_qqmusic_song_url,
+    detect_song_version,
+)
 from ..services import MODE_LABELS, LoadedPlaylistContext
 from ..sorting import SortResult
 from ..storage import PlaylistCatalogItem
@@ -19,6 +24,7 @@ def serialize_catalog_items(
     items: list[dict[str, Any]] = []
     for pl in catalog:
         saved = tracked_map.get(pl.dirid)
+        is_fav = pl.dirid == FAVORITES_DIRID
         items.append(
             {
                 "dirid": pl.dirid,
@@ -29,6 +35,9 @@ def serialize_catalog_items(
                 "baseline_count": len(saved.song_ids) if saved else None,
                 "baseline_updated_at": saved.updated_at if saved else None,
                 "loaded_in_session": pl.dirid in loaded_dirids,
+                "is_favorites": is_fav,
+                "read_only": is_fav,
+                "read_only_reason": FAVORITES_READ_ONLY_REASON if is_fav else "",
             }
         )
     return items
@@ -59,12 +68,15 @@ def serialize_preview(
             ai_detected_version=prof.detected_version,
         )
         cover = track.cover_url or native.cover_url
+        song_mid = track.song_mid or native.song_mid
         ordered_tracks.append(
             {
                 "new_pos": new_pos + 1,
                 "orig_index": orig_idx,
                 "orig_pos": orig_idx + 1,
                 "song_id": track.song_id,
+                "song_mid": song_mid,
+                "qqmusic_url": build_qqmusic_song_url(song_mid),
                 "song_type": track.song_type,
                 "title": track.title,
                 "subtitle": track.subtitle or native.subtitle,
@@ -108,10 +120,14 @@ def serialize_preview(
             if len(mosaic_covers) >= 4:
                 break
 
+    is_fav = ctx.dirid == FAVORITES_DIRID
     return {
         "dirid": ctx.dirid,
         "tid": ctx.tid,
         "title": ctx.title,
+        "is_favorites": is_fav,
+        "read_only": is_fav,
+        "read_only_reason": FAVORITES_READ_ONLY_REASON if is_fav else "",
         "count": len(ctx.tracks),
         "declared_total": ctx.declared_total,
         "mosaic_covers": mosaic_covers,

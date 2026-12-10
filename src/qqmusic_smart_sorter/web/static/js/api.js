@@ -14,7 +14,9 @@ export const state = {
   progressTimer: null,
   progressShowTimer: null,
   cacheVersionFilter: '',
+  cacheScope: 'all',
   cacheSearchTimer: null,
+  newSongsQueue: [],
   dragFromIdx: null,
   qrSessionId: null,
   qrPollTimer: null,
@@ -72,4 +74,14 @@ export function versionPillHtml(verType, verLabel) {
 export function coverThumbHtml(url) {
   if (!url) return `<div class="cover-thumb">${DISC_SVG}</div>`;
   return `<div class="cover-thumb"><img src="${escapeHtml(url)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.parentElement.innerHTML=window.DISC_SVG"/></div>`;
+}
+
+export function qqmusicLinkHtml(url, title = '') {
+  if (!url) return '';
+  const safeTip = title
+    ? `在 QQ 音乐官方公开页核听《${title}》（y.qq.com）`
+    : '在 QQ 音乐官方公开页核听（y.qq.com）';
+  return `<a class="qq-ext-link" href="${escapeHtml(url)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(safeTip)}" onclick="event.stopPropagation()" aria-label="在 QQ 音乐查看">
+    <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+  </a>`;
 }

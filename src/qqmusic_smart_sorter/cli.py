@@ -550,38 +550,65 @@ def ui(
     no_open: bool = typer.Option(
         False,
         "--no-open",
-        help="Do not automatically open the Web UI in your default browser.",
+        help="Do not automatically open the Web UI window.",
+    ),
+    app_window: bool = typer.Option(
+        True,
+        "--app/--browser",
+        help="Open in a standalone borderless Edge/Chrome app window (fallback to default browser).",
+    ),
+    auto_exit: bool = typer.Option(
+        False,
+        "--auto-exit",
+        help="Automatically exit the local backend after all Studio windows close (sleep-safe grace window).",
+    ),
+    auto_exit_grace: float = typer.Option(
+        14.0,
+        "--auto-exit-grace",
+        min=5.0,
+        max=120.0,
+        help="Grace period in seconds after the last window closes before auto-exit (default 14s).",
     ),
 ) -> None:
     """Launch the lightweight localhost-only Web UI studio (<100 MB RAM)."""
-    import socket
-    import threading
-    import webbrowser
+    from .launcher import find_free_port, find_running_studio_port, run_studio_server
 
-    import uvicorn
+    running_port = find_running_studio_port(port)
+    if running_port is not None:
+        console.print(
+            f"[bold green]检测到 QQ 音乐智能理歌台已在运行：[/bold green]http://127.0.0.1:{running_port}"
+            + ("（正在打开独立窗口...）" if not no_open else "")
+        )
+        run_studio_server(
+            port=port,
+            open_browser=not no_open,
+            prefer_app_window=app_window,
+            auto_exit_grace_seconds=0.0,
+        )
+        return
 
-    from .web import create_web_app
-
-    chosen_port = port
-    for candidate in range(port, min(port + 20, 65535)):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            if sock.connect_ex(("127.0.0.1", candidate)) != 0:
-                chosen_port = candidate
-                break
-
+    chosen_port = find_free_port(port)
     if chosen_port != port:
         console.print(f"[yellow]端口 {port} 已被占用，已自动顺延至空闲端口 {chosen_port}。[/yellow]")
 
-    settings = get_settings()
-    web_app = create_web_app(settings)
-    url = f"http://127.0.0.1:{chosen_port}"
-    console.print(
-        f"[bold green]正在启动 QQmusic-Smart-Sorter 本地 Web UI：[/bold green][link={url}]{url}[/link] "
-        "[dim]（仅监听 127.0.0.1 本机回环，按 Ctrl+C 停止）[/dim]"
+    def _announce(_bound_port: int, url: str) -> None:
+        exit_hint = (
+            f"关闭窗口约 {int(round(auto_exit_grace))} 秒后自动退出"
+            if auto_exit
+            else "按 Ctrl+C 停止"
+        )
+        console.print(
+            f"[bold green]正在启动 QQmusic-Smart-Sorter 本地 Web UI：[/bold green][link={url}]{url}[/link] "
+            f"[dim]（仅监听 127.0.0.1 本机回环，{exit_hint}）[/dim]"
+        )
+
+    run_studio_server(
+        port=chosen_port,
+        open_browser=not no_open,
+        prefer_app_window=app_window,
+        auto_exit_grace_seconds=auto_exit_grace if auto_exit else 0.0,
+        on_started=_announce,
     )
-    if not no_open:
-        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
-    uvicorn.run(web_app, host="127.0.0.1", port=chosen_port, log_level="warning")
 
 
 @app.command("verify-phase0")

@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException
 
 from ... import __version__
 from ...config import SortMode
-from ...services import MODE_LABELS
+from ...services import MODE_LABELS, format_provider_chip_text
 from ...storage import SongCacheDB
 from ..schemas import StartQRLoginRequest
 from ..state import StudioState
@@ -16,10 +16,10 @@ from ..state import StudioState
 
 def build_auth_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["auth"])
-    cfg = state.settings
 
     @router.get("/api/status")
     async def get_status() -> dict[str, Any]:
+        cfg = state.settings
         auth_info = state.get_auth_summary()
         with SongCacheDB(state.db_path) as db:
             cache_stats = db.stats()
@@ -28,10 +28,14 @@ def build_auth_router(state: StudioState) -> APIRouter:
             "version": __version__,
             "auth": auth_info,
             "default_provider": cfg.ai_provider.value,
+            "provider_chip": format_provider_chip_text(cfg),
             "gemini_model": cfg.gemini_model,
             "gemini_embedding_model": cfg.gemini_embedding_model,
+            "gemini_thinking_level": cfg.gemini_thinking_level,
+            "openai_model": cfg.openai_model or "",
             "has_gemini_key": bool(cfg.gemini_api_key),
             "has_openai_endpoint": bool(cfg.openai_base_url and cfg.openai_model),
+            "auto_exit_enabled": state.lifecycle.enabled,
             "cache_stats": cache_stats,
             "modes": [{"id": m.value, "label": MODE_LABELS[m]} for m in SortMode],
         }

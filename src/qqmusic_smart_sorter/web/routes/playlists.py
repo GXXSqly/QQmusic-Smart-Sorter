@@ -28,7 +28,6 @@ from ..state import LoadProgressState, StudioState
 
 def build_playlists_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["playlists"])
-    cfg = state.settings
     db_path = state.db_path
 
     @router.get("/api/playlists")
@@ -124,6 +123,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/playlists/{dirid}/load")
     async def load_playlist(dirid: int, req: LoadPlaylistRequest) -> dict[str, Any]:
+        cfg = state.settings
         try:
             provider = create_provider(cfg, override_mode=req.provider)
         except Exception as exc:

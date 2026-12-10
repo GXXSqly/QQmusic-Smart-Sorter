@@ -2,11 +2,13 @@
 
 from .client import (
     FAVORITES_DIRID,
+    FAVORITES_READ_ONLY_REASON,
     PHASE0_TEST_PLAYLIST_PREFIX,
     VERSION_LABELS,
     PlaylistSafetyError,
     SafeQQMusicClient,
     SongNativeSignalReport,
+    build_qqmusic_song_url,
     clean_official_labels,
     detect_song_version,
     extract_lyric_snippet,
@@ -16,11 +18,13 @@ from .client import (
 
 __all__ = [
     "FAVORITES_DIRID",
+    "FAVORITES_READ_ONLY_REASON",
     "PHASE0_TEST_PLAYLIST_PREFIX",
     "VERSION_LABELS",
     "PlaylistSafetyError",
     "SafeQQMusicClient",
     "SongNativeSignalReport",
+    "build_qqmusic_song_url",
     "clean_official_labels",
     "detect_song_version",
     "extract_lyric_snippet",

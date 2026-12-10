@@ -1,71 +1,111 @@
-"""One-click Windows launcher for QQmusic-Smart-Sorter local Web UI Studio.
+"""One-click Windows & macOS launcher for QQmusic-Smart-Sorter Independent App Studio.
 
 Behavior:
-- If the local studio is already running on http://127.0.0.1:8799, immediately open the
-  browser tab without launching a duplicate process.
-- Otherwise, start the local studio server (strictly 127.0.0.1 loopback) and open the
-  browser automatically. Closing the console window stops the server cleanly.
+- Supports completely console-free startup (Windows `pythonw.exe` / macOS `.app` or `.command`)
+  by redirecting logs cleanly to `data/studio_launcher.log`.
+- If the local Studio is already running on 127.0.0.1:8799+, immediately opens an independent
+  Edge/Chrome `--app` window (fallback: default browser) without launching a duplicate server.
+- Otherwise starts the strictly 127.0.0.1 backend with sleep-safe auto-exit (closes cleanly
+  ~14s after all Studio windows are closed, while protecting F5 refreshes, OS sleep/wake, and
+  in-flight cloud sync / AI enrichment tasks).
 """
 
 from __future__ import annotations
 
-import json
+import argparse
 import os
-import sys
-import time
-import urllib.request
-import webbrowser
+import traceback
 from pathlib import Path
 
-DEFAULT_PORT = 8799
+
+def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Launch QQmusic-Smart-Sorter Web Studio")
+    parser.add_argument("--port", type=int, default=8799, help="Preferred localhost port (default 8799)")
+    parser.add_argument(
+        "--browser",
+        action="store_true",
+        help="Open in normal default browser tab instead of independent --app window",
+    )
+    parser.add_argument(
+        "--no-auto-exit",
+        action="store_true",
+        help="Keep backend running even after all Studio windows are closed",
+    )
+    parser.add_argument(
+        "--grace",
+        type=float,
+        default=14.0,
+        help="Auto-exit grace window in seconds after all windows close (default 14s)",
+    )
+    parser.add_argument(
+        "--console",
+        action="store_true",
+        help="Verbose console mode (for debugging in a terminal)",
+    )
+    return parser.parse_args(argv)
 
 
-def _is_studio_running(port: int) -> bool:
-    url = f"http://127.0.0.1:{port}/api/status"
-    try:
-        with urllib.request.urlopen(url, timeout=0.6) as resp:
-            if resp.status != 200:
-                return False
-            data = json.loads(resp.read().decode("utf-8"))
-            return isinstance(data, dict) and "modes" in data and "auth" in data
-    except Exception:
-        return False
-
-
-def main() -> int:
+def main(argv: list[str] | None = None) -> int:
     os.environ.setdefault("PYTHONIOENCODING", "utf-8")
     os.environ.setdefault("PYTHONUTF8", "1")
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
     project_root = Path(__file__).resolve().parent.parent
     os.chdir(project_root)
 
-    if _is_studio_running(DEFAULT_PORT):
-        url = f"http://127.0.0.1:{DEFAULT_PORT}"
-        print(f"检测到 QQ 音乐智能理歌台已在运行，正在打开浏览器：{url}")
-        webbrowser.open(url)
-        time.sleep(1.5)
-        return 0
+    args = _parse_args(argv)
+    log_path = project_root / "data" / "studio_launcher.log"
 
-    print("============================================================")
-    print("  QQ 音乐智能理歌台 (QQmusic-Smart-Sorter Studio)")
-    print("  • 仅运行在 127.0.0.1 本机回环地址，保护账号与密钥安全")
-    print("  • 启动后将自动打开浏览器；不用时直接关闭本窗口即可停止服务")
-    print("============================================================")
-    print()
+    from qqmusic_smart_sorter.launcher import (
+        configure_headless_logging,
+        run_studio_server,
+        show_fatal_error_dialog,
+    )
+
+    is_headless = configure_headless_logging(log_path) and not args.console
+    grace = 0.0 if (args.no_auto_exit or args.console) else max(5.0, float(args.grace))
+
+    if not is_headless:
+        print("============================================================")
+        print("  QQ 音乐智能理歌台 (QQmusic-Smart-Sorter Studio)")
+        print("  • 仅监听 127.0.0.1 本机回环地址，保护账号与密钥安全")
+        if grace > 0:
+            print(f"  • 独立应用窗口模式：关闭所有理歌台窗口约 {int(round(grace))} 秒后自动退出")
+        else:
+            print("  • 调试控制台模式：按 Ctrl+C 停止服务")
+        print("============================================================")
+        print()
 
     try:
-        from qqmusic_smart_sorter.cli import ui
-
-        ui(port=DEFAULT_PORT, no_open=False)
-        return 0
+        return run_studio_server(
+            port=args.port,
+            open_browser=True,
+            prefer_app_window=not args.browser,
+            auto_exit_grace_seconds=grace,
+            headless=is_headless,
+        )
     except KeyboardInterrupt:
-        print("\n服务已安全停止。")
+        if not is_headless:
+            print("\n服务已安全停止。")
         return 0
     except Exception as exc:
-        print(f"\n启动失败：{exc}")
-        input("按回车键退出...")
+        tb = traceback.format_exc()
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            with open(log_path, "a", encoding="utf-8") as fh:
+                fh.write(f"\n[FATAL] {exc}\n{tb}\n")
+        except OSError:
+            pass
+        if is_headless:
+            show_fatal_error_dialog(
+                "QQ 音乐智能理歌台启动失败",
+                f"启动本地服务时遇到错误：{exc}\n\n详细日志已保存至：\n{log_path}",
+            )
+        else:
+            print(f"\n启动失败：{exc}")
+            try:
+                input("按回车键退出...")
+            except EOFError:
+                pass
         return 1
 
 

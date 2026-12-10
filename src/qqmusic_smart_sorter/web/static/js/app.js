@@ -6,6 +6,7 @@ import {
   closeModal,
   coverThumbHtml,
   escapeHtml,
+  qqmusicLinkHtml,
   showToast,
   state,
   versionPillHtml,
@@ -15,10 +16,12 @@ import {
   debouncedLoadCache,
   deleteCachedSong,
   loadCacheLibrary,
+  setCacheScope,
   setCacheVersionFilter,
   updateCacheIndicators,
 } from './cache_view.js';
 import { hidePointTip, renderCurveSvg, setChartMode, showPointTip } from './charts.js';
+import { startLifecycleHeartbeat } from './lifecycle.js';
 import {
   configureModalCallbacks,
   executeApply,
@@ -36,6 +39,14 @@ import {
   setAuthChangedHandler,
   startQrLogin,
 } from './qr_auth.js';
+import {
+  onSettingsProviderChange,
+  openSettingsModal,
+  renderAiPill,
+  saveSettings,
+  setSettingsSavedHandler,
+  testAiSettings,
+} from './settings.js';
 
 function renderMosaic(covers) {
   const box = document.getElementById('mosaicBox');
@@ -75,13 +86,25 @@ function switchWorkspaceTab(tab) {
   }
 }
 
+async function handleSystemWake() {
+  try {
+    const st = await api('/api/status');
+    state.status = st;
+    renderAuthPill(st.auth);
+    renderAiPill(st);
+    updateCacheIndicators(st.cache_stats);
+  } catch (_) {
+    // Silent recovery; next user action will retry seamlessly
+  }
+}
+
 async function init() {
+  startLifecycleHeartbeat({ onWake: handleSystemWake });
   try {
     state.status = await api('/api/status');
     document.getElementById('versionTag').textContent = 'v' + state.status.version;
     renderAuthPill(state.status.auth);
-    document.getElementById('aiPill').textContent =
-      `${state.status.gemini_model} + ${state.status.gemini_embedding_model}`;
+    renderAiPill(state.status);
     updateCacheIndicators(state.status.cache_stats);
     document.getElementById('providerSelect').value = state.status.default_provider;
     await loadPlaylists();
@@ -112,7 +135,129 @@ async function loadPlaylists({ forceCloud = false } = {}) {
   }
 }
 
+function getPendingNewSongPlaylists() {
+  const byDirid = new Map(state.playlists.map(p => [p.dirid, p]));
+  const pending = [];
+  for (const [rawDirid, diff] of Object.entries(state.diffsByDirid || {})) {
+    const dirid = Number(rawDirid);
+    if (!diff || !(diff.added_count > 0)) continue;
+    const pl = byDirid.get(dirid);
+    if (pl && pl.read_only) continue;
+    pending.push({
+      dirid,
+      title: (pl && pl.title) || diff.title || '未命名歌单',
+      added_count: diff.added_count,
+    });
+  }
+  return pending;
+}
+
+function renderBatchNewQueueBar() {
+  const bar = document.getElementById('batchNewQueueBar');
+  if (!bar) return;
+  const pending = getPendingNewSongPlaylists();
+  if (!pending.length) {
+    bar.style.display = 'none';
+    bar.innerHTML = '';
+    return;
+  }
+  const totalNew = pending.reduce((acc, item) => acc + item.added_count, 0);
+  const chipsHtml = pending.map(item => `
+    <button class="queue-chip" type="button" onclick="startNewSongsQueue(${item.dirid})">
+      ${escapeHtml(item.title)} <span>+${item.added_count}</span>
+    </button>
+  `).join('');
+
+  bar.style.display = 'flex';
+  bar.innerHTML = `
+    <div class="queue-bar-head">
+      <span>发现 <strong>${pending.length} 个</strong>歌单共 <strong>+${totalNew} 首</strong>新歌待插空</span>
+      <button class="btn sm soft-gold" type="button" onclick="startNewSongsQueue()">
+        ${pending.length > 1 ? `连续处理 (${pending.length})` : '立即处理'}
+      </button>
+    </div>
+    <div class="queue-chip-list">${chipsHtml}</div>
+  `;
+}
+
+function renderQueueProgressRibbon() {
+  const ribbon = document.getElementById('queueProgressRibbon');
+  if (!ribbon) return;
+  const pendingMap = new Map(getPendingNewSongPlaylists().map(p => [p.dirid, p]));
+  state.newSongsQueue = state.newSongsQueue.filter(id => pendingMap.has(id));
+  if (!state.newSongsQueue.length || !state.preview || !state.newSongsQueue.includes(state.currentDirid)) {
+    ribbon.style.display = 'none';
+    ribbon.innerHTML = '';
+    return;
+  }
+  const pos = state.newSongsQueue.indexOf(state.currentDirid) + 1;
+  const total = state.newSongsQueue.length;
+  const curItem = pendingMap.get(state.currentDirid);
+  const hasMore = total > 1;
+  ribbon.style.display = 'flex';
+  ribbon.innerHTML = `
+    <div class="queue-ribbon-text">
+      <span class="badge new-tag">新歌连处理 ${pos}/${total}</span>
+      <span>正在预览「<strong>${escapeHtml(curItem.title)}</strong>」的 +${curItem.added_count} 首新歌精准插空；确认同步后将自动跳往下一个待处理歌单。</span>
+    </div>
+    <div style="display:flex;gap:8px;flex-shrink:0;">
+      ${hasMore ? '<button class="btn sm" type="button" onclick="skipQueueNext()">跳过 → 下一个</button>' : ''}
+      <button class="btn sm" type="button" onclick="exitNewSongsQueue()">退出队列</button>
+    </div>
+  `;
+}
+
+async function startNewSongsQueue(firstDirid = null) {
+  const pending = getPendingNewSongPlaylists();
+  if (!pending.length) {
+    showToast('当前没有待归位的新歌歌单。');
+    return;
+  }
+  const ids = pending.map(p => p.dirid);
+  if (firstDirid !== null && ids.includes(firstDirid)) {
+    state.newSongsQueue = [firstDirid, ...ids.filter(id => id !== firstDirid)];
+  } else {
+    state.newSongsQueue = ids;
+  }
+  await selectPlaylist(state.newSongsQueue[0]);
+}
+
+async function skipQueueNext() {
+  if (state.newSongsQueue.length <= 1) {
+    exitNewSongsQueue();
+    return;
+  }
+  const idx = state.newSongsQueue.indexOf(state.currentDirid);
+  const nextIdx = idx >= 0 ? (idx + 1) % state.newSongsQueue.length : 0;
+  await selectPlaylist(state.newSongsQueue[nextIdx]);
+}
+
+function exitNewSongsQueue() {
+  state.newSongsQueue = [];
+  renderQueueProgressRibbon();
+}
+
+async function onPlaylistApplied(dirid, title) {
+  const wasQueued = state.newSongsQueue.includes(dirid);
+  state.newSongsQueue = state.newSongsQueue.filter(id => id !== dirid);
+  renderBatchNewQueueBar();
+  renderQueueProgressRibbon();
+  if (!wasQueued) return;
+
+  const pendingMap = new Map(getPendingNewSongPlaylists().map(p => [p.dirid, p]));
+  state.newSongsQueue = state.newSongsQueue.filter(id => pendingMap.has(id));
+  if (state.newSongsQueue.length > 0) {
+    const nextId = state.newSongsQueue[0];
+    const nextItem = pendingMap.get(nextId);
+    showToast(`「${title}」已同步！正在为你打开下一个新歌歌单「${nextItem ? nextItem.title : ''}」...`);
+    await selectPlaylist(nextId);
+  } else {
+    showToast('🎉 队列中所有新歌歌单已全部插空归位并同步完成！');
+  }
+}
+
 function renderPlaylists() {
+  renderBatchNewQueueBar();
   const q = (document.getElementById('plSearch').value || '').trim().toLowerCase();
   const list = document.getElementById('playlistList');
   const filtered = state.playlists.filter(p => !q || p.title.toLowerCase().includes(q));
@@ -125,16 +270,19 @@ function renderPlaylists() {
     const active = p.dirid === state.currentDirid && state.activeTab === 'playlists' ? ' active' : '';
     const diff = state.diffsByDirid[p.dirid];
     let badgeHtml = `<span class="badge">${p.songnum} 首</span>`;
-    if (diff && diff.added_count > 0) {
+    if (!p.read_only && diff && diff.added_count > 0) {
       badgeHtml = `<span class="badge diff">+${diff.added_count} 新歌</span>`;
-    } else if (p.tracked) {
+    } else if (p.tracked && !p.read_only) {
       badgeHtml = `<span class="badge tracked">${p.songnum} 首</span>`;
     }
+    const subTag = p.read_only
+      ? '<div class="pl-tag-line fav-tag">♥ 官方只读 · 可体检</div>'
+      : (p.tracked ? '<div class="pl-tag-line">已智能整理</div>' : '');
     return `
       <div class="pl-item${active}" onclick="selectPlaylist(${p.dirid})">
         <div style="min-width:0;">
           <div class="pl-title">${escapeHtml(p.title)}</div>
-          ${p.tracked ? '<div class="pl-tag-line">已智能整理</div>' : ''}
+          ${subTag}
         </div>
         ${badgeHtml}
       </div>`;
@@ -231,6 +379,13 @@ function stopProgressPolling() {
 }
 
 async function selectPlaylist(dirid) {
+  const plMeta = state.playlists.find(p => p.dirid === dirid);
+  if (plMeta && plMeta.songnum > 80 && !plMeta.loaded_in_session && !plMeta.tracked) {
+    const ok = confirm(
+      `歌单「${plMeta.title}」共有 ${plMeta.songnum} 首曲目。首次加载需要限速拉取原生信息并分析未缓存曲目，耗时可能较长；确定要现在加载吗？`,
+    );
+    if (!ok) return;
+  }
   state.currentDirid = dirid;
   state.lockedPositions = {};
   switchWorkspaceTab('playlists');
@@ -338,12 +493,34 @@ function renderEditor() {
   document.getElementById('providerNote').textContent = `特征引擎：${p.provider_key} · ${sourceLabel}`;
 
   const diffBadge = document.getElementById('diffBannerBadge');
-  if (p.added_since_baseline > 0) {
+  if (!p.read_only && p.added_since_baseline > 0) {
     diffBadge.style.display = 'inline-block';
     diffBadge.textContent = `发现 +${p.added_since_baseline} 首新歌（已推荐增量精准插空）`;
   } else {
     diffBadge.style.display = 'none';
   }
+
+  const roNotice = document.getElementById('readOnlyNotice');
+  if (roNotice) {
+    if (p.read_only) {
+      roNotice.style.display = 'flex';
+      roNotice.innerHTML = `<span>♥</span><div><strong>只读保护模式：</strong>${escapeHtml(p.read_only_reason || '该系统歌单不支持自定义排序写回，仅开放预览与歌单体检。')}</div>`;
+    } else {
+      roNotice.style.display = 'none';
+      roNotice.innerHTML = '';
+    }
+  }
+
+  const applyBtn = document.getElementById('applyBtn');
+  if (applyBtn) {
+    applyBtn.disabled = Boolean(p.read_only);
+    applyBtn.textContent = p.read_only ? '只读保护（不支持写回）' : '应用新顺序到 QQ 音乐';
+    applyBtn.title = p.read_only
+      ? (p.read_only_reason || '官方「我喜欢」不支持自定义排序写回')
+      : '备份快照后原地同步新曲序到 QQ 音乐云端';
+  }
+
+  renderQueueProgressRibbon();
 
   const modes = (state.status && state.status.modes) || [];
   document.getElementById('modeBar').innerHTML = modes.map(m => `
@@ -455,7 +632,7 @@ function renderTrackTable(p) {
           <div class="song-cell">
             ${coverThumbHtml(t.cover_url)}
             <div style="min-width:0;">
-              <div class="song-title">${newBadge}${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}</div>
+              <div class="song-title">${newBadge}${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}${qqmusicLinkHtml(t.qqmusic_url, t.title)}</div>
               <div class="song-meta">${escapeHtml(t.singers.join(' / '))}${albumText}</div>
             </div>
           </div>
@@ -491,7 +668,7 @@ function clearAllDragIndicators() {
 }
 
 function onRowDragStart(evt, idx) {
-  if (evt.target && evt.target.closest('button, select, option')) {
+  if (evt.target && evt.target.closest('button, select, option, a')) {
     evt.preventDefault();
     return;
   }
@@ -569,6 +746,17 @@ configureModalCallbacks({
   refreshPreview,
   loadPlaylists,
   reloadCurrentPlaylist,
+  onPlaylistApplied,
+});
+
+setSettingsSavedHandler(async (_updated, providerChanged) => {
+  if (state.currentDirid !== null && state.activeTab === 'playlists') {
+    await reloadCurrentPlaylist(false);
+  } else if (state.activeTab === 'cache' || providerChanged) {
+    if (state.activeTab === 'cache') {
+      await loadCacheLibrary();
+    }
+  }
 });
 
 setAuthChangedHandler(async (loggedIn, auth) => {
@@ -576,7 +764,10 @@ setAuthChangedHandler(async (loggedIn, auth) => {
     state.currentDirid = null;
     state.preview = null;
     state.diffsByDirid = {};
+    state.newSongsQueue = [];
     state.lockedPositions = {};
+    renderBatchNewQueueBar();
+    renderQueueProgressRibbon();
     if (state.activeTab === 'playlists') {
       document.getElementById('editorView').style.display = 'none';
       document.getElementById('emptyState').style.display = 'block';
@@ -588,7 +779,10 @@ setAuthChangedHandler(async (loggedIn, auth) => {
     state.currentDirid = null;
     state.preview = null;
     state.diffsByDirid = {};
+    state.newSongsQueue = [];
     state.lockedPositions = {};
+    renderBatchNewQueueBar();
+    renderQueueProgressRibbon();
     switchWorkspaceTab('playlists');
     document.getElementById('playlistList').innerHTML =
       '<div style="padding:18px;color:var(--muted);font-size:13px;">已切换账号，正在自动同步新账号的云端歌单...</div>';
@@ -626,6 +820,7 @@ Object.assign(window, {
   undoSnapshot,
   debouncedLoadCache,
   setCacheVersionFilter,
+  setCacheScope,
   loadCacheLibrary,
   deleteCachedSong,
   backfillMissingVersions,
@@ -633,6 +828,13 @@ Object.assign(window, {
   closeAuthModal,
   startQrLogin,
   logoutAccount,
+  openSettingsModal,
+  onSettingsProviderChange,
+  testAiSettings,
+  saveSettings,
+  startNewSongsQueue,
+  skipQueueNext,
+  exitNewSongsQueue,
 });
 
 init();

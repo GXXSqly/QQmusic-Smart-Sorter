@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -10,15 +11,39 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from fastapi import HTTPException
-from qqmusic_api import Credential
+from qqmusic_api import (
+    Credential,
+    CredentialExpiredError,
+    CredentialInvalidError,
+    HTTPError,
+    LoginAuthExpiredError,
+    NetworkError,
+    TimeoutNetworkError,
+)
 
 from ..auth import KeyringCredentialStore, summarize_credential
 from ..config import Settings
 from ..qqmusic import SafeQQMusicClient
 from ..services import LoadedPlaylistContext, WebQRAuthManager
 from ..storage import PlaylistCatalogItem, SongCacheDB
+from .lifecycle import StudioLifecycleManager
 
+logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
+
+_AUTH_RECOVERABLE_ERRORS = (
+    CredentialExpiredError,
+    CredentialInvalidError,
+    LoginAuthExpiredError,
+)
+_NETWORK_RECOVERABLE_ERRORS = (
+    NetworkError,
+    TimeoutNetworkError,
+    HTTPError,
+    ConnectionError,
+    TimeoutError,
+    OSError,
+)
 
 
 @dataclass
@@ -49,10 +74,18 @@ class VersionBackfillProgressState:
 
 
 class StudioState:
-    """Shared per-app runtime state holding persistent QQ Music client, caches, and QR auth manager."""
+    """Shared per-app runtime state holding persistent QQ Music client, caches, lifecycle, and QR auth."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        *,
+        env_path: Path | None = None,
+        auto_exit_grace_seconds: float = 0.0,
+        shutdown_callback: Callable[[], None] | None = None,
+    ) -> None:
         self.settings = settings
+        self.env_path: Path = env_path if env_path is not None else Path(".env")
         self.settings.ensure_local_dirs()
         self.db_path: Path = self.settings.data_dir / "songs_profile.db"
         self.loaded: dict[int, LoadedPlaylistContext] = {}
@@ -60,9 +93,13 @@ class StudioState:
         self.version_backfill_progress = VersionBackfillProgressState()
         self.version_backfill_lock = asyncio.Lock()
         self.io_lock = asyncio.Lock()
+        self.in_flight_requests: int = 0
         self._keyring_cred: Credential | None = None
         self._keyring_loaded_at: float = 0.0
-        self._cred_checked_at: float = 0.0
+        self._cred_checked_mono: float = 0.0
+        self._cred_checked_wall: float = 0.0
+        self._client_stale: bool = False
+        self._force_recheck_cred: bool = False
         self._last_musicid: int | None = None
         self._client: SafeQQMusicClient | None = None
         self.catalog_by_dirid: dict[int, PlaylistCatalogItem] = {}
@@ -70,6 +107,57 @@ class StudioState:
             store_factory=self.make_store,
             device_path=self.settings.device_cache_path,
         )
+        self.lifecycle = StudioLifecycleManager(
+            enabled=auto_exit_grace_seconds > 0.0,
+            grace_seconds=auto_exit_grace_seconds if auto_exit_grace_seconds > 0.0 else 14.0,
+            has_active_work=self.has_active_work,
+            on_sleep_wake=self.mark_sleep_wake,
+            on_shutdown=shutdown_callback,
+        )
+
+    def has_active_work(self) -> bool:
+        """True if any user-visible request, cloud IO, or AI enrichment is currently running."""
+        if self.in_flight_requests > 0:
+            return True
+        if self.io_lock.locked() or self.version_backfill_lock.locked():
+            return True
+        if self.version_backfill_progress.running:
+            return True
+        return any(
+            prog.stage not in {"idle", "done", "error"}
+            for prog in self.progress.values()
+        )
+
+    def mark_sleep_wake(self) -> None:
+        """Flag persistent QQ Music socket & credential for proactive self-healing on next use."""
+        self._client_stale = True
+        self._force_recheck_cred = True
+
+    def apply_updated_settings(self, new_settings: Settings) -> None:
+        """Hot-apply updated settings without restarting the server."""
+        old = self.settings
+        provider_changed = (
+            old.ai_provider != new_settings.ai_provider
+            or old.gemini_model != new_settings.gemini_model
+            or old.gemini_embedding_model != new_settings.gemini_embedding_model
+            or old.gemini_thinking_level != new_settings.gemini_thinking_level
+            or old.gemini_api_key != new_settings.gemini_api_key
+            or old.google_cloud_project != new_settings.google_cloud_project
+            or old.google_cloud_location != new_settings.google_cloud_location
+            or old.openai_base_url != new_settings.openai_base_url
+            or old.openai_api_key != new_settings.openai_api_key
+            or old.openai_model != new_settings.openai_model
+            or old.openai_embedding_model != new_settings.openai_embedding_model
+        )
+        delay_changed = (
+            old.request_delay_min != new_settings.request_delay_min
+            or old.request_delay_max != new_settings.request_delay_max
+        )
+        self.settings = new_settings
+        if provider_changed:
+            self.loaded.clear()
+        if delay_changed:
+            self._client_stale = True
 
     def make_store(self) -> KeyringCredentialStore:
         return KeyringCredentialStore(
@@ -142,11 +230,15 @@ class StudioState:
         """Apply freshly scanned credential, switch per-account caches if needed, and reset client."""
         async with self.io_lock:
             await self.close_client()
-            now = time.monotonic()
+            now_mono = time.monotonic()
+            now_wall = time.time()
             changed = self.ensure_active_account(credential.musicid)
             self._keyring_cred = credential
-            self._keyring_loaded_at = now
-            self._cred_checked_at = now
+            self._keyring_loaded_at = now_mono
+            self._cred_checked_mono = now_mono
+            self._cred_checked_wall = now_wall
+            self._client_stale = False
+            self._force_recheck_cred = False
             return changed
 
     async def logout(self) -> bool:
@@ -157,14 +249,30 @@ class StudioState:
                 self._last_musicid = self._keyring_cred.musicid
             self._keyring_cred = None
             self._keyring_loaded_at = 0.0
-            self._cred_checked_at = 0.0
+            self._cred_checked_mono = 0.0
+            self._cred_checked_wall = 0.0
+            self._client_stale = False
+            self._force_recheck_cred = False
             self.loaded.clear()
             self.catalog_by_dirid.clear()
             return self.make_store().delete()
 
-    async def get_client(self) -> SafeQQMusicClient:
-        """Return a persistent, device-cached `SafeQQMusicClient` (caller must hold `self.io_lock`)."""
-        cred, _ = self.load_keyring_credential()
+    async def _open_fresh_client(self, cred: Credential) -> SafeQQMusicClient:
+        await self.close_client()
+        client = SafeQQMusicClient(
+            cred,
+            delay_min=self.settings.request_delay_min,
+            delay_max=self.settings.request_delay_max,
+            device_path=self.settings.device_cache_path,
+        )
+        await client.open()
+        self._client = client
+        self._client_stale = False
+        return client
+
+    async def get_client(self, *, force_fresh: bool = False) -> SafeQQMusicClient:
+        """Return a persistent, sleep-resilient `SafeQQMusicClient` (caller must hold `self.io_lock`)."""
+        cred, _ = self.load_keyring_credential(force_reload=force_fresh or self._force_recheck_cred)
         if cred is None:
             await self.close_client()
             raise HTTPException(
@@ -172,45 +280,56 @@ class StudioState:
                 detail="未检测到有效 QQ 音乐登录态，请点击右上角「扫码登录」完成微信 / QQ 扫码。",
             )
 
-        if self._client is None:
-            client = SafeQQMusicClient(
-                cred,
-                delay_min=self.settings.request_delay_min,
-                delay_max=self.settings.request_delay_max,
-                device_path=self.settings.device_cache_path,
-            )
-            await client.open()
-            self._client = client
+        if self._client is None or force_fresh or self._client_stale:
+            await self._open_fresh_client(cred)
 
-        now = time.monotonic()
-        if (now - self._cred_checked_at) >= 1800.0:
-            expired = await self._client.check_expired()
+        now_mono = time.monotonic()
+        now_wall = time.time()
+        need_recheck = (
+            self._force_recheck_cred
+            or self._cred_checked_mono <= 0.0
+            or (now_mono - self._cred_checked_mono) >= 1800.0
+            or (self._cred_checked_wall > 0.0 and (now_wall - self._cred_checked_wall) >= 1800.0)
+        )
+
+        if need_recheck:
+            assert self._client is not None
+            try:
+                expired = await self._client.check_expired()
+            except _NETWORK_RECOVERABLE_ERRORS:
+                logger.info("Transient socket error during check_expired; rebuilding QQ Music client once.")
+                await self._open_fresh_client(cred)
+                assert self._client is not None
+                expired = await self._client.check_expired()
+
             if expired:
                 refreshed = await self._client.refresh_credential()
                 if refreshed is None:
                     await self.close_client()
                     self._keyring_cred = None
                     self._keyring_loaded_at = 0.0
-                    self._cred_checked_at = 0.0
+                    self._cred_checked_mono = 0.0
+                    self._cred_checked_wall = 0.0
+                    self._force_recheck_cred = False
                     raise HTTPException(
                         status_code=401,
                         detail="QQ 音乐登录态已过期且自动刷新失败，请点击右上角「扫码登录」重新授权。",
                     )
                 self.make_store().save(refreshed)
                 self._keyring_cred = refreshed
-                self._keyring_loaded_at = now
-                await self.close_client()
-                new_client = SafeQQMusicClient(
-                    refreshed,
-                    delay_min=self.settings.request_delay_min,
-                    delay_max=self.settings.request_delay_max,
-                    device_path=self.settings.device_cache_path,
-                )
-                await new_client.open()
-                self._client = new_client
-            self._cred_checked_at = now
+                self._keyring_loaded_at = now_mono
+                await self._open_fresh_client(refreshed)
 
+            self._cred_checked_mono = time.monotonic()
+            self._cred_checked_wall = time.time()
+            self._force_recheck_cred = False
+
+        assert self._client is not None
         return self._client
+
+    async def ensure_healthy_client_for_write(self) -> SafeQQMusicClient:
+        """Prepare a verified, fresh-if-stale client BEFORE starting a guarded cloud write."""
+        return await self.get_client(force_fresh=self._client_stale or self._force_recheck_cred)
 
     async def close_client(self) -> None:
         if self._client is not None:
@@ -222,7 +341,8 @@ class StudioState:
                 pass
 
     async def close(self) -> None:
-        """Gracefully close all background QR tasks and persistent HTTP connections."""
+        """Gracefully close watchdog, background QR tasks, and persistent HTTP connections."""
+        await self.lifecycle.stop()
         await self.qr_auth.close_all()
         await self.close_client()
 
@@ -230,7 +350,7 @@ class StudioState:
         self,
         op: Callable[[SafeQQMusicClient], Awaitable[_T]],
     ) -> _T:
-        """Execute an idempotent cloud read on the persistent client; reconnect once if stale."""
+        """Execute an idempotent cloud read with automatic sleep-wake reconnect & auth refresh."""
         async with self.io_lock:
             was_warm = self._client is not None
             try:
@@ -238,9 +358,17 @@ class StudioState:
                 return await op(client)
             except HTTPException:
                 raise
-            except Exception:
+            except _AUTH_RECOVERABLE_ERRORS:
+                logger.info("Auth error during cloud read; forcing credential recheck/refresh once.")
+                self._force_recheck_cred = True
+                self._client_stale = True
+                client = await self.get_client(force_fresh=True)
+                return await op(client)
+            except Exception as exc:
                 await self.close_client()
-                if not was_warm:
+                is_net_err = isinstance(exc, _NETWORK_RECOVERABLE_ERRORS)
+                if not was_warm and not is_net_err:
                     raise
-                client = await self.get_client()
+                logger.info("Cloud read interrupted (%s); reconnecting QQ Music client once.", type(exc).__name__)
+                client = await self.get_client(force_fresh=True)
                 return await op(client)

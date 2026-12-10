@@ -1,6 +1,6 @@
 /** Cached Songs SQLite Library Browser & Incremental AI Version Backfill. */
 
-import { api, coverThumbHtml, escapeHtml, showToast, state, versionPillHtml } from './api.js';
+import { api, coverThumbHtml, escapeHtml, qqmusicLinkHtml, showToast, state, versionPillHtml } from './api.js';
 
 export function updateCacheIndicators(cs) {
   if (!cs) return;
@@ -20,17 +20,48 @@ export function setCacheVersionFilter(btn, ver) {
   loadCacheLibrary();
 }
 
+export function setCacheScope(scope) {
+  state.cacheScope = scope === 'account' ? 'account' : 'all';
+  const allBtn = document.getElementById('cacheScopeAll');
+  const accBtn = document.getElementById('cacheScopeAccount');
+  if (allBtn) allBtn.classList.toggle('active', state.cacheScope === 'all');
+  if (accBtn) accBtn.classList.toggle('active', state.cacheScope === 'account');
+  loadCacheLibrary();
+}
+
 export async function loadCacheLibrary() {
   const q = encodeURIComponent(document.getElementById('cacheSearchInput').value || '');
   const ver = encodeURIComponent(state.cacheVersionFilter || '');
+  const scope = encodeURIComponent(state.cacheScope || 'all');
   const tbody = document.getElementById('cacheTbody');
   tbody.innerHTML = '<tr><td colspan="7" style="padding:24px;text-align:center;color:var(--muted);">正在读取本地 SQLite 缓存...</td></tr>';
   try {
-    const data = await api(`/api/cache/songs?q=${q}&version=${ver}&limit=500`);
+    const data = await api(`/api/cache/songs?q=${q}&version=${ver}&scope=${scope}&limit=500`);
     updateCacheIndicators(data.stats);
-    document.getElementById('cacheTotalBadge').textContent = `共缓存 ${data.stats.native_songs} 首`;
+    const totalAll = Number(data.total_native_count ?? data.stats.native_songs ?? 0);
+    const totalAcc = Number(data.account_song_count ?? 0);
+    const allBtn = document.getElementById('cacheScopeAll');
+    const accBtn = document.getElementById('cacheScopeAccount');
+    if (allBtn) {
+      allBtn.classList.toggle('active', data.scope !== 'account');
+      allBtn.textContent = `全部本机缓存 (${totalAll})`;
+    }
+    if (accBtn) {
+      accBtn.classList.toggle('active', data.scope === 'account');
+      accBtn.textContent = `仅看当前账号歌单 (${totalAcc})`;
+    }
+    const scopeHint = document.getElementById('cacheScopeHint');
+    if (scopeHint) {
+      scopeHint.innerHTML = data.active_account_logged_in
+        ? `💡 <strong>共享与隔离说明：</strong>底层歌曲资料与 AI 画像属于公共音乐知识（不含账号隐私），同设备多账号共享复用、0 重复计费；当前账号（<strong>${escapeHtml(data.active_account_label || '已登录')}</strong>）已打开或整理过的歌单共关联 <strong>${totalAcc} 首</strong> 曲目，各账号歌单目录与基线严格隔离存档。`
+        : '💡 <strong>共享与隔离说明：</strong>底层歌曲资料与 AI 画像属于公共音乐知识（不含账号隐私），同设备多账号共享复用；扫码登录后可按当前账号歌单筛选对应曲目。';
+    }
+
+    document.getElementById('cacheTotalBadge').textContent = data.scope === 'account'
+      ? `当前账号关联 ${totalAcc} 首`
+      : `本机共缓存 ${totalAll} 首`;
     document.getElementById('cacheDbInfo').textContent =
-      `数据库文件：${data.db_path}（${data.db_size_kb} KB） · AI 画像 ${data.stats.ai_profiles} 条 · 已整理歌单 ${data.stats.tracked_playlists} 个`;
+      `数据库文件：${data.db_path}（${data.db_size_kb} KB） · AI 画像 ${data.stats.ai_profiles} 条 · 当前账号已整理歌单 ${data.stats.tracked_playlists} 个`;
     document.getElementById('cacheShownCount').textContent = `当前显示 ${data.songs.length} 首`;
 
     const upgradeBanner = document.getElementById('cacheUpgradeBanner');
@@ -46,7 +77,10 @@ export async function loadCacheLibrary() {
     }
 
     if (!data.songs.length) {
-      tbody.innerHTML = '<tr><td colspan="7" style="padding:28px;text-align:center;color:var(--muted);">没有符合条件的已缓存歌曲</td></tr>';
+      const emptyText = data.scope === 'account' && Number(data.account_song_count || 0) === 0
+        ? '当前账号尚无已打开或已整理的歌单曲目缓存；点左侧任意歌单加载后会自动归属统计，也可切换到「全部本机缓存」查看共享曲库。'
+        : '没有符合条件的已缓存歌曲';
+      tbody.innerHTML = `<tr><td colspan="7" style="padding:28px;text-align:center;color:var(--muted);line-height:1.6;">${emptyText}</td></tr>`;
       return;
     }
     tbody.innerHTML = data.songs.map(s => {
@@ -58,7 +92,7 @@ export async function loadCacheLibrary() {
             <div class="song-cell">
               ${coverThumbHtml(s.cover_url)}
               <div style="min-width:0;">
-                <div class="song-title">${escapeHtml(s.title)}${versionPillHtml(s.version_type, s.version_label)}</div>
+                <div class="song-title">${escapeHtml(s.title)}${versionPillHtml(s.version_type, s.version_label)}${qqmusicLinkHtml(s.qqmusic_url, s.title)}</div>
                 <div class="song-meta">${escapeHtml((s.singers || []).join(' / '))}${albumText}</div>
               </div>
             </div>

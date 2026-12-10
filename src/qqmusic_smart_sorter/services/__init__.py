@@ -25,6 +25,17 @@ from .playlist_service import (
     undo_snapshot_safe,
 )
 from .qr_session import QRLoginSession, WebQRAuthManager
+from .settings_service import (
+    PROVIDER_LABELS,
+    VALID_THINKING_LEVELS,
+    build_connectivity_sample_track,
+    build_settings_view,
+    format_provider_chip_text,
+    mask_secret,
+    merge_settings_patch,
+    test_ai_provider_connectivity,
+    update_env_file,
+)
 
 __all__ = [
     "ApplySortOutcome",
@@ -32,21 +43,30 @@ __all__ = [
     "FULL_COMPARE_MODES",
     "LoadedPlaylistContext",
     "MODE_LABELS",
+    "PROVIDER_LABELS",
     "PlaylistDiffItem",
     "QRLoginSession",
     "TrackMeta",
     "UndoSnapshotOutcome",
+    "VALID_THINKING_LEVELS",
     "VersionBackfillOutcome",
     "WebQRAuthManager",
     "analyze_playlist_health",
     "apply_playlist_order_safe",
+    "build_connectivity_sample_track",
+    "build_settings_view",
     "compute_baseline_diff",
     "compute_undo_restore_pairs",
     "enrich_playlist_tracks",
+    "format_provider_chip_text",
     "get_or_compute_sort",
     "latch_cloud_update_time",
+    "mask_secret",
+    "merge_settings_patch",
     "patrol_playlists_diff",
     "refresh_missing_version_profiles",
     "select_playlist",
+    "test_ai_provider_connectivity",
     "undo_snapshot_safe",
+    "update_env_file",
 ]

@@ -1,12 +1,13 @@
 /** Modals: Health Check, Compare 6 Modes, Apply Confirmation, and Snapshots / Undo. */
 
-import { api, closeModal, coverThumbHtml, escapeHtml, showToast, state, versionPillHtml } from './api.js';
+import { api, closeModal, coverThumbHtml, escapeHtml, qqmusicLinkHtml, showToast, state, versionPillHtml } from './api.js';
 import { openAuthModal } from './qr_auth.js';
 
 let _callbacks = {
   refreshPreview: async () => {},
   loadPlaylists: async () => {},
   reloadCurrentPlaylist: async () => {},
+  onPlaylistApplied: async () => {},
 };
 
 export function configureModalCallbacks(cbs) {
@@ -28,7 +29,7 @@ export async function openHealthModal() {
             <div class="song-cell">
               ${coverThumbHtml(d.cover_url)}
               <div>
-                <div class="song-title">${escapeHtml(d.title)}</div>
+                <div class="song-title">${escapeHtml(d.title)}${qqmusicLinkHtml(d.qqmusic_url, d.title)}</div>
                 <div class="song-meta">${escapeHtml(d.singers.join(' / '))}</div>
               </div>
             </div>
@@ -45,7 +46,7 @@ export async function openHealthModal() {
                 <div class="song-cell">
                   ${coverThumbHtml(e.cover_url)}
                   <div>
-                    <div class="song-title">#${e.pos} ${escapeHtml(e.title)}${versionPillHtml(e.version_type, e.version_label)}</div>
+                    <div class="song-title">#${e.pos} ${escapeHtml(e.title)}${versionPillHtml(e.version_type, e.version_label)}${qqmusicLinkHtml(e.qqmusic_url, e.title)}</div>
                     <div class="song-meta">${escapeHtml(e.singers.join(' / '))}${e.album ? ' · 《' + escapeHtml(e.album) + '》' : ''}</div>
                   </div>
                 </div>
@@ -59,7 +60,7 @@ export async function openHealthModal() {
             <div class="song-cell">
               ${coverThumbHtml(t.cover_url)}
               <div>
-                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}</div>
+                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}${qqmusicLinkHtml(t.qqmusic_url, t.title)}</div>
                 <div class="song-meta">${escapeHtml(t.singers.join(' / '))}${t.album ? ' · 《' + escapeHtml(t.album) + '》' : ''}</div>
               </div>
             </div>
@@ -72,7 +73,7 @@ export async function openHealthModal() {
             <div class="song-cell" style="flex:1;min-width:220px;">
               ${coverThumbHtml(t.cover_url)}
               <div>
-                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}</div>
+                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}${qqmusicLinkHtml(t.qqmusic_url, t.title)}</div>
                 <div class="song-meta">${escapeHtml(t.singers.join(' / '))} · ${escapeHtml(t.sub_genre || t.primary_genre)}</div>
                 <div style="font-size:12px;color:#78230b;margin-top:4px;">${escapeHtml(t.reason)}</div>
               </div>
@@ -165,6 +166,10 @@ export async function openCompareModal() {
 export function openApplyModal() {
   const p = state.preview;
   if (!p) return;
+  if (p.read_only) {
+    showToast(p.read_only_reason || '该歌单受只读保护，不支持写回云端。', true);
+    return;
+  }
   document.getElementById('applySummary').innerHTML = `
     即将把歌单 <strong>「${escapeHtml(p.title)}」</strong>（共 ${p.count} 首）按 <strong>${escapeHtml(p.mode_label)}</strong> 原地同步到 QQ 音乐云端：<br/>
     • 顺滑度变化：<strong>${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}</strong>（最弱接缝 <strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>）<br/>
@@ -176,6 +181,7 @@ export function openApplyModal() {
 
 export async function executeApply() {
   const p = state.preview;
+  if (!p || p.read_only) return;
   const btn = document.getElementById('confirmApplyBtn');
   btn.disabled = true;
   btn.textContent = '正在备份并同步...';
@@ -195,6 +201,9 @@ export async function executeApply() {
     delete state.diffsByDirid[p.dirid];
     await _callbacks.refreshPreview();
     await _callbacks.loadPlaylists();
+    if (res.ok && typeof _callbacks.onPlaylistApplied === 'function') {
+      await _callbacks.onPlaylistApplied(p.dirid, p.title);
+    }
   } catch (err) {
     showToast(err.message, true);
     if (err.status === 401) {

@@ -54,3 +54,32 @@ class EvaluateCustomOrderRequest(BaseModel):
     ordered_indices: list[int]
     base_mode: SortMode = SortMode.SMOOTH_FLOW
     locked_positions: dict[int, int] = Field(default_factory=dict)
+
+
+class UpdateSettingsRequest(BaseModel):
+    ai_provider: AIProviderMode | None = None
+    gemini_api_key: str | None = None
+    clear_gemini_api_key: bool = False
+    gemini_model: str | None = None
+    gemini_embedding_model: str | None = None
+    gemini_thinking_level: str | None = None
+    google_cloud_project: str | None = None
+    google_cloud_location: str | None = None
+    openai_base_url: str | None = None
+    openai_api_key: str | None = None
+    clear_openai_api_key: bool = False
+    openai_model: str | None = None
+    openai_embedding_model: str | None = None
+
+
+class TestAIConnectivityRequest(UpdateSettingsRequest):
+    """Optional unsaved draft overrides to probe before saving settings."""
+
+
+class HeartbeatRequest(BaseModel):
+    client_id: str = Field(..., min_length=1, max_length=128)
+    wake: bool = False
+
+
+class ByeRequest(BaseModel):
+    client_id: str = Field(..., min_length=1, max_length=128)

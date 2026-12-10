@@ -32,7 +32,6 @@ from ..state import StudioState
 
 def build_sort_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["sort"])
-    cfg = state.settings
     db_path = state.db_path
 
     @router.post("/api/playlists/{dirid}/preview")
@@ -159,13 +158,13 @@ def build_sort_router(state: StudioState) -> APIRouter:
             known_ut = cat_item.cloud_update_time
 
         async with state.io_lock:
-            client = await state.get_client()
+            client = await state.ensure_healthy_client_for_write()
             try:
                 with SongCacheDB(db_path) as db:
                     outcome = await apply_playlist_order_safe(
                         client=client,
                         db=db,
-                        snapshot_dir=cfg.snapshot_dir,
+                        snapshot_dir=state.settings.snapshot_dir,
                         dirid=ctx.dirid,
                         tid=ctx.tid,
                         title=ctx.title,
