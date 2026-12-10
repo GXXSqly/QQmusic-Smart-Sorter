@@ -47,3 +47,16 @@
   - 将冷启动耗时从 ~4.6s 压至 **0.84s**（`bind()` 瞬时端口探测替代 8 端口超时空等 + `studio_runtime.json` + `sklearn` 全懒加载），默认走系统默认浏览器新标签页（保留 `--app` 可选），并将本机桌面快捷方式直指 `pythonw.exe` 彻底消除黑框闪窗；
   - 应用户拍板彻底移除低价值未登录 `y.qq.com` 网页外链，恢复界面极致干净；
   - 升级排序引擎支持**列表循环尾→首闭环衔接（`#N → #1`）**（`smooth_flow` 精确 $O(1)$ 闭环 2-Opt/Or-Opt、`style_blocks` 闭环簇序与 DP、`smart_shuffle` 尾曲回望首曲、`incremental_insert` 闭环间隙），界面新增一键切换与尾→首接缝展示，CLI 补齐 `--loop/--no-loop`；随后经用户真机 App 核实「我喜欢」（`dirid=201`）确支持手动排序，及时解除只读锁定全面开放 4 道安全锁写回并补齐 `n > 50` 大歌单采样优化（修订 `ADR-017`，追加 `ADR-019`）；全量 `pytest` **43/43 全绿**、`ruff` 0 告警。
+
+### Session 6（2026-12-10 18:15–18:50）— 方向 B「排序实证对比」全面落地 + 阶段 C 开源发布准备收官
+- **离线权重敏感度实证**：基于本地 3 个真实多语种/跨曲风缓存歌单（共 91 首）完成 8 组权重离线盲测，证实默认 `40/30/20/10` 处于均衡帕累托前沿（能量骤变 `-67%`、相邻平均能量步长 `-43.5%`、语种硬切 `-71.4%`、官方图谱/歌单共现命中率 `31.8% → 80.7%`），决定保持既有权重不变（`ADR-021`）。
+- **方向 B（`ADR-020` 落地）**：
+  - 彻底移除旧版说教式 `services/health.py`、`GET /api/playlists/{dirid}/health`、`qmss health` 及前端「歌单体检」；
+  - 新增共享业务服务 `services/sort_proof.py`（`build_sort_proof_report`）、后端 `POST /api/playlists/{dirid}/proof`（支持实时接收当前预览/锁位/闭环/手动拖拽曲序）与 CLI `qmss proof`（同步在 `qmss sort` 预演面板补齐独立客观实证摘要）；
+  - 上线暖燕麦编辑室风「排序前后实证对比」弹窗：包含 **6 项外部客观指标卡片**（能量骤变与步长、官方倍频 BPM 跨度、官方语种硬切、QQ 音乐官方图谱/热门歌单共现、发行年代跨度、尾→首循环接缝）、**排前最跳戏 Top 3 非重叠硬切 vs 排后新邻接卡片**，以及仅在检出跨专辑不同 `song_id` 同名曲目时展示的 **0 存在感中性提醒**；
+  - 经隔离离线沙盒演示库在 1440×900 真实浏览器中完成 2 轮视觉与交互只读验收（0 Console 错误、0 网络错误），顺手修复了循环徽章 `+-0.00` 边界格式、表格 `🔒 锁定` / `AI 乐评听感` 列宽与离群邻接标签配色。
+- **阶段 C（Phase 3 开源发布准备 · Windows + macOS）**：
+  - 落盘 3 张 100% 零隐私高清演示截图（`docs/images/studio-{overview,chart-table,sort-proof}.png`）；
+  - 全面重写 `README.md`（水晶磁带 Logo、高清界面展板、离线基准数据、Windows/macOS 3 分钟双路径极速上手、`8799` 默认端口与全套 CLI 速查、GPL-3.0 与四道安全锁）；
+  - 新增 `CONTRIBUTING.md`、Windows + macOS 双平台 CI（`.github/workflows/ci.yml`）与全仓自动隐私泄露审计脚本 `scripts/audit_privacy.py`。
+- **交付验证**：新增 `tests/test_session6.py`，全量 `pytest` **49/49 全绿**、`ruff check src tests scripts` **0 告警**、`scripts/audit_privacy.py` **0 泄露**；随后应用户真机反馈将「排序实证对比」6 项卡片与邻接标签全面口语化并补齐 `?` 悬停解释、重拍新版无隐私截图，清洗历史提交中的个人邮箱为 GitHub `noreply` 隐私邮箱，创建私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（Private）并永久刻入“用户亲测确认后再 `git push`”铁律（`ADR-022`）。

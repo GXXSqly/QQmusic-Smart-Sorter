@@ -1,0 +1,87 @@
+# 参与贡献（Contributing Guide）
+
+感谢你对 **QQmusic-Smart-Sorter（QQ 音乐智能理歌台）** 的关注！欢迎提交 Bug 报告、算法优化、UI 细节打磨或文档改进。
+
+---
+
+## 1. 必须遵守的项目红线
+
+在提交任何代码或 Issue 前，请先确认以下不可逾越的合规与安全底线：
+
+1. **GPL-3.0 合规**：本项目基于 `L-1124/QQMusicApi`（GPL-3.0），全部贡献均以 **GPL-3.0** 协议发布。
+2. **能力边界红线**：**绝不接受**任何涉及音频下载、VIP/绿钻破解、付费绕过或暴露音频直链的 PR。
+3. **本地安全与隐私**：
+   - Web 服务仅允许监听 `127.0.0.1` 回环地址；
+   - 登录凭证仅允许存入 OS 钥匙串（`keyring`），绝不写明文文件、绝不回传前端、绝不发给任何 LLM；
+   - 任何自动化测试与演示截图**绝不得触碰真实用户歌单写接口**，也绝不得包含真实账号 ID、API Key 或本机私人路径。
+4. **第一架构原则**：AI 仅负责理解、打标与语义向量生成；全局歌单曲序必须由确定性数学算法生成并通过双射全排列不变量断言。
+
+---
+
+## 2. 本地开发环境搭建（Windows / macOS）
+
+需要 Python 3.11+，推荐使用 [`uv`](https://docs.astral.sh/uv/)：
+
+```bash
+# Windows (PowerShell)
+uv venv .venv --python 3.12
+uv pip install --python .\.venv\Scripts\python.exe -e ".[all,dev]"
+
+# macOS
+uv venv .venv --python 3.12
+uv pip install --python ./.venv/bin/python -e ".[all,dev]"
+```
+
+---
+
+## 3. 代码结构概览
+
+```text
+src/qqmusic_smart_sorter/
+├── cli.py / workflow.py     # Typer + Rich CLI 入口（委托给 services/）
+├── launcher.py              # Windows / macOS 0.8s 极速无黑框启动器
+├── auth/                    # OS 钥匙串分片加密存储 & 三通道扫码登录
+├── qqmusic/                 # SafeQQMusicClient（限速、四道安全锁、8类版本识别）
+├── providers/               # 统一 BYOK 抽象层（Gemini / OpenAI 兼容 / NativeOnly）
+├── storage/                 # SQLite 永久缓存（多账号隔离）与 JSON 快照管理
+├── sorting/                 # 四路融合相似度矩阵 S(i,j) + 7 种确定性算法
+├── services/                # CLI 与 Web 共享的单一事实业务层
+│   ├── models.py            # 共享 DTO、歌单防歧义选择器与排序记忆化
+│   ├── playlist_service.py  # 富化、指纹巡检、四道安全锁写回、快照还原、版本补全
+│   ├── sort_proof.py        # 非循环「排序前后实证对比」客观指标与 Top 3 案例
+│   ├── qr_session.py        # 网页端异步三通道扫码会话管理
+│   └── settings_service.py  # 脱敏 `.env` 原子读写与 AI 连通性探测
+└── web/                     # 轻量化 FastAPI 路由 + 零构建原生 ES Module 前端
+    ├── app.py / state.py / lifecycle.py / schemas.py / serializers.py
+    ├── routes/              # auth / settings / lifecycle / playlists / sort / cache
+    └── static/              # index.html + styles.css + js/*.js（零 npm / 零构建）
+```
+
+> **前端原则**：本项目刻意保持零 npm / 零构建工具链（原生 ES Module + 纯 CSS），确保 Python 环境装完即跑与 <100 MB 超轻内存，请勿引入重型前端构建框架。
+
+---
+
+## 4. 提交前必跑检查清单
+
+所有改动提交前，请确保以下三项全部通过（与 GitHub Actions CI 完全一致）：
+
+```bash
+# 1. 代码风格与静态检查（0 告警）
+ruff check src tests scripts
+
+# 2. 单元测试与集成测试（全绿）
+pytest -q
+
+# 3. 全仓隐私与密钥泄露扫描（0 泄露）
+python scripts/audit_privacy.py
+```
+
+---
+
+## 5. 欢迎贡献的方向
+
+- **算法与排序体验**：更精细的曲风过渡策略、自定义四路权重调节、更多离线客观评估测试集；
+- **平台兼容打磨**：Windows 10/11 与 macOS (Apple Silicon / Intel) 启动体验与图标细节优化；
+- **声学特征扩展（可选）**：针对纯音乐/冷门电音的可选离线或无头 Colab 真实 BPM / 调性补充脚本。
+
+提交 PR 时，请简要说明改动动机、涉及文件与本地自测结果。谢谢你的贡献！

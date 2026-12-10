@@ -1,0 +1,141 @@
+"""Pre-release full-repository privacy & secret leak audit script.
+
+Scans all git-tracked files (plus untracked non-ignored files) to guarantee:
+1. No forbidden local/secret files (`.env`, `data/`, `snapshots/`, `*.db`, `docs/LOCAL_CONTEXT.md`,
+   `qr_*.png`, `*cookie*`, `*credential*`) are tracked by Git.
+2. No hardcoded API keys, GitHub tokens, cloud keys, raw QQ Music auth tokens, or personal
+   machine filesystem paths (`C:\\Users\\<name>`, `/Users/<name>`, `D:\\QQmusic-Smart-Sorter`)
+   appear in any public text file.
+
+Run locally or in GitHub Actions CI:
+    python scripts/audit_privacy.py
+"""
+
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Forbidden git-tracked paths/patterns
+FORBIDDEN_PATH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Local .env file", re.compile(r"(^|/)\.env($|\.(?!example$))", re.IGNORECASE)),
+    ("Local runtime data/", re.compile(r"(^|/)data/", re.IGNORECASE)),
+    ("Local snapshots/", re.compile(r"(^|/)snapshots/", re.IGNORECASE)),
+    ("SQLite database file", re.compile(r"\.(db|sqlite|sqlite3)(-wal|-shm|-journal)?$", re.IGNORECASE)),
+    ("Machine-local context doc", re.compile(r"(^|/)docs/LOCAL_CONTEXT\.md$", re.IGNORECASE)),
+    ("Temporary QR image", re.compile(r"(^|/)qr_.*\.png$", re.IGNORECASE)),
+    ("Credential/cookie artifact", re.compile(r"(^|/)[^/]*(cookie|credential)[^/]*\.(json|txt|dat|pem|key)$", re.IGNORECASE)),
+]
+
+# Secret & personal-path regex rules for public text files
+CONTENT_RULES: list[tuple[str, re.Pattern[str]]] = [
+    ("Google / Gemini API key", re.compile(r"\bAIza[0-9A-Za-z\-_]{30,}\b")),
+    ("OpenAI / DeepSeek style secret key", re.compile(r"\bsk-[A-Za-z0-9\-_]{20,}\b")),
+    ("GitHub personal access token", re.compile(r"\b(ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("AWS Access Key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("Private key PEM block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
+    ("Hardcoded Windows user home path", re.compile(r"[A-Za-z]:\\Users\\(?!<|your|username|example)[^\\\s\"'`]+", re.IGNORECASE)),
+    ("Hardcoded macOS user home path", re.compile(r"/Users/(?!<|your|username|example)[^/\s\"'`]+")),
+    ("Hardcoded local workspace drive path", re.compile(r"\b[D-Z]:\\QQmusic-Smart-Sorter\b", re.IGNORECASE)),
+    ("Raw QQ Music musickey token", re.compile(r'"musickey"\s*:\s*"[^"]{16,}"', re.IGNORECASE)),
+    ("Raw QQ Music psrf token", re.compile(r'"psrf_qqaccess_token"\s*:\s*"[^"]{16,}"', re.IGNORECASE)),
+    ("Personal numeric QQ email", re.compile(r"\b[0-9]{6,}@qq\.com\b", re.IGNORECASE)),
+]
+
+TEXT_EXTENSIONS = {
+    ".py", ".md", ".txt", ".toml", ".yml", ".yaml", ".json", ".ini", ".cfg",
+    ".html", ".css", ".js", ".bat", ".vbs", ".command", ".sh", ".example",
+    ".gitignore", ".gitattributes",
+}
+
+# Files that legitimately document test/example patterns or this auditor itself
+SELF_FILE = "scripts/audit_privacy.py"
+ALLOWLIST_PATTERNS: dict[str, list[re.Pattern[str]]] = {
+    "tests/": [
+        re.compile(
+            r"sk-[a-zA-Z0-9\-_]*test|sk-demo|sk-dummy|AIzaSyTest|AIzaSyDemo|AIzaSyFake|test_musickey",
+            re.IGNORECASE,
+        ),
+    ],
+}
+
+
+def _git_candidate_files(root: Path) -> list[str]:
+    """Return tracked + untracked-non-ignored relative POSIX paths from git."""
+    proc = subprocess.run(
+        ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
+        cwd=root,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return [line.strip() for line in proc.stdout.splitlines() if line.strip()]
+
+
+def _is_text_file(rel_path: str) -> bool:
+    p = Path(rel_path)
+    if p.name in {"LICENSE", ".gitignore", ".gitattributes", ".env.example"}:
+        return True
+    return p.suffix.lower() in TEXT_EXTENSIONS
+
+
+def audit_repository(root: Path = REPO_ROOT) -> list[str]:
+    """Scan repository files and return a list of human-readable privacy/secret findings."""
+    findings: list[str] = []
+    files = _git_candidate_files(root)
+
+    for rel in files:
+        norm_rel = rel.replace("\\", "/")
+        for label, pat in FORBIDDEN_PATH_PATTERNS:
+            if pat.search(norm_rel):
+                findings.append(f"[FORBIDDEN FILE] {norm_rel} ({label})")
+
+        if norm_rel == SELF_FILE or not _is_text_file(norm_rel):
+            continue
+
+        abs_path = root / norm_rel
+        if not abs_path.is_file():
+            continue
+
+        try:
+            text = abs_path.read_text(encoding="utf-8", errors="ignore")
+        except OSError as exc:
+            findings.append(f"[READ ERROR] {norm_rel}: {exc}")
+            continue
+
+        allow_pats: list[re.Pattern[str]] = []
+        for prefix, pats in ALLOWLIST_PATTERNS.items():
+            if norm_rel.startswith(prefix):
+                allow_pats.extend(pats)
+
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            for label, pat in CONTENT_RULES:
+                match = pat.search(line)
+                if match:
+                    matched_text = match.group(0)
+                    if any(ap.search(matched_text) or ap.search(line) for ap in allow_pats):
+                        continue
+                    findings.append(
+                        f"[LEAK] {norm_rel}:{lineno} — {label}: `{matched_text[:40]}`"
+                    )
+
+    return findings
+
+
+def main() -> int:
+    findings = audit_repository(REPO_ROOT)
+    if findings:
+        print(f"Privacy audit FAILED with {len(findings)} finding(s):", file=sys.stderr)
+        for item in findings:
+            print(f"  - {item}", file=sys.stderr)
+        return 1
+    print("Privacy audit PASSED: 0 secrets, 0 forbidden files, 0 personal path leaks.")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

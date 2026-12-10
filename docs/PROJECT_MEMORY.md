@@ -17,7 +17,7 @@
 ```text
 src/qqmusic_smart_sorter/
 ├── config.py              # Pydantic Settings：.env 配置、4种 AIProviderMode、7种 SortMode、device_cache_path
-├── cli.py                 # Typer + Rich 命令行入口 (`qmss`)：login/whoami/logout/check-ai/playlists/sort/compare/health/diff/cache/snapshots/undo/ui(--app/--auto-exit)/verify-phase0
+├── cli.py                 # Typer + Rich 命令行入口 (`qmss`)：login/whoami/logout/check-ai/playlists/sort/compare/proof/diff/cache/snapshots/undo/ui(--app/--auto-exit)/verify-phase0
 ├── launcher.py            # 跨平台（Win/macOS）独立应用窗口启动器：单实例探测、Edge/Chrome --app 窗口、pythonw 无黑框日志重定向与自动退出对接
 ├── workflow.py            # CLI 端 Rich 展示编排（核心业务委托给 `services/`）
 ├── phase0.py              # Phase 0 隔离测试歌单协议验真与受护栏清理流程
@@ -42,7 +42,7 @@ src/qqmusic_smart_sorter/
 │   └── algorithms.py      # 全部7种确定性全排列算法 + 全模式锁位支持 + 数学不变量断言
 ├── services/              # CLI 与 Web 共享核心业务层（单一事实来源）
 │   ├── models.py          # TrackMeta、LoadedPlaylistContext、排序记忆化、歌单防歧义选择器与结果模型
-│   ├── health.py          # 只读歌单健康体检（重复/同名多版本/非原唱/风格离群）
+│   ├── sort_proof.py      # 非循环「排序前后实证对比」（Top 3 硬切 vs 新邻接、6 项外部客观指标、0 存在感跨专辑同名提醒）
 │   ├── playlist_service.py# 特征富化、时间戳指纹巡检、四道安全锁写回+时间戳回锁、快照还原、旧缓存版本补全
 │   ├── qr_session.py      # WebQRAuthManager：异步后台三通道（微信/QQ/App）网页端扫码会话管理
 │   └── settings_service.py# 脱敏设置视图、防注入原子 `.env` 写回、热更新草稿合并与单曲 AI 连通性探测
@@ -60,6 +60,8 @@ src/qqmusic_smart_sorter/
 - `scripts/launch_studio.py` + `启动歌单整理.bat` + `启动歌单整理.vbs`：Windows 无黑框 / 零闪烁独立应用窗口启动器（`pythonw.exe` + Edge/Chrome `--app`，自动单实例检测与关窗自动退出）。
 - `启动歌单整理.command` + `scripts/build_macos_app.py`：macOS 双击启动器与零终端原生 `.app` 包生成器（也可在 Windows 生成零闪烁 `.lnk` 快捷方式）。
 - `scripts/verify_phase0.py`：独立 Phase 0 验真脚本。
+- `scripts/audit_privacy.py` & `.github/workflows/ci.yml`：全仓隐私/密钥泄露自动审计脚本与 Windows + macOS 双平台 CI。
+- `docs/images/studio-{overview,chart-table,sort-proof}.png`：基于离线沙盒演示库截取的零隐私高清 README 展示图。
 - `assets/app_icon.ico` / `assets/app_icon.png`（及定稿副本 `app_icon_mixtape_curve.*`）：高定全透明水晶亚克力智能理歌磁带图标（同时用于桌面快捷方式与网页 Favicon）。
 
 ---
@@ -120,7 +122,7 @@ src/qqmusic_smart_sorter/
 ## 6. Web Studio 交互能力清单
 
 - **左侧栏**：「我的歌单」与「已缓存库」双 Tab、实时搜索、唯一的 **「同步云端 & 检查新歌」** 按钮（1 次目录请求拿全部 `update_time` 与 `songnum`，指纹未变 0 请求跳过）、新增曲目暖陶土 `+N 新歌` 徽章。
-- **歌单编辑器**：2×2 真实专辑封面拼图、Provider 切换下拉框、7 种模式即时切换、**「歌单体检」**弹窗（完全重复 / 同名多版本 / 非原唱清点 / 风格离群检测）、**「对比全部 6 模式」**弹窗、**「历史快照 / 还原」**弹窗、二次确认安全同步弹窗。
+- **歌单编辑器**：2×2 真实专辑封面拼图、Provider 切换下拉框、7 种模式即时切换 + 🔁 列表循环尾→首闭环开关、**「排序实证对比」**弹窗（6 项独立外部客观指标 + 排前最跳戏 Top 3 硬切 vs 排后新邻接 + 0 存在感跨专辑同名中性提醒）、**「对比全部 6 模式」**弹窗、**「历史快照 / 还原」**弹窗、二次确认安全同步弹窗。
 - **可视化走势图**：交互式 SVG 折线图，支持「能量对比（排前 vs 排后）」「情绪对比（排前 vs 排后）」「双维度同看（排后）」三档切换与单曲接缝悬停浮窗。
 - **精细控制**：支持每首歌一键「锁定」并下拉指定目标位次，以及**直接鼠标拖拽上下微调顺序**（调用 `/evaluate_custom` <20ms 实时重算顶部总分、每首下首衔接分与折线图）。
 - **已缓存库管理**：按关键词与版本筛选查看本地 SQLite 全部已建档歌曲，支持单曲「重置」缓存以便重跑分析。

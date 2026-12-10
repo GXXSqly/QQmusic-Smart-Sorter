@@ -1,6 +1,6 @@
 # 当前项目状态快照（Rolling State）
 
-> 最后更新：2026-12-10（Session 5：完成阶段 B 全面收口 —— 路线 A 四件套 + Windows/macOS 无黑框独立应用窗口、关窗自动退出与休眠自愈）  
+> 最后更新：2026-12-10（Session 6：完成方向 B 非循环「排序实证对比」+ 离线四路权重敏感度验证 + 阶段 C 开源发布全套准备）  
 > **维护规则**：每次新会话完成重要改动或准备切换新会话时，必须更新本文件。
 
 ---
@@ -33,30 +33,40 @@
   - **WebSocket 持久保活 + 0.8s 极速零黑框启动（Windows + macOS）**：
     - 根治 Edge/Chrome 后台标签页 5 分钟 `setInterval` 节流导致后端误退进而触发扫码 `Failed to fetch` 的真机 Bug：升级为持久 WebSocket 在线检测（`/api/lifecycle/ws`），后台最小化永不误杀，关页 14 秒自动退出，并保留 OS 休眠唤醒 25 秒护盾、断连自动重连提示条与长连接/过期凭证自动自愈；
     - 通过 `bind()` 毫秒级端口占用检测 + `studio_runtime.json` + 全面懒加载 `scikit-learn`，将冷启动耗时从 ~4.6s 压至 **0.84s**（5.5x 提速）；默认使用系统默认浏览器新标签页打开（最快、0 额外进程内存，保留 `--app` 可选），Windows 桌面快捷方式直指 `pythonw.exe` 实现 0ms 黑框闪窗，macOS 提供 `启动歌单整理.command`（LF）与 `.app` 生成器。
+- [x] **Phase 2.9（方向 B：非循环论证「排序前后实证对比」 + 离线四路权重验证）**：
+  - **彻底废除旧版说教式「歌单体检」**（移除 `services/health.py`、`GET /api/playlists/{dirid}/health`、`qmss health` 及网页旧按钮与健康评级/非原唱扣分/同 `song_id` 伪重复检查）；
+  - **新建共享领域服务 `services/sort_proof.py`**、`POST /api/playlists/{dirid}/proof` 与 CLI `qmss proof`（同步在 `qmss sort` 预演面板展示独立客观实证摘要）：
+    1. **排前最跳戏 Top 3 硬切 vs 排后新邻接**：按非循环客观跳戏指数挑出非重叠最突兀 3 处硬切，展示原硬切现场特征标签以及排后两首歌各自新位次与新前后邻接（支持列表循环折返标记，对“已处于最优顺序”诚实说明）；
+    2. **6 项独立外部客观指标前后对比**：能量骤变硬切（`Δ能量 ≥ 3.5` + 相邻平均步长）、QQ 音乐官方真实 BPM 倍频跨度、官方语种硬切次数、QQ 音乐官方相似图谱与热门歌单共现命中率、相邻发行年代跨度、尾→首循环接缝（`#N → #1`）；
+    3. **0 存在感跨专辑同名重复中性提醒**：仅在检出不同 `song_id` 共享归一化歌名（官方防重拦不住的真实痛点）时在底部中性提示，平时完全隐藏；
+  - **真实缓存歌单离线权重敏感度实证**：基于 3 个真实多语种/跨曲风缓存歌单（共 91 首）对比 8 组权重，验证默认 `40/30/20/10` 处于均衡帕累托前沿（能量骤变 `-67%`、平均能量步长 `-43.5%`、语种硬切 `-71.4%`、官方图谱/歌单共现命中率 `31.8% → 80.7%`，显著优于纯向量 `100/0/0/0`），维持既有先验权重；
+  - **顺手完成 1440px 表格与弹窗视觉微调**：修复 `🔒 锁定` / `原 #10` 折行、拓宽 `AI 乐评听感` 列宽、解除排前硬切副信息截断、区分离群邻接中性暖砂标签并修正循环接缝徽章边界格式化。
+- [x] **Phase 3（阶段 C：开源发布准备 · 聚焦 Windows + macOS）**：
+  - 通过完全隔离的离线沙盒演示库截取 3 张 100% 零隐私高清 Web Studio 截图（`docs/images/studio-{overview,chart-table,sort-proof}.png`）；
+  - 全面重写 `README.md`（水晶磁带 Logo、高清界面展示、核心能力与离线基准、Windows/macOS 3 分钟双路径上手、最新 `8799` 端口与 `qmss proof` 速查、GPL-3.0 与四道安全锁架构）；
+  - 新增 `CONTRIBUTING.md`（开源红线、开发搭建、模块地图与提交流水线）；
+  - 新增 `.github/workflows/ci.yml`（Windows + macOS × Python 3.11/3.12 自动跑 `ruff` + `pytest` + `scripts/audit_privacy.py`）；
+  - 新增全仓自动化隐私与密钥审计脚本 `scripts/audit_privacy.py`（实测 0 泄露）并纳入单元测试守卫。
 
 ---
 
 ## 2. 当前代码健康度（2026-12-10 实测）
 
-- **单元测试**：`pytest` **43/43 全部通过**（涵盖 `test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28` + `test_session5`）。
+- **单元测试**：`pytest` **49/49 全部通过**（涵盖 `test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28` + `test_session5` + `test_session6`）。
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
-- **浏览器只读冒烟**：`http://127.0.0.1:8807` 实测 0 Console 错误、WebSocket `active_websockets: 1`、微信扫码二维码 HTTP 200 正常渲染、`#settingsModal` 脱敏与 `native_only` 连通性探测正常、「我喜欢」只读保护与列表循环闭环切换实时生效、全站 0 无效外链残留。
-- **版本控制**：本地 Git 仓库（`main` 分支，原子提交历史清晰，敏感文件严格隔离）。
-- **模块结构**：新增 `launcher.py`、`services/settings_service.py`、`web/lifecycle.py`、`web/routes/{settings,lifecycle}.py` 与前端 `js/{settings,lifecycle}.js`，继续坚持零 npm / 零构建与 <100MB 轻量内存。
+- **全仓隐私审计**：`python scripts/audit_privacy.py` **0 密钥、0 禁入文件、0 私人路径泄露**。
+- **浏览器只读冒烟**：`http://127.0.0.1:8809`（离线演示沙盒）1440×900 实测 **0 Console 错误、0 网络失败请求**，验证主编辑区、「排序前后实证对比」6 项外部指标、Top 3 案例前后对比、0 存在感 vs 条件显隐跨专辑同名中性提醒全部一次通过。
+- **版本控制**：本地 `main` 分支已关联 GitHub 私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（当前 **Private**，使用 GitHub `noreply` 隐私邮箱提交；**铁律：后续任何更新须等用户亲自测试确认后再 `git push`**）。
+- **模块结构**：`services/sort_proof.py` 取代 `services/health.py`，新增 `scripts/audit_privacy.py`、`.github/workflows/ci.yml`、`CONTRIBUTING.md` 与 `docs/images/*.png`，继续坚持零 npm / 零构建与 <100MB 轻量内存。
 
 ---
 
-## 3. 下一会话（Session 6）优先待办
+## 3. 下一阶段可选演进（随时按需开启）
 
-### 1) 方向 B：将「歌单体检」改造为「排序实证对比」（不循环论证的客观验货）
-- **砍掉旧「歌单体检」按钮与说教式评级**：移除对非原唱/翻唱（含非 VIP 用户合理收藏）的扣分与健康等级评判，移除官方已拦截的伪需求“完全重复（同 `song_id`）”；
-- **升级为「排序前后实证对比」弹窗（同步评估 CLI 配套）**：用独立于 AI 主分数的**外部客观证据 + 肉眼秒判案例**证明排得好不好：
-  1. **排前最跳戏 Top 3 硬切 vs 排后新去处**：直观列出原本最突兀的切歌对（如高燃摇滚直切慢情歌），以及排序后各自前后改接了哪两首歌；
-  2. **外部客观指标前后对比**：能量骤变（`Δenergy >= 3.5`）次数、有官方真实 BPM 曲目对的平均倍频 BPM 跨度、语种硬切次数、QQ 音乐官方相似图谱/公共歌单共现命中对数、尾→首循环接缝变化；
-  3. **极轻中性提醒（仅检出时展示）**：若歌单存在“不同专辑隐形同名重复”（同一首歌跨专辑/合集收录，官方 `song_id` 防重拦不住的真实痛点），以中性提示附带展示，平时 0 存在感。
-- **可选顺手调研**：基于真实经典歌单/用户本地缓存歌单做一次纯只读离线权重敏感度评估，验证四路先验权重（`40/30/20/10`）的合理性。
-
-### 2) 阶段 C（Phase 3 · 开源发布准备，聚焦 Windows + macOS）
-1. **全面重写 `README.md` 与开源文档体系**：补齐水晶磁带 Logo、暖燕麦 Web UI 高清截图、最新默认端口 `8799`、Windows（0 闪窗直启默认浏览器）与 macOS（`.command` / `.app` 生成器）3 分钟上手指南（含“零 API Key 直接开跑”与“BYOK 接入 Gemini / DeepSeek / Ollama·Strata”双路径）、GPL-3.0 声明、`CONTRIBUTING.md` 及隐私透明安全架构说明。
-2. **发版前全仓隐私审计 & GitHub Actions CI**：自动化全仓密钥/私人路径扫描，补齐 `.github/workflows/ci.yml`（Windows + macOS 双平台自动跑 `pytest` + `ruff`），按需提供公开透明构建流水线。
-3. **（按需选修 · 阶段 D）**：无头 Google Colab 声学分析（纯音乐/冷门曲真实 BPM 与调性）、可选薄层 MCP Server、或排序四路权重微调滑块。
+1. **用户审核后开放 Public 与发布 `v0.1.0`**：
+   - 用户在 GitHub 私有仓库核对页面展示、CI 绿灯与隐私无误后，按需切换为 Public 并发布首个 Release；
+   - **重要**：之后任何新增改动一律先留在本地让用户实测确认，确认无误后再推送远程。
+2. **阶段 D（按需选修进阶 · 绝不过度工程化）**：
+   - 无头 Google Colab 声学分析（针对纯音乐 / 电音 / 冷门曲提取真实 BPM、调性与声学向量融入相似度矩阵）；
+   - 基于已解耦的 `services/` 封装极轻可选 MCP Server；
+   - UI 排序四路权重微调滑块或自定义情绪曲线锚点。
