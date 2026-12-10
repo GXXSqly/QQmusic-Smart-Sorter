@@ -26,7 +26,7 @@ import {
   executeApply,
   openApplyModal,
   openCompareModal,
-  openHealthModal,
+  openProofModal,
   openSnapshotsModal,
   undoSnapshot,
 } from './modals.js';
@@ -830,7 +830,7 @@ Object.assign(window, {
   onRowDragLeave,
   onRowDrop,
   onRowDragEnd,
-  openHealthModal,
+  openProofModal,
   openCompareModal,
   openApplyModal,
   executeApply,

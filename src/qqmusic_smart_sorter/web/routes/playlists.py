@@ -1,4 +1,4 @@
-"""Playlist catalog, fingerprint diff patrol, loading/enrichment, and health audit routes."""
+"""Playlist catalog, fingerprint diff patrol, and loading/enrichment routes."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from ...qqmusic import SafeQQMusicClient
 from ...services import (
     LoadedPlaylistContext,
     TrackMeta,
-    analyze_playlist_health,
     compute_baseline_diff,
     enrich_playlist_tracks,
     get_or_compute_sort,
@@ -359,19 +358,5 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             prog.stage = "error"
             prog.message = str(exc)
             raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-    @router.get("/api/playlists/{dirid}/health")
-    async def playlist_health(dirid: int) -> dict[str, Any]:
-        ctx = state.loaded.get(dirid)
-        if ctx is None:
-            raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
-        return analyze_playlist_health(
-            dirid=ctx.dirid,
-            title=ctx.title,
-            tracks=ctx.tracks,
-            natives=ctx.natives,
-            profiles=ctx.profiles,
-            sim=ctx.sim,
-        )
 
     return router

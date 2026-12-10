@@ -1,4 +1,4 @@
-"""Sorting preview, drag-and-drop custom evaluation, mode comparison, and guarded cloud apply routes."""
+"""Sorting preview, drag-and-drop custom evaluation, empirical proof, mode comparison, and guarded cloud apply routes."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from ...services import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
     apply_playlist_order_safe,
+    build_sort_proof_report,
     get_or_compute_sort,
 )
 from ...sorting import (
@@ -26,6 +27,7 @@ from ..schemas import (
     CompareModesRequest,
     EvaluateCustomOrderRequest,
     PreviewSortRequest,
+    SortProofRequest,
 )
 from ..serializers import serialize_preview
 from ..state import StudioState
@@ -115,6 +117,55 @@ def build_sort_router(state: StudioState) -> APIRouter:
         payload["is_custom_order"] = True
         payload["mode_label"] = f"{MODE_LABELS.get(req.base_mode, req.base_mode.value)}（已手动微调）"
         return payload
+
+    @router.post("/api/playlists/{dirid}/proof")
+    async def sort_proof(dirid: int, req: SortProofRequest) -> dict[str, Any]:
+        ctx = state.loaded.get(dirid)
+        if ctx is None:
+            raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
+
+        use_loop = (
+            default_loop_closure_for_mode(req.mode)
+            if req.loop_closure is None
+            else bool(req.loop_closure)
+        )
+        if req.ordered_indices is not None:
+            order = list(req.ordered_indices)
+            n = len(ctx.tracks)
+            if len(order) != n or sorted(order) != list(range(n)):
+                raise HTTPException(status_code=400, detail="提交的曲目顺序不是合法全排列。")
+        else:
+            try:
+                res = get_or_compute_sort(
+                    ctx,
+                    mode=req.mode,
+                    new_top_count=req.new_top_count,
+                    shuffle_seed=req.shuffle_seed,
+                    locked_positions=req.locked_positions,
+                    loop_closure=use_loop,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            order = list(res.ordered_indices)
+            use_loop = res.loop_closure
+
+        mode_label = req.mode_label or MODE_LABELS.get(req.mode, req.mode.value)
+        if req.is_custom_order and "已手动微调" not in mode_label:
+            mode_label = f"{mode_label}（已手动微调）"
+
+        return build_sort_proof_report(
+            dirid=ctx.dirid,
+            title=ctx.title,
+            mode_value=req.mode.value,
+            mode_label=mode_label,
+            tracks=ctx.tracks,
+            natives=ctx.natives,
+            profiles=ctx.profiles,
+            sim=ctx.sim,
+            ordered_indices=order,
+            loop_closure=use_loop,
+            is_custom_order=req.is_custom_order,
+        )
 
     @router.post("/api/playlists/{dirid}/compare")
     async def compare_modes(dirid: int, req: CompareModesRequest) -> dict[str, Any]:

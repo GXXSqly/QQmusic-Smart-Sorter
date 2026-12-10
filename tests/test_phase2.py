@@ -389,7 +389,7 @@ def test_web_instant_local_cache_without_network(tmp_path: Path) -> None:
         assert r_bad.status_code == 400
 
 
-def test_playlist_health_check_detects_duplicates_versions_and_outliers(tmp_path: Path) -> None:
+def test_sort_proof_endpoint_detects_metrics_cases_and_cross_album_duplicates(tmp_path: Path) -> None:
     from qqmusic_smart_sorter.config import AIProviderMode
     from qqmusic_smart_sorter.storage import SongCacheDB
 
@@ -410,33 +410,9 @@ def test_playlist_health_check_detects_duplicates_versions_and_outliers(tmp_path
             bpm=68,
             genre="Pop",
             language="国语",
-        ),
-        SongNativeFeatures(
-            song_id=302,
-            title="晴天 (Live)",
-            singers=["翻唱歌手"],
-            album="天赐的声音 (原唱: 周杰伦)",
-            bpm=70,
-            genre="Pop",
-            language="国语",
-        ),
-        SongNativeFeatures(
-            song_id=303,
-            title="七里香",
-            singers=["周杰伦"],
-            album="七里香",
-            bpm=74,
-            genre="Pop",
-            language="国语",
-        ),
-        SongNativeFeatures(
-            song_id=304,
-            title="夜曲",
-            singers=["周杰伦"],
-            album="十一月的萧邦",
-            bpm=78,
-            genre="Pop",
-            language="国语",
+            pub_time="2003-07-31",
+            similar_song_ids=[303],
+            related_playlist_titles=["华语经典怀旧"],
         ),
         SongNativeFeatures(
             song_id=305,
@@ -446,6 +422,45 @@ def test_playlist_health_check_detects_duplicates_versions_and_outliers(tmp_path
             bpm=160,
             genre="Electronic",
             language="英语",
+            pub_time="2023-06-01",
+            similar_song_ids=[],
+            related_playlist_titles=["电音蹦迪"],
+        ),
+        SongNativeFeatures(
+            song_id=302,
+            title="晴天 (Live)",
+            singers=["周杰伦"],
+            album="无与伦比演唱会",
+            bpm=70,
+            genre="Pop",
+            language="国语",
+            pub_time="2005-01-21",
+            similar_song_ids=[301],
+            related_playlist_titles=["华语经典怀旧"],
+        ),
+        SongNativeFeatures(
+            song_id=303,
+            title="七里香",
+            singers=["周杰伦"],
+            album="七里香",
+            bpm=74,
+            genre="Pop",
+            language="国语",
+            pub_time="2004-08-03",
+            similar_song_ids=[301, 304],
+            related_playlist_titles=["华语经典怀旧"],
+        ),
+        SongNativeFeatures(
+            song_id=304,
+            title="夜曲",
+            singers=["周杰伦"],
+            album="十一月的萧邦",
+            bpm=78,
+            genre="Pop",
+            language="国语",
+            pub_time="2005-11-01",
+            similar_song_ids=[303],
+            related_playlist_titles=["华语经典怀旧"],
         ),
     ]
     profiles = [
@@ -460,14 +475,24 @@ def test_playlist_health_check_detects_duplicates_versions_and_outliers(tmp_path
             embedding=[1.0, 0.0, 0.0],
         ),
         SongMusicProfile(
+            song_id=305,
+            primary_genre="欧美电音",
+            sub_genre="硬核舞曲",
+            energy=9.6,
+            valence=8.5,
+            tempo_feel=9.5,
+            acousticness=0.5,
+            embedding=[0.0, 0.0, 1.0],
+        ),
+        SongMusicProfile(
             song_id=302,
             primary_genre="华语流行",
-            sub_genre="现场翻唱",
+            sub_genre="现场抒情",
             energy=4.5,
             valence=4.8,
             tempo_feel=4.2,
             acousticness=6.5,
-            detected_version="live_cover",
+            detected_version="live_original",
             embedding=[0.96, 0.05, 0.0],
         ),
         SongMusicProfile(
@@ -490,27 +515,15 @@ def test_playlist_health_check_detects_duplicates_versions_and_outliers(tmp_path
             acousticness=6.0,
             embedding=[0.92, 0.15, 0.0],
         ),
-        SongMusicProfile(
-            song_id=305,
-            primary_genre="欧美电音",
-            sub_genre="硬核舞曲",
-            energy=9.6,
-            valence=8.5,
-            tempo_feel=9.5,
-            acousticness=0.5,
-            embedding=[0.0, 0.0, 1.0],
-        ),
     ]
-    # Playlist includes an exact duplicate of song_id=303
-    track_order = [natives[0], natives[1], natives[2], natives[2], natives[3], natives[4]]
 
     with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-        db.save_playlist_catalog([(99, 99001, "HealthTest", len(track_order), 1700000000)])
+        db.save_playlist_catalog([(99, 99001, "ProofTest", len(natives), 1700000000)])
         db.save_playlist_tracks_cache(
             dirid=99,
             tid=99001,
-            title="HealthTest",
-            declared_total=len(track_order),
+            title="ProofTest",
+            declared_total=len(natives),
             tracks=[
                 {
                     "song_id": n.song_id,
@@ -523,7 +536,7 @@ def test_playlist_health_check_detects_duplicates_versions_and_outliers(tmp_path
                     "cover_url": "",
                     "ov": 0,
                 }
-                for n in track_order
+                for n in natives
             ],
             cloud_update_time=1700000000,
         )
@@ -535,16 +548,36 @@ def test_playlist_health_check_detects_duplicates_versions_and_outliers(tmp_path
         r_load = client.post("/api/playlists/99/load", json={"provider": "native_only"})
         assert r_load.status_code == 200
 
-        r_health = client.get("/api/playlists/99/health")
-        assert r_health.status_code == 200
-        h = r_health.json()
-        assert len(h["exact_duplicates"]) == 1
-        assert h["exact_duplicates"][0]["song_id"] == 303
-        assert h["exact_duplicates"][0]["positions"] == [3, 4]
-        assert len(h["title_duplicates"]) == 1
-        assert len(h["non_original_tracks"]) == 1
-        assert h["non_original_tracks"][0]["version_type"] == "live_cover"
-        assert any(o["song_id"] == 305 for o in h["outlier_tracks"])
+        r_prev = client.post(
+            "/api/playlists/99/preview",
+            json={"mode": "smooth_flow", "loop_closure": False},
+        )
+        assert r_prev.status_code == 200
+        preview = r_prev.json()
+
+        # Legacy preachy /health endpoint is removed (ADR-020)
+        assert client.get("/api/playlists/99/health").status_code == 404
+
+        r_proof = client.post(
+            "/api/playlists/99/proof",
+            json={
+                "mode": preview["mode"],
+                "ordered_indices": preview["ordered_indices"],
+                "loop_closure": False,
+            },
+        )
+        assert r_proof.status_code == 200
+        p = r_proof.json()
+        assert "health_grade" not in p
+        assert p["metrics"]["energy_hard_jumps"]["before"] == 2
+        assert p["metrics"]["energy_hard_jumps"]["after"] <= 1
+        assert p["metrics"]["language_switches"]["before"] == 2
+        assert p["metrics"]["language_switches"]["after"] <= 1
+        assert p["metrics"]["official_graph_hits"]["after"] > p["metrics"]["official_graph_hits"]["before"]
+        assert len(p["jarring_cases"]) >= 2
+        # Cross-album same-title duplicate (`晴天` vs `晴天 (Live)`) neutrally surfaced
+        assert len(p["cross_album_duplicates"]) == 1
+        assert p["cross_album_duplicates"][0]["same_artist"] is True
 
 
 

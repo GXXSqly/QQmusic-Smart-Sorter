@@ -59,6 +59,17 @@ class EvaluateCustomOrderRequest(BaseModel):
     loop_closure: bool | None = None
 
 
+class SortProofRequest(BaseModel):
+    mode: SortMode = SortMode.SMOOTH_FLOW
+    mode_label: str | None = None
+    ordered_indices: list[int] | None = None
+    is_custom_order: bool = False
+    locked_positions: dict[int, int] = Field(default_factory=dict)
+    new_top_count: int = Field(default=0, ge=0)
+    shuffle_seed: int | None = None
+    loop_closure: bool | None = None
+
+
 class UpdateSettingsRequest(BaseModel):
     ai_provider: AIProviderMode | None = None
     gemini_api_key: str | None = None

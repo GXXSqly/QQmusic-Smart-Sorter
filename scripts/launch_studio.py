@@ -27,6 +27,11 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Optional: open in a standalone Chromium --app window instead of the OS default browser",
     )
     parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Start the local server without automatically opening a browser tab",
+    )
+    parser.add_argument(
         "--no-auto-exit",
         action="store_true",
         help="Keep backend running even after all Studio windows are closed",
@@ -78,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return run_studio_server(
             port=args.port,
-            open_browser=True,
+            open_browser=not args.no_open,
             prefer_app_window=bool(args.app),
             auto_exit_grace_seconds=grace,
             headless=is_headless,

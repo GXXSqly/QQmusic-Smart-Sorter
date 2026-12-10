@@ -338,11 +338,11 @@ def test_multi_account_switch_archives_and_restores_playlists_preserving_global_
         assert db.get_playlist_state(10) is not None
 
 
-def test_cli_exposes_health_and_cache_backfill_commands() -> None:
+def test_cli_exposes_proof_and_cache_backfill_commands() -> None:
     runner = CliRunner()
-    r_health = runner.invoke(cli_app, ["health", "--help"])
-    assert r_health.exit_code == 0
-    assert "health audit" in r_health.output.lower()
+    r_proof = runner.invoke(cli_app, ["proof", "--help"])
+    assert r_proof.exit_code == 0
+    assert "empirical sort proof" in r_proof.output.lower()
 
     r_cache = runner.invoke(cli_app, ["cache", "--help"])
     assert r_cache.exit_code == 0

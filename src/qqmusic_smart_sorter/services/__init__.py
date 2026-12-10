@@ -1,6 +1,5 @@
 """Shared domain services unifying CLI (`workflow.py`) and Web Studio (`web/`)."""
 
-from .health import analyze_playlist_health
 from .models import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
@@ -36,10 +35,17 @@ from .settings_service import (
     test_ai_provider_connectivity,
     update_env_file,
 )
+from .sort_proof import (
+    ENERGY_HARD_JUMP_THRESHOLD,
+    build_sort_proof_report,
+    normalize_title_for_dup,
+    octave_aware_bpm_gap,
+)
 
 __all__ = [
     "ApplySortOutcome",
     "DiffPatrolResult",
+    "ENERGY_HARD_JUMP_THRESHOLD",
     "FULL_COMPARE_MODES",
     "LoadedPlaylistContext",
     "MODE_LABELS",
@@ -51,10 +57,10 @@ __all__ = [
     "VALID_THINKING_LEVELS",
     "VersionBackfillOutcome",
     "WebQRAuthManager",
-    "analyze_playlist_health",
     "apply_playlist_order_safe",
     "build_connectivity_sample_track",
     "build_settings_view",
+    "build_sort_proof_report",
     "compute_baseline_diff",
     "compute_undo_restore_pairs",
     "enrich_playlist_tracks",
@@ -63,6 +69,8 @@ __all__ = [
     "latch_cloud_update_time",
     "mask_secret",
     "merge_settings_patch",
+    "normalize_title_for_dup",
+    "octave_aware_bpm_gap",
     "patrol_playlists_diff",
     "refresh_missing_version_profiles",
     "select_playlist",

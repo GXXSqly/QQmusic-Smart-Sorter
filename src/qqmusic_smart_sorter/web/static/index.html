@@ -95,7 +95,7 @@
               <option value="openai_compatible">OpenAI 兼容 / 本地模型</option>
               <option value="native_only">无 API Key 原生标签模式</option>
             </select>
-            <button class="btn" type="button" onclick="openHealthModal()" title="检查当前歌单的重复曲目、非原唱版本与风格离群歌曲">歌单体检</button>
+            <button class="btn" type="button" onclick="openProofModal()" title="用独立外部客观指标与排前最跳戏 Top 3 案例对比，直观验证当前排序效果">排序实证对比</button>
             <button class="btn" type="button" onclick="openCompareModal()">对比全部 6 模式</button>
             <button class="btn" type="button" id="clearLocksBtn" onclick="clearAllLocks()" style="display:none;">清空锁位</button>
             <button class="btn hero" type="button" id="applyBtn" onclick="openApplyModal()">应用新顺序到 QQ 音乐</button>
@@ -179,19 +179,19 @@
           <table class="tracks">
             <thead>
               <tr>
-                <th style="width:82px;">位次</th>
-                <th style="width:128px;">锁定锚点</th>
+                <th style="width:76px;">位次</th>
+                <th style="width:94px;">锁定锚点</th>
                 <th id="blockColHeader" style="width:62px;display:none;">区块</th>
                 <th>歌曲 · 版本 · 歌手 / 专辑</th>
-                <th style="width:155px;">AI 细分曲风</th>
-                <th style="width:136px;">能量 / 情绪</th>
-                <th style="width:66px;" title="每分钟节拍数（歌曲快慢速度）。显示 — 表示 QQ 音乐官方曲库未收录该曲 BPM，排序时会自动结合 AI 律动速度感衔接，不影响效果。">
+                <th style="width:124px;">AI 细分曲风</th>
+                <th style="width:124px;">能量 / 情绪</th>
+                <th style="width:58px;" title="每分钟节拍数（歌曲快慢速度）。显示 — 表示 QQ 音乐官方曲库未收录该曲 BPM，排序时会自动结合 AI 律动速度感衔接，不影响效果。">
                   BPM<span class="help-dot">?</span>
                 </th>
-                <th style="width:94px;" title="当前歌曲切到下一首时的融合流畅度（0~1，越高越顺滑），由 AI 语义向量 40% + 连续音乐属性与 BPM 30% + QQ 音乐官方相似图谱 20% + 语种年代版本 10% 加权计算。">
+                <th style="width:86px;" title="当前歌曲切到下一首时的融合流畅度（0~1，越高越顺滑），由 AI 语义向量 40% + 连续音乐属性与 BPM 30% + QQ 音乐官方相似图谱 20% + 语种年代版本 10% 加权计算。">
                   下首衔接<span class="help-dot">?</span>
                 </th>
-                <th>AI 乐评听感</th>
+                <th style="min-width:195px;">AI 乐评听感</th>
               </tr>
             </thead>
             <tbody id="trackTbody"></tbody>
@@ -349,14 +349,14 @@
   </div>
 </div>
 
-<!-- Playlist Health Check Modal -->
-<div id="healthModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('healthModal')">
-  <div class="modal">
+<!-- Empirical Sort Proof Comparison Modal -->
+<div id="proofModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('proofModal')">
+  <div class="modal" style="max-width:920px;">
     <div class="modal-header">
-      <h3>歌单健康体检报告（只读检查）</h3>
-      <button class="btn sm" type="button" onclick="closeModal('healthModal')">关闭</button>
+      <h3>排序前后实证对比</h3>
+      <button class="btn sm" type="button" onclick="closeModal('proofModal')">关闭</button>
     </div>
-    <div id="healthBody" style="font-size:13px;color:var(--muted);">体检中...</div>
+    <div id="proofBody" style="font-size:13px;color:var(--muted);">正在生成客观对比报告...</div>
   </div>
 </div>
 

@@ -19,8 +19,8 @@ from .services import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
     TrackMeta,
-    analyze_playlist_health,
     apply_playlist_order_safe,
+    build_sort_proof_report,
     compute_undo_restore_pairs,
     enrich_playlist_tracks,
     patrol_playlists_diff,
@@ -210,6 +210,33 @@ def _render_sort_preview(
         f"• 能量走势（排序前）：[dim]{_energy_sparkline(before_profiles)}[/dim]",
         f"• 能量走势（排序后）：[bold magenta]{_energy_sparkline(after_profiles)}[/bold magenta]",
     ]
+    if n >= 2:
+        sim_ref = compute_fusion_similarity_matrix(natives, profiles)
+        quick_proof = build_sort_proof_report(
+            dirid=dirid,
+            title=playlist_title,
+            mode_value=result.mode.value,
+            mode_label=MODE_LABELS.get(result.mode, result.mode.value),
+            tracks=[TrackMeta.from_song(s) for s in songs],
+            natives=natives,
+            profiles=profiles,
+            sim=sim_ref,
+            ordered_indices=result.ordered_indices,
+            loop_closure=result.loop_closure,
+        )
+        m = quick_proof["metrics"]
+        obj_parts = [
+            f"能量骤变 {m['energy_hard_jumps']['before']}→{m['energy_hard_jumps']['after']} 次",
+        ]
+        if not m["language_switches"]["single_language"]:
+            obj_parts.append(f"语种硬切 {m['language_switches']['before']}→{m['language_switches']['after']} 次")
+        if m["official_graph_hits"]["has_graph_data"]:
+            obj_parts.append(
+                f"官方图谱命中 {m['official_graph_hits']['before']}→{m['official_graph_hits']['after']}/{m['total_pairs']} 对"
+            )
+        summary_lines.append(
+            f"• 独立客观实证：{' | '.join(obj_parts)}（运行 `qmss proof dir:{dirid} --mode {result.mode.value}` 查看完整排前/排后硬切案例）"
+        )
     if result.inserted_indices:
         summary_lines.append(
             f"• 增量精准插空：共定位 [bold green]{len(result.inserted_indices)}[/bold green] 首新歌并保持其余老歌相对顺序完全不动"
@@ -690,14 +717,18 @@ async def compare_playlist_workflow(
     return results
 
 
-async def health_playlist_workflow(
+async def proof_playlist_workflow(
     settings: Settings,
     *,
     playlist_selector: str,
+    mode: SortMode = SortMode.SMOOTH_FLOW,
     override_provider: AIProviderMode | None = None,
+    shuffle_seed: int | None = None,
+    lock_specs: Sequence[str] = (),
+    loop_closure: bool | None = None,
     console: Console,
 ) -> dict[str, object]:
-    """Read-only CLI playlist health check powered by shared `services.analyze_playlist_health`."""
+    """Read-only empirical sort proof report powered by shared `services.build_sort_proof_report`."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
     provider = create_provider(settings, override_mode=override_provider)
@@ -714,7 +745,7 @@ async def health_playlist_workflow(
             songlist_id=target_pl.id, dirid=target_pl.dirid
         )
         if not songs:
-            raise RuntimeError("该歌单目前为空，无法体检。")
+            raise RuntimeError("该歌单目前为空，无法生成排序实证对比。")
 
         tracks = [TrackMeta.from_song(s) for s in songs]
         with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
@@ -737,85 +768,179 @@ async def health_playlist_workflow(
                 include_lyric=True,
                 console=console,
             )
+            anchor_song_ids: list[int] | None = None
+            if mode == SortMode.INCREMENTAL_INSERT:
+                last_state = db.get_playlist_state(target_pl.dirid)
+                if last_state is not None:
+                    anchor_song_ids = last_state.song_ids
 
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
-    report = analyze_playlist_health(
+    locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
+    res = sort_playlist(
+        ordered_natives,
+        ordered_profiles,
+        mode=mode,
+        anchor_song_ids=anchor_song_ids,
+        shuffle_seed=shuffle_seed,
+        locked_positions=locked_positions,
+        precomputed_sim=sim,
+        loop_closure=loop_closure,
+    )
+    report = build_sort_proof_report(
         dirid=target_pl.dirid,
         title=target_pl.title,
+        mode_value=mode.value,
+        mode_label=MODE_LABELS.get(mode, mode.value),
         tracks=tracks,
         natives=ordered_natives,
         profiles=ordered_profiles,
         sim=sim,
+        ordered_indices=res.ordered_indices,
+        loop_closure=res.loop_closure,
     )
 
-    grade_color = "green" if report["health_grade"] == "非常健康" else "yellow"
+    fref = report["fusion_reference"]
     console.print(
         Panel.fit(
-            f"[bold cyan]歌单体检：{report['title']}[/bold cyan]（共 {report['total_tracks']} 首，"
-            f"原唱 {report['original_count']}/{report['total_tracks']}）\n"
-            f"• 体检评级：[bold {grade_color}]{report['health_grade']}[/bold {grade_color}]\n"
-            f"• 结论：{report['summary_text']}\n"
-            f"• 完全重复 {len(report['exact_duplicates'])} | 同名多版本 {len(report['title_duplicates'])} | "
-            f"非原唱 {report['non_original_count']} | 风格离群 {len(report['outlier_tracks'])}",
-            title="歌单健康体检报告（只读）",
-            border_style=grade_color,
+            f"[bold cyan]排序实证对比：{report['title']}[/bold cyan]（共 {report['total_tracks']} 首 · 模式：{report['mode_label']}）\n"
+            f"• 结论：[bold]{report['headline']}[/bold]\n"
+            f"• 实证摘要：{report['summary_note']}\n"
+            f"• [dim]算法内部参考分（非主证）：顺滑度 {fref['score_before']:.3f} → {fref['score_after']:.3f} | 最弱接缝 {fref['min_seam_before']:.3f} → {fref['min_seam_after']:.3f}[/dim]",
+            title="排序前后实证对比（独立外部客观指标 + 具体硬切案例）",
+            border_style="cyan",
         )
     )
 
-    if report["exact_duplicates"]:
-        t_dup = Table(title="1. 完全重复曲目")
-        t_dup.add_column("歌曲", style="bold")
-        t_dup.add_column("歌手")
-        t_dup.add_column("出现位次", style="yellow")
-        for item in report["exact_duplicates"]:
-            t_dup.add_row(
-                item["title"],
-                " / ".join(item["singers"]),
-                "、".join(f"#{p}" for p in item["positions"]),
-            )
-        console.print(t_dup)
+    m = report["metrics"]
+    tbl = Table(title="1. 独立外部客观指标前后对比", show_lines=False)
+    tbl.add_column("客观指标（非 AI 内部黑盒分）", style="bold")
+    tbl.add_column("排序前", justify="right")
+    tbl.add_column("→", justify="center", width=3)
+    tbl.add_column("排序后", justify="right")
+    tbl.add_column("说明 / 数据覆盖", style="dim")
 
-    if report["title_duplicates"]:
-        t_td = Table(title="2. 同名不同版本")
-        t_td.add_column("曲目组", style="bold")
-        t_td.add_column("收录明细")
-        for g in report["title_duplicates"]:
-            details = "\n".join(
-                f"#{e['pos']} {e['title']} [{e['version_label']}] - {'/'.join(e['singers'])}"
-                for e in g["entries"]
-            )
-            t_td.add_row(g["display_title"], details)
-        console.print(t_td)
+    ehj = m["energy_hard_jumps"]
+    tbl.add_row(
+        f"能量骤变硬切（Δ能量 ≥ {ehj['threshold']}）",
+        f"{ehj['before']} 次",
+        "→",
+        f"[green]{ehj['after']} 次[/green]" if ehj["after"] < ehj["before"] else f"{ehj['after']} 次",
+        f"相邻平均能量落差 {ehj['avg_step_before']:.2f} → {ehj['avg_step_after']:.2f}",
+    )
 
-    if report["non_original_tracks"]:
-        t_no = Table(title="3. 非原唱版本清点")
-        t_no.add_column("位次", justify="right", width=5)
-        t_no.add_column("歌曲", style="bold")
-        t_no.add_column("版本", style="yellow")
-        t_no.add_column("歌手 / 专辑", style="dim")
-        for item in report["non_original_tracks"]:
-            t_no.add_row(
-                f"#{item['pos']}",
-                item["title"],
-                item["version_label"],
-                f"{'/'.join(item['singers'])} · {item['album'] or '-'}",
-            )
-        console.print(t_no)
+    bpm_m = m["official_bpm_span"]
+    if bpm_m["available"]:
+        tbl.add_row(
+            "官方真实 BPM 倍频跨度",
+            f"{bpm_m['before_avg']:.1f} BPM",
+            "→",
+            f"[green]{bpm_m['after_avg']:.1f} BPM[/green]"
+            if bpm_m["after_avg"] < bpm_m["before_avg"]
+            else f"{bpm_m['after_avg']:.1f} BPM",
+            f"基于 {bpm_m['before_pairs']}→{bpm_m['after_pairs']} 对有官方 BPM 的相邻曲目（支持倍频/半拍衔接）",
+        )
+    else:
+        tbl.add_row("官方真实 BPM 倍频跨度", "—", "→", "—", "该歌单官方曲库 BPM 收录不足，跳过评估")
 
-    if report["outlier_tracks"]:
-        t_out = Table(title="4. 风格离群曲目（契合度偏低）")
-        t_out.add_column("位次", justify="right", width=5)
-        t_out.add_column("歌曲", style="bold")
-        t_out.add_column("契合度", justify="right", width=7)
-        t_out.add_column("离群原因")
-        for item in report["outlier_tracks"]:
-            t_out.add_row(
-                f"#{item['pos']}",
-                f"{item['title']} - {'/'.join(item['singers'])}",
-                f"{item['compatibility']:.3f}",
-                item["reason"],
+    lang_m = m["language_switches"]
+    if lang_m["single_language"]:
+        only_lang = lang_m["distinct_languages"][0] if lang_m["distinct_languages"] else "未知"
+        tbl.add_row("语种硬切次数", "0 次", "→", "0 次", f"全单单一语种（{only_lang}）")
+    else:
+        tbl.add_row(
+            "语种硬切次数",
+            f"{lang_m['before']} 次",
+            "→",
+            f"[green]{lang_m['after']} 次[/green]" if lang_m["after"] < lang_m["before"] else f"{lang_m['after']} 次",
+            f"含 {'/'.join(lang_m['distinct_languages'])}",
+        )
+
+    gr_m = m["official_graph_hits"]
+    if gr_m["has_graph_data"]:
+        tbl.add_row(
+            "QQ 音乐官方认证顺耳切歌",
+            f"{gr_m['before']} 对 ({gr_m['before_rate']:.0f}%)",
+            "→",
+            f"[green]{gr_m['after']} 对 ({gr_m['after_rate']:.0f}%)[/green]"
+            if gr_m["after"] > gr_m["before"]
+            else f"{gr_m['after']} 对 ({gr_m['after_rate']:.0f}%)",
+            f"全单共 {gr_m['total_pairs']} 处切歌 · 互为相似曲 {gr_m['direct_before']}→{gr_m['direct_after']} 对 · 同现热门歌单 {gr_m['shared_playlist_before']}→{gr_m['shared_playlist_after']} 对",
+        )
+    else:
+        tbl.add_row("QQ 音乐官方认证顺耳切歌", "—", "→", "—", "该歌单内暂无官方相似推荐/热门歌单交集")
+
+    era_m = m["release_era_span"]
+    if era_m["available"]:
+        tbl.add_row(
+            "相邻发行年代平均跨度",
+            f"{era_m['before_avg']:.1f} 年",
+            "→",
+            f"{era_m['after_avg']:.1f} 年",
+            f"基于 {era_m['before_pairs']}→{era_m['after_pairs']} 对有发行年份曲目",
+        )
+
+    loop_m = m["loop_seam"]
+    if loop_m is not None:
+        lb = loop_m["before"]
+        la = loop_m["after"]
+        tbl.add_row(
+            "尾 → 首循环接缝 (#N → #1)",
+            f"Δ能 {lb['energy_diff']:.1f} · 顺滑 {lb['seam_score']:.3f}",
+            "→",
+            f"Δ能 {la['energy_diff']:.1f} · 顺滑 {la['seam_score']:.3f}",
+            f"排后：《{la['tail']['title']}》→《{la['head']['title']}》（闭环{'已开启' if loop_m['enabled'] else '未开启'}）",
+        )
+
+    console.print(tbl)
+
+    if report["jarring_cases"]:
+        case_tbl = Table(title="2. 排前最跳戏 Top 3 硬切 vs 排后新邻接", show_lines=True)
+        case_tbl.add_column("#", justify="right", width=3)
+        case_tbl.add_column("排前突兀切歌（原相邻）", max_width=34)
+        case_tbl.add_column("排后新去处与新邻接", max_width=52)
+        for case in report["jarring_cases"]:
+            ta = case["track_a"]
+            tb = case["track_b"]
+            bt = case["before_transition"]
+            before_cell = (
+                f"[bold]原 #{case['orig_pos_a']} 《{ta['title']}》[/bold] → [bold]#{case['orig_pos_b']} 《{tb['title']}》[/bold]\n"
+                f"[yellow]{' · '.join(bt['contrast_tags'][:3])}[/yellow]"
             )
-        console.print(t_out)
+
+            def _fmt_ctx(track_title: str, ctx: dict[str, object]) -> str:
+                parts: list[str] = []
+                pn = ctx["prev_neighbor"]
+                nn = ctx["next_neighbor"]
+                if isinstance(pn, dict):
+                    pt = pn["track"]
+                    wrap = "🔁" if pn["is_loop_wrap"] else ""
+                    parts.append(f"前接 {wrap}#{pt['pos']}《{pt['title']}》({'·'.join(pn['smooth_tags'][:2])})")
+                if isinstance(nn, dict):
+                    nt = nn["track"]
+                    wrap = "🔁" if nn["is_loop_wrap"] else ""
+                    parts.append(f"后接 {wrap}#{nt['pos']}《{nt['title']}》({'·'.join(nn['smooth_tags'][:2])})")
+                return f"• #{ctx['new_pos']}《{track_title}》：" + ("；".join(parts) if parts else "端点曲目")
+
+            after_cell = (
+                f"[green]{case['resolution_summary']}[/green]\n"
+                + _fmt_ctx(ta["title"], case["track_a_after"])
+                + "\n"
+                + _fmt_ctx(tb["title"], case["track_b_after"])
+            )
+            case_tbl.add_row(str(case["rank"]), before_cell, after_cell)
+        console.print(case_tbl)
+
+    if report["cross_album_duplicates"]:
+        dup_lines = [
+            "QQ 音乐官方仅拦截完全同 ID 重复，跨专辑/精选集/多版本同名收录不会拦截（如为刻意保留忽略即可）："
+        ]
+        for grp in report["cross_album_duplicates"]:
+            entries_str = " / ".join(
+                f"#{e['pos']}《{e['title']}》[{e['version_label']}] ({e['album'] or '未知专辑'})"
+                for e in grp["entries"]
+            )
+            dup_lines.append(f"• {grp['display_title']}（{grp['hint']}）：{entries_str}")
+        console.print(Panel("\n".join(dup_lines), title="顺手提醒 · 不同专辑/版本同名曲目", border_style="dim"))
 
     return report
 

@@ -23,9 +23,9 @@ from .workflow import (
     check_ai_workflow,
     compare_playlist_workflow,
     diff_playlists_workflow,
-    health_playlist_workflow,
     list_playlists_workflow,
     list_snapshots_workflow,
+    proof_playlist_workflow,
     sort_playlist_workflow,
     undo_snapshot_workflow,
 )
@@ -308,11 +308,22 @@ def compare(
 
 
 @app.command()
-def health(
+def proof(
     playlist: str = typer.Argument(
         ...,
         help="Target playlist name or `dir:<dirid>` (run `qmss playlists` to inspect).",
     ),
+    mode: Annotated[
+        SortMode,
+        typer.Option(
+            "--mode",
+            "-m",
+            help=(
+                "Listening mode to evaluate: smooth_flow | style_blocks | mood_arc | "
+                "active_to_calm | calm_to_active | smart_shuffle | incremental_insert"
+            ),
+        ),
+    ] = SortMode.SMOOTH_FLOW,
     provider: Annotated[
         AIProviderMode | None,
         typer.Option(
@@ -321,20 +332,38 @@ def health(
             help="Override AI provider (gemini_ai_studio / gemini_vertex / openai_compatible / native_only).",
         ),
     ] = None,
+    seed: int | None = typer.Option(
+        None,
+        "--seed",
+        help="Optional random seed for smart_shuffle evaluation.",
+    ),
+    lock: Annotated[
+        list[str] | None,
+        typer.Option("--lock", "-l", help="Pin track position(s), 1-based, e.g. `--lock 14:1`."),
+    ] = None,
+    loop: bool | None = typer.Option(
+        None,
+        "--loop/--no-loop",
+        help="Evaluate with cyclic wrap-around seam (#N -> #1) enabled or disabled (default: auto by mode).",
+    ),
 ) -> None:
-    """Run a read-only playlist health audit (duplicates, versions, and style outliers)."""
+    """Show non-circular before-vs-after empirical sort proof (Top 3 hard-cuts & objective metrics)."""
     settings = get_settings()
     try:
         asyncio.run(
-            health_playlist_workflow(
+            proof_playlist_workflow(
                 settings,
                 playlist_selector=playlist,
+                mode=mode,
                 override_provider=provider,
+                shuffle_seed=seed,
+                lock_specs=lock or (),
+                loop_closure=loop,
                 console=console,
             )
         )
     except Exception as exc:
-        console.print(f"[bold red]歌单体检失败：[/bold red]{exc}")
+        console.print(f"[bold red]排序实证对比失败：[/bold red]{exc}")
         raise typer.Exit(code=1) from exc
 
 
