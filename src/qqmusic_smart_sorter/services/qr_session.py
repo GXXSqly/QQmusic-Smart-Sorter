@@ -83,6 +83,7 @@ class WebQRAuthManager:
         self._client_factory = client_factory
         self._sessions: dict[str, QRLoginSession] = {}
         self._active_session_id: str | None = None
+        self._generation: int = 0
 
     async def start_session(
         self,
@@ -93,10 +94,12 @@ class WebQRAuthManager:
     ) -> dict[str, Any]:
         """Request a fresh QR PNG from QQ Music and launch a background polling task."""
         login_type = parse_login_type(method)
+        self._generation += 1
+        my_gen = self._generation
 
         # Cancel any previously pending QR session before opening a new one
         if self._active_session_id is not None:
-            await self.cancel_session(self._active_session_id)
+            await self.cancel_session(self._active_session_id, bump_generation=False)
 
         self._prune_old_sessions()
 
@@ -104,6 +107,18 @@ class WebQRAuthManager:
         await client.__aenter__()
         try:
             qr = await client.login.get_qrcode(login_type)
+            if my_gen != self._generation:
+                # A newer QR channel request (or modal close) superseded this slow request
+                await client.__aexit__(None, None, None)
+                return {
+                    "session_id": "",
+                    "method": login_type.value,
+                    "method_label": _METHOD_LABELS[login_type],
+                    "status": "cancelled",
+                    "superseded": True,
+                    "message": "已切换至其他扫码方式。",
+                    "expires_in": 0,
+                }
             if not getattr(qr, "data", None):
                 raise RuntimeError("未能从 QQ 音乐获取到有效的二维码图片，请稍后重试。")
             mime = getattr(qr, "mimetype", None) or "image/png"
@@ -273,8 +288,15 @@ class WebQRAuthManager:
             return None
         return session.to_status_dict(include_qr=False)
 
-    async def cancel_session(self, session_id: str) -> bool:
+    async def cancel_session(
+        self,
+        session_id: str,
+        *,
+        bump_generation: bool = True,
+    ) -> bool:
         """Cancel an active QR polling session cleanly."""
+        if bump_generation:
+            self._generation += 1
         session = self._sessions.get(session_id)
         if session is None:
             return False
@@ -296,8 +318,9 @@ class WebQRAuthManager:
 
     async def close_all(self) -> None:
         """Cancel all active background QR polling tasks during server shutdown."""
+        self._generation += 1
         for sid in list(self._sessions.keys()):
-            await self.cancel_session(sid)
+            await self.cancel_session(sid, bump_generation=False)
         self._sessions.clear()
 
     def _prune_old_sessions(self) -> None:

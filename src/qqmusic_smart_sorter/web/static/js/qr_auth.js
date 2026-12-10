@@ -3,6 +3,8 @@
 import { api, closeModal, escapeHtml, showToast, state } from './api.js';
 
 let _onAuthChanged = null;
+let _qrRequestSeq = 0;
+let _qrStartAbort = null;
 
 export function setAuthChangedHandler(fn) {
   _onAuthChanged = fn;
@@ -74,7 +76,14 @@ function setQrStatusUI(status, message, { showRefresh = false } = {}) {
   }
 }
 
-export async function cancelActiveQrSession() {
+export async function cancelActiveQrSession({ bumpSeq = true } = {}) {
+  if (bumpSeq) {
+    _qrRequestSeq += 1;
+  }
+  if (_qrStartAbort) {
+    _qrStartAbort.abort();
+    _qrStartAbort = null;
+  }
   clearInterval(state.qrPollTimer);
   state.qrPollTimer = null;
   const sid = state.qrSessionId;
@@ -118,34 +127,55 @@ export async function startQrLogin(method = 'wx') {
   if (loggedInPrompt) loggedInPrompt.style.display = 'none';
   if (qrStage) qrStage.style.display = 'flex';
 
+  const reqSeq = ++_qrRequestSeq;
   updateQrMethodTabs(method);
-  await cancelActiveQrSession();
+  await cancelActiveQrSession({ bumpSeq: false });
+  if (reqSeq !== _qrRequestSeq) return;
 
+  const controller = new AbortController();
+  _qrStartAbort = controller;
+
+  const methodNames = { wx: '微信扫码', qq: 'QQ 扫码', mobile: 'QQ 音乐 App 扫码' };
   const frame = document.getElementById('qrFrame');
   frame.innerHTML = '<div class="spinner" style="width:28px;height:28px;"></div>';
-  setQrStatusUI('scan', '正在向 QQ 音乐申请登录二维码...', { showRefresh: false });
+  setQrStatusUI('scan', `正在申请【${methodNames[method] || method}】二维码...`, { showRefresh: false });
 
   try {
     const data = await api('/api/auth/qr/start', {
       method: 'POST',
       body: JSON.stringify({ method }),
+      signal: controller.signal,
     });
+    if (reqSeq !== _qrRequestSeq || data.superseded || !data.session_id) {
+      if (data.session_id) {
+        api(`/api/auth/qr/${encodeURIComponent(data.session_id)}/cancel`, { method: 'POST' }).catch(() => {});
+      }
+      return;
+    }
     state.qrSessionId = data.session_id;
     frame.innerHTML = `<img src="${data.qr_data_url}" alt="QQ 音乐扫码登录二维码" />`;
     setQrStatusUI('scan', data.message || '请使用手机扫描二维码', { showRefresh: false });
 
-    state.qrPollTimer = setInterval(() => pollQrStatus(data.session_id), 1200);
+    clearInterval(state.qrPollTimer);
+    state.qrPollTimer = setInterval(() => pollQrStatus(data.session_id, reqSeq), 1200);
   } catch (err) {
+    if (err.name === 'AbortError' || reqSeq !== _qrRequestSeq) {
+      return;
+    }
     frame.innerHTML = '<div style="padding:18px;text-align:center;font-size:12.5px;color:var(--rose);">获取二维码失败</div>';
     setQrStatusUI('error', err.message, { showRefresh: true });
+  } finally {
+    if (_qrStartAbort === controller) {
+      _qrStartAbort = null;
+    }
   }
 }
 
-async function pollQrStatus(sessionId) {
-  if (state.qrSessionId !== sessionId) return;
+async function pollQrStatus(sessionId, reqSeq) {
+  if (state.qrSessionId !== sessionId || reqSeq !== _qrRequestSeq) return;
   try {
     const data = await api(`/api/auth/qr/${encodeURIComponent(sessionId)}`);
-    if (state.qrSessionId !== sessionId) return;
+    if (state.qrSessionId !== sessionId || reqSeq !== _qrRequestSeq) return;
 
     if (data.status === 'scan') {
       setQrStatusUI('scan', data.message, { showRefresh: false });

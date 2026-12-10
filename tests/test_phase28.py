@@ -7,6 +7,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from qqmusic_api import Credential
 from qqmusic_api.models.login import QR, QRCodeLoginEvents, QRLoginResult, QRLoginType
@@ -253,6 +254,47 @@ def test_web_serves_modular_static_assets_with_no_cache(tmp_path: Path) -> None:
             r = client.get(path)
             assert r.status_code == 200, f"Static asset failed: {path}"
             assert r.headers.get("cache-control") == "no-cache"
+
+
+@pytest.mark.asyncio
+async def test_web_qr_auth_manager_supersedes_slow_request_when_switching_tabs() -> None:
+    """Rapidly switching from slow WX to fast QQ must discard the late WX session and close its client."""
+    mem_store = _InMemoryKeyringStore()
+    clients_created: list[_FakeQRClient] = []
+
+    class _SlowThenFastClient(_FakeQRClient):
+        def __init__(self, qr_delay: float) -> None:
+            super().__init__([QRLoginResult(event=QRCodeLoginEvents.SCAN)], delay=0.05)
+            self._qr_delay = qr_delay
+
+        async def _get_qrcode(self, login_type: QRLoginType) -> QR:
+            await asyncio.sleep(self._qr_delay)
+            return await super()._get_qrcode(login_type)
+
+    delays = iter([0.12, 0.01])  # First call (wx) is slow, second call (qq) is fast
+
+    def _factory(**_kwargs):
+        c = _SlowThenFastClient(next(delays))
+        clients_created.append(c)
+        return c
+
+    mgr = WebQRAuthManager(store_factory=lambda: mem_store, client_factory=_factory)
+    wx_task = asyncio.create_task(mgr.start_session("wx"))
+    await asyncio.sleep(0.02)  # Let slow wx enter get_qrcode
+    qq_res = await mgr.start_session("qq")
+    wx_res = await wx_task
+
+    assert qq_res["method"] == "qq"
+    assert qq_res["status"] == "scan"
+    assert qq_res["session_id"]
+    # Late WX request MUST be superseded & its client closed without overwriting active QQ session!
+    assert wx_res["superseded"] is True
+    assert wx_res["status"] == "cancelled"
+    assert clients_created[0].closed is True
+    assert mgr.get_status(qq_res["session_id"])["method"] == "qq"
+
+    await mgr.close_all()
+    assert clients_created[1].closed is True
 
 
 def test_multi_account_switch_archives_and_restores_playlists_preserving_global_song_cache(
