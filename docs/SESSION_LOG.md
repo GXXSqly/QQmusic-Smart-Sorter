@@ -42,3 +42,8 @@
   - 强化 `web/state.py` 休眠唤醒后长连接自动重建、双时钟凭证过期复检与自动刷新自愈；
   - 新增跨平台 `launcher.py`，升级 `qmss ui`（`--app/--browser`、`--auto-exit`），升级 Windows `启动歌单整理.bat`（`pythonw.exe` 无黑框）、新增零闪烁 `启动歌单整理.vbs`、macOS `启动歌单整理.command`（严格 LF + `.gitattributes`）与原生 `.app` 生成器 `scripts/build_macos_app.py`。
 - **交付验证**：新增 `tests/test_session5.py`（8 组全覆盖用例），`pytest` **42/42 全绿**，`ruff check src tests scripts` **0 告警**，`http://127.0.0.1:8806` 真实浏览器只读验收 0 控制台报错、全部模块与交互一次通过，追加 `ADR-017`、`ADR-018`。
+- **真机反馈二次打磨（16:28–16:45）**：
+  - 根因定位并彻底修复后台满 5 分钟触发 Edge 定时节流导致误退、扫码报 `Failed to fetch` 的真机隐患：将保活升级为持久 WebSocket（`/api/lifecycle/ws`）+ 断连重连提示条，补齐 `pyproject.toml` `websockets>=12.0`；
+  - 将冷启动耗时从 ~4.6s 压至 **0.84s**（`bind()` 瞬时端口探测替代 8 端口超时空等 + `studio_runtime.json` + `sklearn` 全懒加载），默认走系统默认浏览器新标签页（保留 `--app` 可选），并将本机桌面快捷方式直指 `pythonw.exe` 彻底消除黑框闪窗；
+  - 应用户拍板彻底移除低价值未登录 `y.qq.com` 网页外链，恢复界面极致干净；
+  - 升级排序引擎支持**列表循环尾→首闭环衔接（`#N → #1`）**（`smooth_flow` 精确 $O(1)$ 闭环 2-Opt/Or-Opt、`style_blocks` 闭环簇序与 DP、`smart_shuffle` 尾曲回望首曲、`incremental_insert` 闭环间隙），界面新增一键切换与尾→首接缝展示，CLI 补齐 `--loop/--no-loop`；复测 `pytest` **42/42 全绿（6.50s）**、`ruff` 0 告警、浏览器实测 `http://127.0.0.1:8807` 全部 5 项通过，追加 `ADR-019`。

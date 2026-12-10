@@ -24,20 +24,23 @@
   - 将 1,700+ 行 `web/app.py` 拆分为 `web/state.py`、`web/schemas.py`、`web/serializers.py`、`web/routes/{auth,playlists,sort,cache}.py` 与 76 行 `web/app.py` 装配入口；
   - 将 1,807 行 `index.html` 零构建拆分为语义化 `index.html` + `styles.css` + 6 个原生 ES 模块（`js/{api,charts,qr_auth,cache_view,modals,app}.js`），并在浏览器真实只读验收中 0 报错、样式零回归；
   - 体验细节打磨：为「✨ 一键补全版本识别」增加每 12 首逐批落盘 + 实时进度条 + 补全前后版本标签变化对比弹窗；将歌单中栏 KPI 卡片从开发术语 `原生 37/37 · AI 37/37` 改写为直白易懂的「曲目版本构成」（突出原唱占比、有序展示其他版本、底部一句话提示本地记忆 0 费用秒开）；明确开源发版平台聚焦 **Windows + macOS**（`ADR-015`）。
-- [x] **Phase 2.8 收口 + 桌面独立窗口升级（Session 5：路线 A 四件套 + Win/macOS 无黑框与休眠自愈）**：
+- [x] **Phase 2.8 收口 + 真机调优（Session 5：路线 A 精炼 + 零黑框极速启动 + WebSocket 休眠保活 + 列表循环尾首衔接）**：
   - **网页端轻量化设置弹窗**：右上角 AI 芯片可一键打开 `#settingsModal`，可视化修改 AI 引擎（AI Studio / Vertex AI / OpenAI 兼容 / 无 Key 原生）、模型、思考深度与 API Key（严格脱敏展示、留空保原密钥、支持清空、保留注释原子写回 `.env` 并热生效），内置「测试 AI 连通性」单曲实时探测（支持未保存草稿直测）；
-  - **曲目官方核听外链**：全链路补齐 `song_mid` 与安全白名单校验的 `https://y.qq.com/n/ryqq/songDetail/<mid>` 官方公开页外链（绝不抓音频直链），克制挂载在歌单主表、「歌单体检」全部 4 项分区与「已缓存库」列表旁；
   - **「已缓存库」账号维度筛选与说明**：新增「全部本机缓存 (N)」/「仅看当前账号歌单 (M)」分段切换，后端基于当前账号 `playlist_tracks_cache` + `playlist_last_state` 精确归属统计，并明示底层公共曲库同设备共享复用、歌单目录按账号隔离的规则；
-  - **「我喜欢」（`dirid=201`）只读保护 + 多歌单新歌快速连处理队列**：核实 QQ 音乐官方「我喜欢」按红心收藏时间排序不支持自定义拖动，在客户端/服务层/Web 路由三层拦截写回（`409 Conflict`），前端侧栏标 `♥ 官方只读 · 可体检`、编辑区展示暖琥珀只读提示条并禁写，同时完整保留只读预览与歌单体检（大歌单首次点击增加耗时确认）；巡检发现多个可写歌单有新歌时，自动呈现暖陶土「新歌连处理队列」，逐个预览确认同步后顺畅自动跳往下一歌单；
-  - **Windows + macOS 无黑框独立应用窗口 + 关窗自动退出 + 休眠自愈**：抽离跨平台 `launcher.py`，升级 `qmss ui`（`--app/--browser`、`--auto-exit`、`--auto-exit-grace`），落地 Windows 无黑框 `pythonw.exe` 启动（`启动歌单整理.bat` / 零闪烁 `启动歌单整理.vbs`）与 macOS `启动歌单整理.command`（严格 LF + `.gitattributes`）及原生 `.app` 包生成器（`scripts/build_macos_app.py`）；实现 `StudioLifecycleManager` + 前端 `js/lifecycle.js` 标签页心跳，关窗宽限 14s 自动退出（F5 刷新、在途任务、OS 休眠唤醒时间跳变 25s 护盾均防误杀），并强化 `StudioState` 休眠唤醒后长连接重建与过期凭证自动刷新。
+  - **「我喜欢」（`dirid=201`）只读保护 + 多歌单新歌快速连处理队列**：三层后端拦截 `dirid=201` 写回（`409 Conflict`），前端侧栏标 `♥ 官方只读 · 可体检`、编辑区展示暖琥珀只读提示条并禁写，保留完整只读预览与歌单体检（>80 首未缓存大歌单首次点击增加确认）；巡检发现多个可写歌单有新歌时，自动呈现暖陶土「新歌连处理队列」，逐个预览确认同步后自动跳往下一歌单；
+  - **列表循环首尾闭环衔接（`#N → #1`）**：为 `smooth_flow`（精确 $O(1)$ 闭环 2-Opt/Or-Opt）、`style_blocks`（闭环簇序 + 闭环方向 DP）、`smart_shuffle`（尾曲回望首曲防同歌手连播）与 `incremental_insert`（闭环间隙评估）默认开启首尾衔接优化；界面提供「🔁 列表循环首尾衔接」即时开关，主 KPI 卡与曲目表末行直观展示 `#N → #1` 尾首循环顺滑度，CLI `qmss sort` 新增 `--loop/--no-loop`；
+  - **精简去掉鸡肋 `y.qq.com` 网页外链**：真机验证网页版未登录导致 VIP 曲目无法完整试听反而干扰体验，经用户拍板彻底移除网页外链图标，保持歌单表格与体检报告极致干净（`ADR-019`）；
+  - **WebSocket 持久保活 + 0.8s 极速零黑框启动（Windows + macOS）**：
+    - 根治 Edge/Chrome 后台标签页 5 分钟 `setInterval` 节流导致后端误退进而触发扫码 `Failed to fetch` 的真机 Bug：升级为持久 WebSocket 在线检测（`/api/lifecycle/ws`），后台最小化永不误杀，关页 14 秒自动退出，并保留 OS 休眠唤醒 25 秒护盾、断连自动重连提示条与长连接/过期凭证自动自愈；
+    - 通过 `bind()` 毫秒级端口占用检测 + `studio_runtime.json` + 全面懒加载 `scikit-learn`，将冷启动耗时从 ~4.6s 压至 **0.84s**（5.5x 提速）；默认使用系统默认浏览器新标签页打开（最快、0 额外进程内存，保留 `--app` 可选），Windows 桌面快捷方式直指 `pythonw.exe` 实现 0ms 黑框闪窗，macOS 提供 `启动歌单整理.command`（LF）与 `.app` 生成器。
 
 ---
 
 ## 2. 当前代码健康度（2026-12-10 实测）
 
-- **单元测试**：`pytest` **42/42 全部通过**（`test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28` + `test_session5`）。
+- **单元测试**：`pytest` **42/42 全部通过**（6.50s，涵盖 `test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28` + `test_session5`）。
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
-- **浏览器只读冒烟**：`http://127.0.0.1:8806` 实测 0 Console 错误、0 初始请求失败、全部静态模块（含 `settings.js` / `lifecycle.js`）200、`#settingsModal` 脱敏与 `native_only` 连通性测试通过、`#tabCache` 账号筛选与 `y.qq.com` 外链正常、`我喜欢` 只读保护与 `#healthModal` 渲染正常。
+- **浏览器只读冒烟**：`http://127.0.0.1:8807` 实测 0 Console 错误、WebSocket `active_websockets: 1`、微信扫码二维码 HTTP 200 正常渲染、`#settingsModal` 脱敏与 `native_only` 连通性探测正常、「我喜欢」只读保护与列表循环闭环切换实时生效、全站 0 无效外链残留。
 - **版本控制**：本地 Git 仓库（`main` 分支，原子提交历史清晰，敏感文件严格隔离）。
 - **模块结构**：新增 `launcher.py`、`services/settings_service.py`、`web/lifecycle.py`、`web/routes/{settings,lifecycle}.py` 与前端 `js/{settings,lifecycle}.js`，继续坚持零 npm / 零构建与 <100MB 轻量内存。
 
