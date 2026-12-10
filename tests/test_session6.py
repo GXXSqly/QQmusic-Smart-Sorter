@@ -338,3 +338,36 @@ def test_privacy_audit_script_passes_on_repository() -> None:
     findings = mod.audit_repository(script_path.parent.parent)
     assert findings == [], f"Unexpected privacy findings: {findings}"
 
+
+def test_web_status_degrades_gracefully_when_keyring_unavailable(tmp_path: Path) -> None:
+    from keyring.errors import NoKeyringError
+
+    from qqmusic_smart_sorter.auth import KeyringCredentialStore
+
+    class _FailingKeyring:
+        def get_password(self, service_name: str, username: str) -> str | None:
+            raise NoKeyringError("No recommended backend was available.")
+
+        def set_password(self, service_name: str, username: str, password: str) -> None:
+            raise NoKeyringError("No recommended backend was available.")
+
+        def delete_password(self, service_name: str, username: str) -> None:
+            raise NoKeyringError("No recommended backend was available.")
+
+    settings = Settings(
+        _env_file=None,
+        QMSS_DATA_DIR=tmp_path / "data",
+        QMSS_SNAPSHOT_DIR=tmp_path / "snapshots",
+        QMSS_AI_PROVIDER=AIProviderMode.NATIVE_ONLY,
+    )
+    settings.ensure_local_dirs()
+    app = create_web_app(settings)
+    app.state.studio.make_store = lambda: KeyringCredentialStore(backend=_FailingKeyring())
+
+    with TestClient(app) as client:
+        r = client.get("/api/status")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["auth"]["logged_in"] is False
+
+

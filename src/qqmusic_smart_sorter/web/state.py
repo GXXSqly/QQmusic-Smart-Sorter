@@ -181,7 +181,14 @@ class StudioState:
         ):
             return self._keyring_cred, backend
 
-        cred = store.load()
+        try:
+            cred = store.load()
+        except Exception as exc:
+            logger.warning("Unable to read credential from OS keyring (%s): %s", backend, exc)
+            self._keyring_cred = None
+            self._keyring_loaded_at = 0.0
+            return None, backend
+
         if cred is not None and cred.is_valid():
             self._keyring_cred = cred
             self._keyring_loaded_at = now
