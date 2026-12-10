@@ -45,7 +45,7 @@
   - 通过完全隔离的离线沙盒演示库截取 3 张 100% 零隐私高清 Web Studio 截图（`docs/images/studio-{overview,chart-table,sort-proof}.png`）；
   - 全面重写 `README.md`（水晶磁带 Logo、高清界面展示、核心能力与离线基准、Windows/macOS 3 分钟双路径上手、最新 `8799` 端口与 `qmss proof` 速查、GPL-3.0 与四道安全锁架构）；
   - 新增 `CONTRIBUTING.md`（开源红线、开发搭建、模块地图与提交流水线）；
-  - 新增 `.github/workflows/ci.yml`（Windows + macOS × Python 3.11/3.12 自动跑 `ruff` + `pytest` + `scripts/audit_privacy.py`）；
+  - 新增 `.github/workflows/ci.yml`（`windows-latest` Python 3.11/3.12 + `ubuntu-latest` Python 3.12 每次 push 自动跑 `ruff` + `pytest` + `scripts/audit_privacy.py`）与 `.github/workflows/macos-ci.yml`（发版 Tag `v*` 与一键手动触发，避免免费 ARM64 排队误报）；
   - 新增全仓自动化隐私与密钥审计脚本 `scripts/audit_privacy.py`（实测 0 泄露）并纳入单元测试守卫。
 
 ---

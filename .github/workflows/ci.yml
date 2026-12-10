@@ -1,4 +1,4 @@
-name: CI (Windows & macOS)
+name: CI
 
 on:
   push:
@@ -18,7 +18,7 @@ jobs:
             python-version: "3.11"
           - os: windows-latest
             python-version: "3.12"
-          - os: macos-latest
+          - os: ubuntu-latest
             python-version: "3.12"
 
     steps:
@@ -40,6 +40,8 @@ jobs:
         run: ruff check src tests scripts
 
       - name: Run unit & integration tests
+        env:
+          NO_COLOR: "1"
         run: pytest -q
 
       - name: Run repository privacy & secret leak audit

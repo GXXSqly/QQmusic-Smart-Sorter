@@ -60,7 +60,7 @@ src/qqmusic_smart_sorter/
 - `scripts/launch_studio.py` + `启动歌单整理.bat` + `启动歌单整理.vbs`：Windows 无黑框 / 零闪烁独立应用窗口启动器（`pythonw.exe` + Edge/Chrome `--app`，自动单实例检测与关窗自动退出）。
 - `启动歌单整理.command` + `scripts/build_macos_app.py`：macOS 双击启动器与零终端原生 `.app` 包生成器（也可在 Windows 生成零闪烁 `.lnk` 快捷方式）。
 - `scripts/verify_phase0.py`：独立 Phase 0 验真脚本。
-- `scripts/audit_privacy.py` & `.github/workflows/ci.yml`：全仓隐私/密钥泄露自动审计脚本与 Windows + macOS 双平台 CI。
+- `scripts/audit_privacy.py` & `.github/workflows/{ci,macos-ci}.yml`：全仓隐私/密钥泄露自动审计脚本与双轨 CI（主 CI 自动覆盖 Windows + POSIX，macOS 独立工作流按发版 Tag 或手动触发）。
 - `docs/images/studio-{overview,chart-table,sort-proof}.png`：基于离线沙盒演示库截取的零隐私高清 README 展示图。
 - `assets/app_icon.ico` / `assets/app_icon.png`（及定稿副本 `app_icon_mixtape_curve.*`）：高定全透明水晶亚克力智能理歌磁带图标（同时用于桌面快捷方式与网页 Favicon）。
 
