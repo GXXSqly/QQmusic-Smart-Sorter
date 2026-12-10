@@ -17,14 +17,15 @@
 ```text
 src/qqmusic_smart_sorter/
 ├── config.py              # Pydantic Settings：.env 配置、4种 AIProviderMode、7种 SortMode、device_cache_path
-├── cli.py                 # Typer + Rich 命令行入口 (`qmss`)：login/whoami/logout/check-ai/playlists/sort/compare/health/diff/cache/snapshots/undo/ui/verify-phase0
+├── cli.py                 # Typer + Rich 命令行入口 (`qmss`)：login/whoami/logout/check-ai/playlists/sort/compare/health/diff/cache/snapshots/undo/ui(--app/--auto-exit)/verify-phase0
+├── launcher.py            # 跨平台（Win/macOS）独立应用窗口启动器：单实例探测、Edge/Chrome --app 窗口、pythonw 无黑框日志重定向与自动退出对接
 ├── workflow.py            # CLI 端 Rich 展示编排（核心业务委托给 `services/`）
 ├── phase0.py              # Phase 0 隔离测试歌单协议验真与受护栏清理流程
 ├── auth/
 │   ├── keyring_store.py   # OS 钥匙串加密存储（支持 Windows 2560B 上限 900字符自动分片）
 │   └── qr_login.py        # QQ / 微信 / 手机App 扫码登录（跨平台 Win/macOS/Linux 图片打开）与自动续期
 ├── qqmusic/
-│   └── client.py          # SafeQQMusicClient：单线程随机限速、全量分页读取、SeqSonglist 多重集护栏、防空缓存污染抓取、标签清洗、歌词提取、8类版本识别
+│   └── client.py          # SafeQQMusicClient：单线程随机限速、全量分页读取、dirid=201 只读保护、SeqSonglist 多重集护栏、防空缓存污染抓取、y.qq.com 官方外链构造、8类版本识别
 ├── providers/
 │   ├── base.py            # FeatureProvider 抽象基类、SongNativeFeatures（含 fetch_degraded）、SongMusicProfile（含 schema 版本与版本补全判定）
 │   ├── prompts.py         # 乐评人 System Instruction、BatchSongProfilesSchema 结构化输出约束、合法版本集合校验
@@ -34,27 +35,30 @@ src/qqmusic_smart_sorter/
 │   ├── native.py          # 零 API Key 兜底：基于流派先验、BPM、标签与关联歌单启发式画像
 │   └── factory.py         # Provider 工厂
 ├── storage/
-│   ├── cache.py           # SQLite (`data/songs_profile.db`, WAL模式)：5张表实现跨歌单永久特征缓存 + 目录/曲目秒开缓存 + 降级过滤与旧版本扫描
+│   ├── cache.py           # SQLite (`data/songs_profile.db`, WAL模式)：跨歌单全局曲库 + 账号归属筛选 + 目录/曲目秒开缓存 + 多账号无损归档切换
 │   └── snapshots.py       # 写回前自动 JSON 快照存档 (`snapshots/`) 与查询/读取
 ├── sorting/
 │   ├── similarity.py      # 四路融合相似度矩阵 S(i,j) ∈ [0,1] + 同歌手布尔矩阵
 │   └── algorithms.py      # 全部7种确定性全排列算法 + 全模式锁位支持 + 数学不变量断言
 ├── services/              # CLI 与 Web 共享核心业务层（单一事实来源）
 │   ├── models.py          # TrackMeta、LoadedPlaylistContext、排序记忆化、歌单防歧义选择器与结果模型
-│   ├── health.py          # 只读歌单健康体检（重复/同名多版本/非原唱/风格离群）
+│   ├── health.py          # 只读歌单健康体检（重复/同名多版本/非原唱/风格离群 + 官方外链）
 │   ├── playlist_service.py# 特征富化、时间戳指纹巡检、四道安全锁写回+时间戳回锁、快照还原、旧缓存版本补全
-│   └── qr_session.py      # WebQRAuthManager：异步后台三通道（微信/QQ/App）网页端扫码会话管理
+│   ├── qr_session.py      # WebQRAuthManager：异步后台三通道（微信/QQ/App）网页端扫码会话管理
+│   └── settings_service.py# 脱敏设置视图、防注入原子 `.env` 写回、热更新草稿合并与单曲 AI 连通性探测
 └── web/
-    ├── app.py             # 76行轻量化 FastAPI 装配入口（127.0.0.1 专用、静态挂载、no-cache、路由注册与优雅关停）
-    ├── state.py           # StudioState（常驻长连接、三级缓存、钥匙串热切换、QR 会话生命周期）
+    ├── app.py             # 轻量化 FastAPI 装配入口（127.0.0.1 专用、请求计数/no-cache、生命周期看门狗与路由注册）
+    ├── lifecycle.py       # StudioLifecycleManager：标签页心跳、14s 关窗自动退出、休眠时间跳变防误杀（25s 护盾）与在途任务保护
+    ├── state.py           # StudioState（常驻长连接、休眠唤醒自愈与凭证自动刷新、热配置更新、三级缓存与 QR 会话生命周期）
     ├── schemas.py         # FastAPI Pydantic 请求模型
-    ├── serializers.py     # 目录与排序预览 JSON 序列化
-    ├── routes/            # 按领域拆分的 4 个路由子模块：auth.py / playlists.py / sort.py / cache.py
-    └── static/            # 零构建模块化前端：index.html + styles.css + js/{api,charts,qr_auth,cache_view,modals,app}.js
+    ├── serializers.py     # 目录与排序预览 JSON 序列化（含 dirid=201 只读标记与 y.qq.com 外链）
+    ├── routes/            # 按领域拆分的 6 个路由子模块：auth.py / settings.py / lifecycle.py / playlists.py / sort.py / cache.py
+    └── static/            # 零构建模块化前端：index.html + styles.css + js/{api,charts,qr_auth,cache_view,modals,settings,lifecycle,app}.js
 ```
 
 配套脚本与资产：
-- `scripts/launch_studio.py` + `启动歌单整理.bat`：Windows 双击一键启动器（智能检测 8799 是否已运行，防重复启动）。
+- `scripts/launch_studio.py` + `启动歌单整理.bat` + `启动歌单整理.vbs`：Windows 无黑框 / 零闪烁独立应用窗口启动器（`pythonw.exe` + Edge/Chrome `--app`，自动单实例检测与关窗自动退出）。
+- `启动歌单整理.command` + `scripts/build_macos_app.py`：macOS 双击启动器与零终端原生 `.app` 包生成器（也可在 Windows 生成零闪烁 `.lnk` 快捷方式）。
 - `scripts/verify_phase0.py`：独立 Phase 0 验真脚本。
 - `assets/app_icon.ico` / `assets/app_icon.png`（及定稿副本 `app_icon_mixtape_curve.*`）：高定全透明水晶亚克力智能理歌磁带图标（同时用于桌面快捷方式与网页 Favicon）。
 

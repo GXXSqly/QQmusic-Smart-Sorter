@@ -30,3 +30,15 @@
   - 实现 `WebQRAuthManager` 及网页端内置扫码登录弹窗（支持微信/QQ/App 三通道切换、账号信息/退出登录与 401 自动引导扫码，凭证仅加密存系统钥匙串）；
   - 将 `web/app.py` 拆分为 `state/schemas/serializers/routes/*`（主文件仅 76 行），将 `index.html` 零构建拆分为 `index.html` + `styles.css` + 6 个原生 ES 模块（`js/*.js`）；新增 `tests/test_phase28.py`。
 - **交付验证**：`pytest` **34/34 全绿**，`ruff check src tests scripts` 0 告警，浏览器只读实测 0 控制台报错、0 网络失败请求、暖燕麦视觉风格零回归；随后进一步补齐「一键补全版本识别」的逐批落盘、实时进度条与前后变化对比弹窗，将中栏 KPI 卡片改写为大白话版「曲目版本构成」，拍板面向 Windows + macOS 发行（`ADR-015`），并真机联调修复了**扫码登录后自动云端同步**、**微信/QQ 多账号歌单缓存无损隔离归档**与**快速切换扫码通道竞态覆盖 Bug**。
+
+### Session 5（2026-12-10 14:15–15:55）— 阶段 B 全面收口（路线 A 四件套 + Win/macOS 无黑框独立窗口与休眠自愈）
+- **路线 A 四件套**：
+  1. **网页端设置弹窗与热更新**：新增 `services/settings_service.py`、`web/routes/settings.py` 与前端 `js/settings.js`，支持脱敏查看与安全原子写回 `.env`（保留注释、留空保旧密钥、支持清空）、全部路由改为动态读取 `state.settings` 即时生效，并内置单曲「测试 AI 连通性」（支持测试未保存草稿）；
+  2. **曲目官方核听外链**：新增白名单校验 `build_qqmusic_song_url()`，全链路补齐 `song_mid` 并在歌单表、「歌单体检」4 大分区及「已缓存库」旁展示克制的 `y.qq.com` 公开页外链（防拖拽误触、绝不抓音频直链）；
+  3. **「已缓存库」账号维度筛选**：`SongCacheDB` 新增 `get_active_account_song_ids()` 与 `song_ids_filter`，`/api/cache/songs` 支持 `scope=all|account`，前端提供分段切换与公共曲库共享/账号歌单隔离透明说明；
+  4. **「我喜欢」只读保护与多歌单新歌快速连处理**：三层后端拦截 `dirid=201` 写回并返回清晰只读指引（前端暖琥珀只读提示条 + 禁用写回按钮 + 保留完整体检，大歌单首次加载二次确认）；侧栏与编辑区新增多歌单新歌快速连处理队列（逐单预览确认同步后自动跳往下一待归位歌单）。
+- **双平台无黑框独立应用窗口 + 心跳关窗自动退出 + 休眠自愈**：
+  - 新增 `web/lifecycle.py`（`StudioLifecycleManager`）、`web/routes/lifecycle.py` 与 `js/lifecycle.js`，实现 14s 关窗自动退出、F5 刷新与在途任务保护、以及单调/墙钟双跳变检测（25s 唤醒护盾防误杀）；
+  - 强化 `web/state.py` 休眠唤醒后长连接自动重建、双时钟凭证过期复检与自动刷新自愈；
+  - 新增跨平台 `launcher.py`，升级 `qmss ui`（`--app/--browser`、`--auto-exit`），升级 Windows `启动歌单整理.bat`（`pythonw.exe` 无黑框）、新增零闪烁 `启动歌单整理.vbs`、macOS `启动歌单整理.command`（严格 LF + `.gitattributes`）与原生 `.app` 生成器 `scripts/build_macos_app.py`。
+- **交付验证**：新增 `tests/test_session5.py`（8 组全覆盖用例），`pytest` **42/42 全绿**，`ruff check src tests scripts` **0 告警**，`http://127.0.0.1:8806` 真实浏览器只读验收 0 控制台报错、全部模块与交互一次通过，追加 `ADR-017`、`ADR-018`。

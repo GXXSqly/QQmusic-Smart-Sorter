@@ -1,6 +1,6 @@
 # 当前项目状态快照（Rolling State）
 
-> 最后更新：2026-12-10（Session 4：完成阶段 A Phase 2.6 Bug 清零 + Git 基线，以及阶段 B 网页端内置扫码登录与全栈代码解耦）  
+> 最后更新：2026-12-10（Session 5：完成阶段 B 全面收口 —— 路线 A 四件套 + Windows/macOS 无黑框独立应用窗口、关窗自动退出与休眠自愈）  
 > **维护规则**：每次新会话完成重要改动或准备切换新会话时，必须更新本文件。
 
 ---
@@ -24,31 +24,28 @@
   - 将 1,700+ 行 `web/app.py` 拆分为 `web/state.py`、`web/schemas.py`、`web/serializers.py`、`web/routes/{auth,playlists,sort,cache}.py` 与 76 行 `web/app.py` 装配入口；
   - 将 1,807 行 `index.html` 零构建拆分为语义化 `index.html` + `styles.css` + 6 个原生 ES 模块（`js/{api,charts,qr_auth,cache_view,modals,app}.js`），并在浏览器真实只读验收中 0 报错、样式零回归；
   - 体验细节打磨：为「✨ 一键补全版本识别」增加每 12 首逐批落盘 + 实时进度条 + 补全前后版本标签变化对比弹窗；将歌单中栏 KPI 卡片从开发术语 `原生 37/37 · AI 37/37` 改写为直白易懂的「曲目版本构成」（突出原唱占比、有序展示其他版本、底部一句话提示本地记忆 0 费用秒开）；明确开源发版平台聚焦 **Windows + macOS**（`ADR-015`）。
+- [x] **Phase 2.8 收口 + 桌面独立窗口升级（Session 5：路线 A 四件套 + Win/macOS 无黑框与休眠自愈）**：
+  - **网页端轻量化设置弹窗**：右上角 AI 芯片可一键打开 `#settingsModal`，可视化修改 AI 引擎（AI Studio / Vertex AI / OpenAI 兼容 / 无 Key 原生）、模型、思考深度与 API Key（严格脱敏展示、留空保原密钥、支持清空、保留注释原子写回 `.env` 并热生效），内置「测试 AI 连通性」单曲实时探测（支持未保存草稿直测）；
+  - **曲目官方核听外链**：全链路补齐 `song_mid` 与安全白名单校验的 `https://y.qq.com/n/ryqq/songDetail/<mid>` 官方公开页外链（绝不抓音频直链），克制挂载在歌单主表、「歌单体检」全部 4 项分区与「已缓存库」列表旁；
+  - **「已缓存库」账号维度筛选与说明**：新增「全部本机缓存 (N)」/「仅看当前账号歌单 (M)」分段切换，后端基于当前账号 `playlist_tracks_cache` + `playlist_last_state` 精确归属统计，并明示底层公共曲库同设备共享复用、歌单目录按账号隔离的规则；
+  - **「我喜欢」（`dirid=201`）只读保护 + 多歌单新歌快速连处理队列**：核实 QQ 音乐官方「我喜欢」按红心收藏时间排序不支持自定义拖动，在客户端/服务层/Web 路由三层拦截写回（`409 Conflict`），前端侧栏标 `♥ 官方只读 · 可体检`、编辑区展示暖琥珀只读提示条并禁写，同时完整保留只读预览与歌单体检（大歌单首次点击增加耗时确认）；巡检发现多个可写歌单有新歌时，自动呈现暖陶土「新歌连处理队列」，逐个预览确认同步后顺畅自动跳往下一歌单；
+  - **Windows + macOS 无黑框独立应用窗口 + 关窗自动退出 + 休眠自愈**：抽离跨平台 `launcher.py`，升级 `qmss ui`（`--app/--browser`、`--auto-exit`、`--auto-exit-grace`），落地 Windows 无黑框 `pythonw.exe` 启动（`启动歌单整理.bat` / 零闪烁 `启动歌单整理.vbs`）与 macOS `启动歌单整理.command`（严格 LF + `.gitattributes`）及原生 `.app` 包生成器（`scripts/build_macos_app.py`）；实现 `StudioLifecycleManager` + 前端 `js/lifecycle.js` 标签页心跳，关窗宽限 14s 自动退出（F5 刷新、在途任务、OS 休眠唤醒时间跳变 25s 护盾均防误杀），并强化 `StudioState` 休眠唤醒后长连接重建与过期凭证自动刷新。
 
 ---
 
 ## 2. 当前代码健康度（2026-12-10 实测）
 
-- **单元测试**：`pytest` **34/34 全部通过**（`test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28`）。
+- **单元测试**：`pytest` **42/42 全部通过**（`test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28` + `test_session5`）。
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
-- **浏览器只读冒烟**：`http://127.0.0.1:8805` 实测 0 Console 错误、0 Failed 请求、全部静态模块 200、`#authModal` 与 `#cacheUpgradeBanner` 渲染正常。
-- **版本控制**：已初始化本地 Git 仓库（`main` 分支，具备原子阶段提交历史）。
-- **模块拆分后规模**：`web/app.py` 76 行、`web/static/index.html` 296 行、`web/routes/*.py` 各 60–240 行、`services/*.py` 各 160–420 行。
+- **浏览器只读冒烟**：`http://127.0.0.1:8806` 实测 0 Console 错误、0 初始请求失败、全部静态模块（含 `settings.js` / `lifecycle.js`）200、`#settingsModal` 脱敏与 `native_only` 连通性测试通过、`#tabCache` 账号筛选与 `y.qq.com` 外链正常、`我喜欢` 只读保护与 `#healthModal` 渲染正常。
+- **版本控制**：本地 Git 仓库（`main` 分支，原子提交历史清晰，敏感文件严格隔离）。
+- **模块结构**：新增 `launcher.py`、`services/settings_service.py`、`web/lifecycle.py`、`web/routes/{settings,lifecycle}.py` 与前端 `js/{settings,lifecycle}.js`，继续坚持零 npm / 零构建与 <100MB 轻量内存。
 
 ---
 
-## 3. 下一会话（Session 5）已拍板优先待办
-
-### 阶段 B 收口 + 桌面独立窗口体验升级（Windows + macOS 双平台）
-1. **网页端轻量化设置弹窗**：查看/修改 AI 引擎、模型、思考深度与 API Key（脱敏展示、安全写回 `.env`），内置「测试 AI 连通性」按钮，实现普通用户 0 命令行、0 手改 `.env`。
-2. **曲目官方核听外链**：在歌单表格与「歌单体检」弹窗每首歌旁加克制安全外链（跳转 `y.qq.com` 官方公开页，绝不抓音频直链）。
-3. **「已缓存库」账号维度筛选与说明**：支持 `全部本机缓存` / `仅看当前账号歌单曲目` 切换，并明示底层公共曲库同设备共享规则。
-4. **调研「我喜欢」（`dirid=201`）与多歌单批量插空**：核实 `SeqSonglist` 对 `dirid=201` 是否受官方支持（不支持则优雅禁写并保留只读体检）；按需提供多歌单新歌快速连处理入口。
-5. **无黑框独立应用窗口 + 关窗自动退出 + 休眠自愈（Windows + macOS）**：
-   - Windows 用 `pythonw.exe` 无黑框启动 + Edge/Chrome `--app` 独立窗口；macOS 补 `.app` / `.command` 双击启动器；
-   - 实现标签页心跳 + 关窗宽限 12~15 秒自动关闭后台服务（内置休眠唤醒时间跳变检测防误杀，运行中任务不中断）；
-   - 强化休眠唤醒后长连接自愈与凭证自动刷新。
+## 3. 下一会话（Session 6）优先待办
 
 ### 阶段 C（Phase 3 · 开源发布准备，聚焦 Windows + macOS）
-6. **全面重写 `README.md` 与文档体系**：补齐最新默认端口 `8799`、水晶磁带 Logo、暖燕麦 Web UI 截图、Windows + macOS 零 API Key 与 BYOK 快速上手指南、GPL-3.0 声明、`CONTRIBUTING.md` 及隐私透明架构说明。
-7. **发版前隐私全仓审计 & GitHub Actions CI**：自动化跑 `pytest` + `ruff`，按需通过公开 CI 流水线提供透明构建包。
+1. **全面重写 `README.md` 与开源文档体系**：补齐水晶磁带 Logo、暖燕麦 Web UI 高清截图、最新默认端口 `8799`、Windows（双击无黑框/零闪烁快捷方式）与 macOS（`.command` / `.app` 生成器）3 分钟上手指南（含“零 API Key 直接开跑”与“BYOK 接入 Gemini / DeepSeek / Ollama·Strata”双路径）、GPL-3.0 声明、`CONTRIBUTING.md` 及隐私透明安全架构说明。
+2. **发版前全仓隐私审计 & GitHub Actions CI**：自动化全仓密钥/私人路径扫描，补齐 `.github/workflows/ci.yml`（Windows + macOS 双平台自动跑 `pytest` + `ruff`），按需提供公开透明构建流水线。
+3. **（按需选修 · 阶段 D）**：无头 Google Colab 声学分析（纯音乐/冷门曲真实 BPM 与调性）、可选薄层 MCP Server、或排序四路权重微调滑块。
