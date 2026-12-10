@@ -7,7 +7,6 @@ from typing import Any
 
 from ..qqmusic import (
     FAVORITES_DIRID,
-    FAVORITES_READ_ONLY_REASON,
     detect_song_version,
 )
 from ..services import MODE_LABELS, LoadedPlaylistContext
@@ -35,8 +34,6 @@ def serialize_catalog_items(
                 "baseline_updated_at": saved.updated_at if saved else None,
                 "loaded_in_session": pl.dirid in loaded_dirids,
                 "is_favorites": is_fav,
-                "read_only": is_fav,
-                "read_only_reason": FAVORITES_READ_ONLY_REASON if is_fav else "",
             }
         )
     return items
@@ -122,8 +119,6 @@ def serialize_preview(
         "tid": ctx.tid,
         "title": ctx.title,
         "is_favorites": is_fav,
-        "read_only": is_fav,
-        "read_only_reason": FAVORITES_READ_ONLY_REASON if is_fav else "",
         "count": len(ctx.tracks),
         "declared_total": ctx.declared_total,
         "mosaic_covers": mosaic_covers,

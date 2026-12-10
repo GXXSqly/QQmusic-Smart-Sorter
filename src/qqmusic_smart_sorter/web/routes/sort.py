@@ -195,6 +195,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 raise HTTPException(status_code=409, detail=str(exc)) from exc
             except RuntimeError as exc:
                 raise HTTPException(status_code=502, detail=str(exc)) from exc
+            except Exception as exc:
+                raise HTTPException(status_code=502, detail=f"QQ 音乐云端写回失败（已中止且未损坏歌单）：{exc}") from exc
 
         if outcome.saved_catalog:
             state.catalog_by_dirid = {pl.dirid: pl for pl in outcome.saved_catalog}

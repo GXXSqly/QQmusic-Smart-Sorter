@@ -408,9 +408,21 @@ def _sort_smooth_flow(
     if not locked_positions:
         best_order: list[int] = list(range(n))
         best_score = -1.0
-        for start in range(n):
+        # Exhaustive multi-start for normal playlists (<=50); evenly sampled starts for large Favorites
+        if n <= 50:
+            starts = list(range(n))
+            opt_iters = 200
+        else:
+            start_count = 24
+            starts = sorted({int(k * n / start_count) for k in range(start_count)})
+            opt_iters = 60 if n > 100 else 100
+        for start in starts:
             greedy = _greedy_open_path(sim_list, start)
-            cand = _two_opt_cycle(greedy, sim_list) if use_cycle else _two_opt_open_path(greedy, sim_list)
+            cand = (
+                _two_opt_cycle(greedy, sim_list, max_iters=opt_iters)
+                if use_cycle
+                else _two_opt_open_path(greedy, sim_list, max_iters=opt_iters)
+            )
             score = score_fn(cand, sim_list)
             if score > best_score:
                 best_score = score

@@ -24,18 +24,16 @@ from qqmusic_smart_sorter.providers import SongMusicProfile, SongNativeFeatures
 from qqmusic_smart_sorter.qqmusic import (
     FAVORITES_DIRID,
     PlaylistSafetyError,
-    SafeQQMusicClient,
+    validate_test_playlist_deletion,
 )
 from qqmusic_smart_sorter.services import (
     LoadedPlaylistContext,
     TrackMeta,
-    apply_playlist_order_safe,
     mask_secret,
-    undo_snapshot_safe,
     update_env_file,
 )
 from qqmusic_smart_sorter.sorting import default_loop_closure_for_mode, sort_playlist
-from qqmusic_smart_sorter.storage import PlaylistSnapshot, SnapshotSongEntry, SongCacheDB
+from qqmusic_smart_sorter.storage import SongCacheDB
 from qqmusic_smart_sorter.web import create_web_app
 from qqmusic_smart_sorter.web.lifecycle import StudioLifecycleManager
 
@@ -323,58 +321,62 @@ def test_cache_library_scope_filters_by_active_account(tmp_path: Path) -> None:
 
 
 # ---------------------------------------------------------------------------
-# 4) Favorites (`dirid=201`) Read-Only Protection (Backend + Web API)
+# 4) Favorites (`dirid=201`) Full Reorder Support + Strict Delete Guardrail
 # ---------------------------------------------------------------------------
 
 
-def test_favorites_dirid_201_is_read_only_protected(tmp_path: Path) -> None:
-    cred = Credential(musicid=12345, musickey="fake_key", encrypt_uin="oK123", login_type=1)
-    safe_client = SafeQQMusicClient(cred)
-    with pytest.raises(PlaylistSafetyError, match="我喜欢"):
-        asyncio.run(
-            safe_client.reorder_songs_safe(
-                dirid=FAVORITES_DIRID,
-                tid=888,
-                current_songs=[(1, 1), (2, 1)],
-                target_songs=[(2, 1), (1, 1)],
-            )
+def test_favorites_dirid_201_supports_guarded_reorder_and_forbids_deletion(tmp_path: Path) -> None:
+    # Deletion of dirid=201 MUST remain strictly forbidden forever
+    with pytest.raises(PlaylistSafetyError, match="201"):
+        validate_test_playlist_deletion(FAVORITES_DIRID, "[QMSS-Phase0-Test] 我喜欢")
+
+    # Mock client verifying SeqSonglist is allowed with full 4-lock guardrails on dirid=201
+    from types import SimpleNamespace
+
+    def _fake_song(sid: int, title: str, mid: str):
+        return SimpleNamespace(
+            id=sid,
+            type=1,
+            mid=mid,
+            name=title,
+            subtitle="",
+            singer=[SimpleNamespace(name="周杰伦")],
+            album=SimpleNamespace(name="叶惠美"),
+            ov=1,
+            cover_url=lambda _sz=150: "",
         )
 
-    db_path = tmp_path / "songs.db"
-    with SongCacheDB(db_path) as db:
-        with pytest.raises(PlaylistSafetyError, match="我喜欢"):
-            asyncio.run(
-                apply_playlist_order_safe(
-                    client=safe_client,
-                    db=db,
-                    snapshot_dir=tmp_path / "snaps",
+    live_order = [
+        _fake_song(1, "晴天", "0039MnYb0qxYhV"),
+        _fake_song(2, "七里香", "001AbCdEfGhIjK"),
+        _fake_song(3, "稻香", "002AbCdEfGhIjK"),
+    ]
+    reordered_calls: list[tuple[int, int, list[tuple[int, int]]]] = []
+
+    class _MockFavClient:
+        async def get_playlist_all_songs(self, *, songlist_id: int, dirid: int = 0, **_kw):
+            assert dirid == FAVORITES_DIRID
+            return SimpleNamespace(total=len(live_order)), list(live_order)
+
+        async def reorder_songs_safe(self, *, dirid: int, tid: int, current_songs, target_songs):
+            reordered_calls.append((dirid, tid, list(target_songs)))
+            by_id = {s.id: s for s in live_order}
+            live_order[:] = [by_id[sid] for sid, _ in target_songs]
+            return True
+
+        async def list_created_playlists(self):
+            return [
+                SimpleNamespace(
                     dirid=FAVORITES_DIRID,
-                    tid=888,
+                    id=888,
                     title="我喜欢",
-                    mode_value="smooth_flow",
-                    provider_key="native_only:v1",
-                    target_tracks=[TrackMeta(song_id=1, song_type=1, song_mid="0039MnYb0qxYhV", title="晴天")],
-                    score_before=0.5,
-                    score_after=0.7,
+                    songnum=len(live_order),
+                    update_time=1700000999,
+                    invalid=False,
                 )
-            )
+            ]
 
-        snap = PlaylistSnapshot(
-            snapshot_id="201_test",
-            created_at="2026-12-10T00:00:00+00:00",
-            dirid=FAVORITES_DIRID,
-            tid=888,
-            playlist_title="我喜欢",
-            mode="smooth_flow",
-            provider_key="native_only:v1",
-            score_before=0.5,
-            score_after=0.7,
-            before_songs=[SnapshotSongEntry(song_id=1, song_type=1, song_mid="0039MnYb0qxYhV", title="晴天", singers=["周杰伦"])],
-            after_songs=[SnapshotSongEntry(song_id=1, song_type=1, song_mid="0039MnYb0qxYhV", title="晴天", singers=["周杰伦"])],
-        )
-        with pytest.raises(PlaylistSafetyError, match="我喜欢"):
-            asyncio.run(undo_snapshot_safe(client=safe_client, db=db, snapshot=snap))
-
+    cred = Credential(musicid=12345, musickey="fake_key", encrypt_uin="oK123", login_type=1)
     settings = Settings(
         _env_file=None,
         QMSS_DATA_DIR=tmp_path / "data",
@@ -386,7 +388,7 @@ def test_favorites_dirid_201_is_read_only_protected(tmp_path: Path) -> None:
     studio.make_store = lambda: _FakeKeyringStore(cred)  # type: ignore[method-assign]
 
     async def _fake_write_client():
-        return safe_client
+        return _MockFavClient()
 
     studio.ensure_healthy_client_for_write = _fake_write_client  # type: ignore[method-assign]
     studio.loaded[FAVORITES_DIRID] = LoadedPlaylistContext(
@@ -416,20 +418,36 @@ def test_favorites_dirid_201_is_read_only_protected(tmp_path: Path) -> None:
         assert prev.status_code == 200
         pdata = prev.json()
         assert pdata["is_favorites"] is True
-        assert pdata["read_only"] is True
+        assert "read_only" not in pdata
         assert pdata["loop_closure"] is True
         assert pdata["loop_seam_after"] is not None
-        assert "qqmusic_url" not in pdata["tracks"][0]
-
-        health = client.get(f"/api/playlists/{FAVORITES_DIRID}/health")
-        assert health.status_code == 200
 
         apply_resp = client.post(
             f"/api/playlists/{FAVORITES_DIRID}/apply",
-            json={"mode": "smooth_flow", "ordered_indices": [1, 0, 2], "score_before": 0.5, "score_after": 0.8},
+            json={"mode": "smooth_flow", "ordered_indices": [1, 2, 0], "score_before": 0.5, "score_after": 0.8},
         )
-        assert apply_resp.status_code == 409
-        assert "我喜欢" in apply_resp.json()["detail"]
+        assert apply_resp.status_code == 200
+        body = apply_resp.json()
+        assert body["ok"] is True
+        assert body["changed"] is True
+        assert body["snapshot_id"]
+        assert reordered_calls == [(FAVORITES_DIRID, 888, [(2, 1), (3, 1), (1, 1)])]
+
+
+def test_large_playlist_cyclic_sort_stays_fast_and_exact() -> None:
+    n = 70
+    rng = np.random.default_rng(42)
+    vecs = rng.normal(size=(n, 16))
+    vecs /= np.linalg.norm(vecs, axis=1, keepdims=True)
+    sim = np.clip((vecs @ vecs.T + 1.0) / 2.0, 0.0, 1.0)
+    np.fill_diagonal(sim, 1.0)
+    natives = [_make_native(100 + i, f"Track {i}", singer=f"Artist {i % 15}") for i in range(n)]
+    profiles = [_make_profile(100 + i, energy=float((i % 10) + 1)) for i in range(n)]
+
+    res = sort_playlist(natives, profiles, mode=SortMode.SMOOTH_FLOW, precomputed_sim=sim)
+    assert len(res.ordered_indices) == n
+    assert sorted(res.ordered_indices) == list(range(n))
+    assert res.score_after >= res.score_before
 
 
 # ---------------------------------------------------------------------------

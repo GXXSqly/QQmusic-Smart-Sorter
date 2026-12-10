@@ -668,16 +668,8 @@ select.ctrl {
   background: var(--surface-tint); color: var(--muted); font-weight: 600;
 }
 
-/* Favorites Read-Only Tag & Banner */
+/* Favorites Tag */
 .pl-tag-line.fav-tag { color: #9a3719; }
-.readonly-notice {
-  margin-top: 14px; padding: 11px 15px; border-radius: 12px;
-  background: linear-gradient(135deg, #fef7e6 0%, #faecd0 100%);
-  border: 1px solid #e7c580; color: #7c3f06;
-  font-size: 12.5px; line-height: 1.55;
-  display: flex; align-items: flex-start; gap: 9px;
-}
-.readonly-notice > span { font-size: 15px; color: #b54522; line-height: 1.3; flex-shrink: 0; }
 
 /* Multi-Playlist New-Songs Quick Queue */
 .batch-queue-bar {

@@ -46,4 +46,4 @@
   - 根因定位并彻底修复后台满 5 分钟触发 Edge 定时节流导致误退、扫码报 `Failed to fetch` 的真机隐患：将保活升级为持久 WebSocket（`/api/lifecycle/ws`）+ 断连重连提示条，补齐 `pyproject.toml` `websockets>=12.0`；
   - 将冷启动耗时从 ~4.6s 压至 **0.84s**（`bind()` 瞬时端口探测替代 8 端口超时空等 + `studio_runtime.json` + `sklearn` 全懒加载），默认走系统默认浏览器新标签页（保留 `--app` 可选），并将本机桌面快捷方式直指 `pythonw.exe` 彻底消除黑框闪窗；
   - 应用户拍板彻底移除低价值未登录 `y.qq.com` 网页外链，恢复界面极致干净；
-  - 升级排序引擎支持**列表循环尾→首闭环衔接（`#N → #1`）**（`smooth_flow` 精确 $O(1)$ 闭环 2-Opt/Or-Opt、`style_blocks` 闭环簇序与 DP、`smart_shuffle` 尾曲回望首曲、`incremental_insert` 闭环间隙），界面新增一键切换与尾→首接缝展示，CLI 补齐 `--loop/--no-loop`；复测 `pytest` **42/42 全绿（6.50s）**、`ruff` 0 告警、浏览器实测 `http://127.0.0.1:8807` 全部 5 项通过，追加 `ADR-019`。
+  - 升级排序引擎支持**列表循环尾→首闭环衔接（`#N → #1`）**（`smooth_flow` 精确 $O(1)$ 闭环 2-Opt/Or-Opt、`style_blocks` 闭环簇序与 DP、`smart_shuffle` 尾曲回望首曲、`incremental_insert` 闭环间隙），界面新增一键切换与尾→首接缝展示，CLI 补齐 `--loop/--no-loop`；随后经用户真机 App 核实「我喜欢」（`dirid=201`）确支持手动排序，及时解除只读锁定全面开放 4 道安全锁写回并补齐 `n > 50` 大歌单采样优化（修订 `ADR-017`，追加 `ADR-019`）；全量 `pytest` **43/43 全绿**、`ruff` 0 告警。

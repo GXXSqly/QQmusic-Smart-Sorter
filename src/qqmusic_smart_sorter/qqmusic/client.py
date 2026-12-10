@@ -52,11 +52,6 @@ _TRANSIENT_FETCH_ERRORS = (
 
 PHASE0_TEST_PLAYLIST_PREFIX = "[QMSS-Phase0-Test]"
 FAVORITES_DIRID = 201
-FAVORITES_READ_ONLY_REASON = (
-    "QQ 音乐官方「我喜欢」默认按红心收藏时间排序，不支持自定义拖动排序。"
-    "为保护你的核心红心曲库，已优雅设为只读模式（可预览与歌单体检；"
-    "如需智能排序写回，建议先在 QQ 音乐 App 中将歌曲复制到普通自建歌单）。"
-)
 
 _LABEL_NOISE_PATTERNS = (
     re.compile(r"^\d+$"),
@@ -427,9 +422,7 @@ class SafeQQMusicClient:
         current_songs: Sequence[tuple[int, int]],
         target_songs: Sequence[tuple[int, int]],
     ) -> bool:
-        """Safely invoke `SeqSonglist` after verifying favorites protection & multiset equality."""
-        if dirid == FAVORITES_DIRID:
-            raise PlaylistSafetyError(FAVORITES_READ_ONLY_REASON)
+        """Safely invoke `SeqSonglist` after verifying exact multiset equality."""
         validate_reorder_permutation(current_songs, target_songs)
         await self._polite_pause()
         return await self.raw.songlist.reorder_songs(

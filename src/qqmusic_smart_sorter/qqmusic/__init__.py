@@ -2,7 +2,6 @@
 
 from .client import (
     FAVORITES_DIRID,
-    FAVORITES_READ_ONLY_REASON,
     PHASE0_TEST_PLAYLIST_PREFIX,
     VERSION_LABELS,
     PlaylistSafetyError,
@@ -17,7 +16,6 @@ from .client import (
 
 __all__ = [
     "FAVORITES_DIRID",
-    "FAVORITES_READ_ONLY_REASON",
     "PHASE0_TEST_PLAYLIST_PREFIX",
     "VERSION_LABELS",
     "PlaylistSafetyError",

@@ -167,22 +167,21 @@ export async function openCompareModal() {
 export function openApplyModal() {
   const p = state.preview;
   if (!p) return;
-  if (p.read_only) {
-    showToast(p.read_only_reason || '该歌单受只读保护，不支持写回云端。', true);
-    return;
-  }
+  const favNote = p.is_favorites
+    ? '<br/>• ♥ 当前目标为系统红心歌单「我喜欢」，写回同样享受全量校验 + 自动快照保护，放心操作。'
+    : '';
   document.getElementById('applySummary').innerHTML = `
     即将把歌单 <strong>「${escapeHtml(p.title)}」</strong>（共 ${p.count} 首）按 <strong>${escapeHtml(p.mode_label)}</strong> 原地同步到 QQ 音乐云端：<br/>
     • 顺滑度变化：<strong>${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}</strong>（最弱接缝 <strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>）<br/>
     • 写回前会自动把原顺序备份到 <code>snapshots/</code>，并强制核对云端曲目全量一致；<br/>
-    • 写回后自动回读校验，随时可在右上角「历史快照 / 还原」一键无损恢复。
+    • 写回后自动回读校验，随时可在右上角「历史快照 / 还原」一键无损恢复。${favNote}
   `;
   document.getElementById('applyModal').style.display = 'flex';
 }
 
 export async function executeApply() {
   const p = state.preview;
-  if (!p || p.read_only) return;
+  if (!p) return;
   const btn = document.getElementById('confirmApplyBtn');
   btn.disabled = true;
   btn.textContent = '正在备份并同步...';

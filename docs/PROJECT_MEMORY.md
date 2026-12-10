@@ -25,7 +25,7 @@ src/qqmusic_smart_sorter/
 │   ├── keyring_store.py   # OS 钥匙串加密存储（支持 Windows 2560B 上限 900字符自动分片）
 │   └── qr_login.py        # QQ / 微信 / 手机App 扫码登录（跨平台 Win/macOS/Linux 图片打开）与自动续期
 ├── qqmusic/
-│   └── client.py          # SafeQQMusicClient：单线程随机限速、全量分页读取、dirid=201 只读保护、SeqSonglist 多重集护栏、防空缓存污染抓取、8类版本识别
+│   └── client.py          # SafeQQMusicClient：单线程随机限速、全量分页读取、dirid=201 兼容读取与删除保护、SeqSonglist 多重集护栏、防空缓存污染抓取、8类版本识别
 ├── providers/
 │   ├── base.py            # FeatureProvider 抽象基类、SongNativeFeatures（含 fetch_degraded）、SongMusicProfile（含 schema 版本与版本补全判定）
 │   ├── prompts.py         # 乐评人 System Instruction、BatchSongProfilesSchema 结构化输出约束、合法版本集合校验
@@ -51,7 +51,7 @@ src/qqmusic_smart_sorter/
     ├── lifecycle.py       # StudioLifecycleManager：WebSocket 持久在线检测、14s 关窗自动退出、休眠时间跳变防误杀（25s 护盾）与在途任务保护
     ├── state.py           # StudioState（常驻长连接、休眠唤醒自愈与凭证自动刷新、热配置更新、三级缓存与 QR 会话生命周期）
     ├── schemas.py         # FastAPI Pydantic 请求模型
-    ├── serializers.py     # 目录与排序预览 JSON 序列化（含 dirid=201 只读标记与尾→首循环接缝）
+    ├── serializers.py     # 目录与排序预览 JSON 序列化（含 dirid=201 红心标识与尾→首循环接缝）
     ├── routes/            # 按领域拆分的 6 个路由子模块：auth.py / settings.py / lifecycle.py / playlists.py / sort.py / cache.py
     └── static/            # 零构建模块化前端：index.html + styles.css + js/{api,charts,qr_auth,cache_view,modals,settings,lifecycle,app}.js
 ```

@@ -141,7 +141,6 @@ function getPendingNewSongPlaylists() {
     const dirid = Number(rawDirid);
     if (!diff || !(diff.added_count > 0)) continue;
     const pl = byDirid.get(dirid);
-    if (pl && pl.read_only) continue;
     pending.push({
       dirid,
       title: (pl && pl.title) || diff.title || '未命名歌单',
@@ -269,13 +268,13 @@ function renderPlaylists() {
     const active = p.dirid === state.currentDirid && state.activeTab === 'playlists' ? ' active' : '';
     const diff = state.diffsByDirid[p.dirid];
     let badgeHtml = `<span class="badge">${p.songnum} 首</span>`;
-    if (!p.read_only && diff && diff.added_count > 0) {
+    if (diff && diff.added_count > 0) {
       badgeHtml = `<span class="badge diff">+${diff.added_count} 新歌</span>`;
-    } else if (p.tracked && !p.read_only) {
+    } else if (p.tracked) {
       badgeHtml = `<span class="badge tracked">${p.songnum} 首</span>`;
     }
-    const subTag = p.read_only
-      ? '<div class="pl-tag-line fav-tag">♥ 官方只读 · 可体检</div>'
+    const subTag = p.is_favorites
+      ? `<div class="pl-tag-line fav-tag">♥ 红心收藏${p.tracked ? ' · 已智能整理' : ''}</div>`
       : (p.tracked ? '<div class="pl-tag-line">已智能整理</div>' : '');
     return `
       <div class="pl-item${active}" onclick="selectPlaylist(${p.dirid})">
@@ -504,31 +503,11 @@ function renderEditor() {
   document.getElementById('providerNote').textContent = `特征引擎：${p.provider_key} · ${sourceLabel}`;
 
   const diffBadge = document.getElementById('diffBannerBadge');
-  if (!p.read_only && p.added_since_baseline > 0) {
+  if (p.added_since_baseline > 0) {
     diffBadge.style.display = 'inline-block';
     diffBadge.textContent = `发现 +${p.added_since_baseline} 首新歌（已推荐增量精准插空）`;
   } else {
     diffBadge.style.display = 'none';
-  }
-
-  const roNotice = document.getElementById('readOnlyNotice');
-  if (roNotice) {
-    if (p.read_only) {
-      roNotice.style.display = 'flex';
-      roNotice.innerHTML = `<span>♥</span><div><strong>只读保护模式：</strong>${escapeHtml(p.read_only_reason || '该系统歌单不支持自定义排序写回，仅开放预览与歌单体检。')}</div>`;
-    } else {
-      roNotice.style.display = 'none';
-      roNotice.innerHTML = '';
-    }
-  }
-
-  const applyBtn = document.getElementById('applyBtn');
-  if (applyBtn) {
-    applyBtn.disabled = Boolean(p.read_only);
-    applyBtn.textContent = p.read_only ? '只读保护（不支持写回）' : '应用新顺序到 QQ 音乐';
-    applyBtn.title = p.read_only
-      ? (p.read_only_reason || '官方「我喜欢」不支持自定义排序写回')
-      : '备份快照后原地同步新曲序到 QQ 音乐云端';
   }
 
   renderQueueProgressRibbon();

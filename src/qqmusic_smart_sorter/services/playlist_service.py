@@ -20,8 +20,6 @@ from qqmusic_api.models.base import Song
 from ..config import AIProviderMode, Settings
 from ..providers import FeatureProvider, SongMusicProfile, SongNativeFeatures, create_provider
 from ..qqmusic import (
-    FAVORITES_DIRID,
-    FAVORITES_READ_ONLY_REASON,
     PlaylistSafetyError,
     SafeQQMusicClient,
     detect_song_version,
@@ -314,8 +312,6 @@ async def apply_playlist_order_safe(
     known_cloud_update_time: int = 0,
 ) -> ApplySortOutcome:
     """Execute 4-lock guarded in-place cloud sync and latch updated `cloud_update_time`."""
-    if dirid == FAVORITES_DIRID:
-        raise PlaylistSafetyError(FAVORITES_READ_ONLY_REASON)
     target_pairs = [(t.song_id, t.song_type) for t in target_tracks]
 
     detail_resp, live_songs = await client.get_playlist_all_songs(songlist_id=tid, dirid=dirid)
@@ -505,8 +501,6 @@ async def undo_snapshot_safe(
     allow_diff: bool = False,
 ) -> UndoSnapshotOutcome:
     """Restore a playlist from `snapshot` with verification and `cloud_update_time` latching."""
-    if snapshot.dirid == FAVORITES_DIRID:
-        raise PlaylistSafetyError(FAVORITES_READ_ONLY_REASON)
     _, current_songs = await client.get_playlist_all_songs(
         songlist_id=snapshot.tid,
         dirid=snapshot.dirid,
