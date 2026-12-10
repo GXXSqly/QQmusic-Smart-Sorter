@@ -110,9 +110,13 @@
           <div class="kpi-foot" id="kpiSeamFoot">最弱接缝（最易跳戏处）：-</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-eyebrow">缓存命中与版本构成</div>
-          <div class="kpi-mid-num" id="kpiCache">-</div>
+          <div class="kpi-eyebrow">曲目版本构成</div>
+          <div class="kpi-mid-num kpi-version-row">
+            <span id="kpiCache">-</span>
+            <span id="kpiOrigRatio" class="badge tracked" style="display:none;"></span>
+          </div>
           <div class="kpi-foot" id="kpiVersions">-</div>
+          <div class="kpi-sub-note" id="kpiCacheNote"></div>
         </div>
         <div class="kpi-card">
           <div class="kpi-eyebrow">手动锁定锚点</div>
@@ -213,10 +217,21 @@
         </div>
 
         <div id="cacheUpgradeBanner" class="cache-upgrade-banner">
-          <div id="cacheUpgradeText">检测到早期缓存缺少 AI 版本识别。</div>
-          <button id="cacheUpgradeBtn" class="btn sm soft-gold" type="button" onclick="backfillMissingVersions()">
-            ✨ 一键补全版本识别
-          </button>
+          <div class="cache-upgrade-row">
+            <div id="cacheUpgradeText">检测到早期缓存缺少 AI 版本识别。</div>
+            <button id="cacheUpgradeBtn" class="btn sm soft-gold" type="button" onclick="backfillMissingVersions()">
+              ✨ 一键补全版本识别
+            </button>
+          </div>
+          <div id="cacheUpgradeProgressWrap" class="cache-progress-wrap">
+            <div class="cache-progress-meta">
+              <span id="cacheUpgradeProgressText">准备开始...</span>
+              <span id="cacheUpgradePercent">0%</span>
+            </div>
+            <div class="cache-progress-track">
+              <div id="cacheUpgradeBarFill" class="cache-progress-fill"></div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -287,6 +302,17 @@
         🔒 安全保障：扫码确认后，凭证仅加密存入本机系统钥匙串（Windows 凭据管理器 / macOS Keychain），绝不写入明文文件、绝不回传浏览器、绝不发送给任何 AI 模型。
       </div>
     </div>
+  </div>
+</div>
+
+<!-- Version Backfill Diff Result Modal -->
+<div id="backfillResultModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('backfillResultModal')">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>AI 细粒度版本识别结果对比</h3>
+      <button class="btn sm" type="button" onclick="closeModal('backfillResultModal')">关闭</button>
+    </div>
+    <div id="backfillResultBody" style="font-size:13px;color:var(--ink-2);"></div>
   </div>
 </div>
 

@@ -364,13 +364,41 @@ function renderEditor() {
   document.getElementById('kpiSeamFoot').innerHTML =
     `最弱接缝（听感底线）：<strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>`;
 
-  document.getElementById('kpiCache').textContent = `原生 ${p.native_cache_hits}/${p.count} · AI ${p.ai_cache_hits}/${p.count}`;
-  const verCounts = {};
+  const verByCode = {};
+  const labelByCode = {};
   for (const t of p.tracks) {
-    verCounts[t.version_label] = (verCounts[t.version_label] || 0) + 1;
+    const code = t.version_type || 'original';
+    verByCode[code] = (verByCode[code] || 0) + 1;
+    labelByCode[code] = t.version_label || '原唱';
   }
-  const verSummary = Object.entries(verCounts).map(([k, v]) => `${k} ${v}首`).join(' · ');
-  document.getElementById('kpiVersions').textContent = `版本构成：${verSummary}`;
+  const origCount = verByCode.original || 0;
+  const origPct = p.count > 0 ? Math.round((origCount / p.count) * 100) : 0;
+  document.getElementById('kpiCache').textContent = `原唱 ${origCount} / ${p.count} 首`;
+  const ratioEl = document.getElementById('kpiOrigRatio');
+  if (ratioEl) {
+    ratioEl.style.display = 'inline-flex';
+    ratioEl.textContent = origCount === p.count ? '100% 纯原唱' : `占比 ${origPct}%`;
+  }
+
+  const nonOrigOrder = [
+    'live_original', 'live_collab', 'live', 'live_cover',
+    'cover', 'remix', 'acoustic', 'instrumental',
+  ];
+  const nonOrigParts = nonOrigOrder
+    .filter(code => (verByCode[code] || 0) > 0)
+    .map(code => `${labelByCode[code]} ${verByCode[code]} 首`);
+  document.getElementById('kpiVersions').textContent = nonOrigParts.length
+    ? `另含：${nonOrigParts.join(' · ')}`
+    : '全部为正式原唱录音室版本，无翻唱或现场混入';
+
+  const cacheNoteEl = document.getElementById('kpiCacheNote');
+  if (cacheNoteEl) {
+    const newlyFetched = Math.max(p.count - p.native_cache_hits, p.count - p.ai_cache_hits);
+    cacheNoteEl.title = `本地缓存详情：QQ 音乐曲目信息已记住 ${p.native_cache_hits}/${p.count} 首，AI 乐评画像已记住 ${p.ai_cache_hits}/${p.count} 首。`;
+    cacheNoteEl.textContent = newlyFetched === 0
+      ? '⚡ 本地已全部记忆 · 本次 0 费用秒开'
+      : `✨ 本次新分析 ${newlyFetched} 首（已永久存入本地，下次秒开）`;
+  }
 
   renderCurveSvg(p);
   renderTrackTable(p);

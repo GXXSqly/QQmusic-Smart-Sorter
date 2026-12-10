@@ -88,6 +88,11 @@
   2. 保持 `provider.cache_key` 稳定不强行作废既有缓存，通过 `SongMusicProfile.needs_version_backfill` 精确识别缺少 `detected_version` 的历史条目，提供 Web 一键按钮与 CLI `qmss cache --backfill-versions` 按需增量补全。
 - **被否决方案**：修改 `cache_key` 版本后缀强制全库作废重算（浪费用户额度且无法按需控制）。
 
+### ADR-015：面向普通用户的目标发行平台锁定为 Windows + macOS
+- **日期 / 会话**：2026-12-10 / Session 4
+- **决策**：产品发布、一键启动脚本、安装指南与桌面打包仅面向 **Windows** 与 **macOS** 两大主流桌面平台，暂不对 Linux 做专门适配、文档维护或打包投入（底层 Python 代码本身仍保留跨平台兼容性）。
+- **依据**：QQ 音乐桌面端与目标个人听歌用户基本为 Windows 或 macOS，聚焦双平台可显著降低开源维护与打包测试成本。
+
 ---
 
-*（后续新会话请按 `ADR-015`、`ADR-016`… 顺序在此追加新决策。）*
+*（后续新会话请按 `ADR-016`、`ADR-017`… 顺序在此追加新决策。）*

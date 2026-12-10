@@ -382,15 +382,53 @@ def cache(
     db_path = settings.data_dir / "songs_profile.db"
 
     if backfill_versions:
+        from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
+
         try:
-            with SongCacheDB(db_path) as db:
-                outcome = asyncio.run(
-                    refresh_missing_version_profiles(settings, db, override_mode=provider)
-                )
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                console=console,
+                transient=True,
+            ) as progress:
+                task_id: int | None = None
+
+                def _on_progress(current: int, total: int, message: str) -> None:
+                    nonlocal task_id
+                    if task_id is None and total > 0:
+                        task_id = progress.add_task(message, total=total)
+                    if task_id is not None:
+                        progress.update(task_id, completed=current, description=message)
+
+                with SongCacheDB(db_path) as db:
+                    outcome = asyncio.run(
+                        refresh_missing_version_profiles(
+                            settings,
+                            db,
+                            override_mode=provider,
+                            on_progress=_on_progress,
+                        )
+                    )
             if outcome.updated_count == 0:
                 console.print(f"[green]{outcome.message}[/green]")
             else:
                 console.print(f"[bold green]✅ {outcome.message}[/bold green]")
+                if outcome.changes:
+                    diff_tbl = Table(title=f"版本标签变化明细（共纠正 {len(outcome.changes)} 首）")
+                    diff_tbl.add_column("歌曲 / 歌手", style="bold")
+                    diff_tbl.add_column("识别前", style="dim")
+                    diff_tbl.add_column("→", justify="center", width=3)
+                    diff_tbl.add_column("识别后", style="yellow bold")
+                    for ch in outcome.changes:
+                        diff_tbl.add_row(
+                            f"{ch['title']} - {'/'.join(ch['singers'])}",
+                            str(ch["old_version_label"]),
+                            "→",
+                            str(ch["new_version_label"]),
+                        )
+                    console.print(diff_tbl)
         except Exception as exc:
             console.print(f"[bold red]增量补全版本识别失败：[/bold red]{exc}")
             raise typer.Exit(code=1) from exc

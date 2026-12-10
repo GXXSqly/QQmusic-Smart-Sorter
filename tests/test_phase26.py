@@ -376,7 +376,7 @@ def test_legacy_cache_version_backfill_endpoint(tmp_path: Path, monkeypatch: pyt
                 SongMusicProfile(
                     song_id=s.song_id,
                     primary_genre="华语流行",
-                    detected_version="live_original",
+                    detected_version="live_cover",
                     provider_tag=pkey,
                     profile_schema_version=CURRENT_PROFILE_SCHEMA_VERSION,
                     embedding=[0.5, 0.5],
@@ -399,14 +399,29 @@ def test_legacy_cache_version_backfill_endpoint(tmp_path: Path, monkeypatch: pyt
         assert r_before.status_code == 200
         assert r_before.json()["missing_version_count"] == 1
 
+        r_prog_idle = client.get("/api/cache/refresh_versions/progress")
+        assert r_prog_idle.status_code == 200
+        assert r_prog_idle.json()["running"] is False
+
         r_refresh = client.post("/api/cache/refresh_versions", json={})
         assert r_refresh.status_code == 200
         body = r_refresh.json()
         assert body["ok"] is True
         assert body["updated_count"] == 1
         assert body["remaining_missing"] == 0
+        # Song 1002 transitioned from metadata-inferred live_original -> AI live_cover
+        assert body["changed_count"] == 1
+        assert body["changes"][0]["song_id"] == 1002
+        assert body["changes"][0]["old_version_type"] == "live_original"
+        assert body["changes"][0]["new_version_type"] == "live_cover"
+        assert body["version_breakdown"] == {"翻唱 Live": 1}
         # Crucial: ONLY song 1002 was sent to AI, NOT already-upgraded song 1001!
         assert called_ids == [1002]
+
+        r_prog_done = client.get("/api/cache/refresh_versions/progress")
+        assert r_prog_done.status_code == 200
+        assert r_prog_done.json()["stage"] == "done"
+        assert r_prog_done.json()["percent"] == 100
 
         r_after = client.get("/api/cache/songs")
         assert r_after.json()["missing_version_count"] == 0

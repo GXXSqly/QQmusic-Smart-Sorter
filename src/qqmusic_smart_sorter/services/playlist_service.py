@@ -19,7 +19,7 @@ from qqmusic_api.models.base import Song
 
 from ..config import AIProviderMode, Settings
 from ..providers import FeatureProvider, SongMusicProfile, SongNativeFeatures, create_provider
-from ..qqmusic import PlaylistSafetyError, SafeQQMusicClient
+from ..qqmusic import PlaylistSafetyError, SafeQQMusicClient, detect_song_version
 from ..storage import PlaylistCatalogItem, PlaylistSnapshot, SnapshotManager, SnapshotSongEntry, SongCacheDB
 from .models import (
     ApplySortOutcome,
@@ -569,15 +569,22 @@ async def refresh_missing_version_profiles(
     *,
     override_mode: AIProviderMode | None = None,
     provider: FeatureProvider | None = None,
+    batch_size: int = 12,
+    on_progress: Callable[[int, int, str], None] | None = None,
 ) -> VersionBackfillOutcome:
-    """Incrementally re-analyze ONLY cached AI profiles missing `detected_version`."""
+    """Incrementally re-analyze ONLY cached AI profiles missing `detected_version`.
+
+    Persists every batch immediately so interrupted runs never lose completed work,
+    and records exact before -> after version label transitions for clear user visibility.
+    """
     ai_provider = provider or create_provider(settings, override_mode=override_mode)
     provider_key = ai_provider.cache_key
     if provider_key.startswith("native_only"):
         raise ValueError("无 API Key 原生模式不支持 AI 版本识别补全，请切换至 Gemini 或 OpenAI 兼容引擎。")
 
     targets = db.list_natives_missing_version(provider_key)
-    if not targets:
+    total = len(targets)
+    if total == 0:
         return VersionBackfillOutcome(
             ok=True,
             provider_key=provider_key,
@@ -585,18 +592,98 @@ async def refresh_missing_version_profiles(
             updated_song_ids=set(),
             remaining_missing=0,
             message="当前引擎下的已缓存曲目均已包含 AI 版本识别，无需补全。",
+            changes=[],
+            version_breakdown={},
         )
 
-    refreshed = await ai_provider.enrich_profiles(targets)
-    db.upsert_profiles(refreshed, provider_key)
+    old_profiles = db.get_profile_map([t.song_id for t in targets], provider_key)
+    native_by_id = {t.song_id: t for t in targets}
+
+    old_versions: dict[int, tuple[str, str]] = {}
+    for nat in targets:
+        old_prof = old_profiles.get(nat.song_id)
+        old_ai_ver = old_prof.detected_version if old_prof else ""
+        old_versions[nat.song_id] = detect_song_version(
+            nat.title,
+            subtitle=nat.subtitle,
+            album=nat.album,
+            singers=nat.singers,
+            is_original=nat.is_original,
+            ai_detected_version=old_ai_ver,
+        )
+
+    chunk_size = max(1, int(batch_size))
+    updated_ids: set[int] = set()
+    changes: list[dict[str, object]] = []
+    version_breakdown: dict[str, int] = {}
+    processed = 0
+
+    for start in range(0, total, chunk_size):
+        chunk = targets[start : start + chunk_size]
+        end = start + len(chunk)
+        if on_progress is not None:
+            on_progress(
+                processed,
+                total,
+                f"正在由 AI 识别第 {start + 1}~{end} / {total} 首曲目的精细版本（每批自动存盘）...",
+            )
+        refreshed_chunk = await ai_provider.enrich_profiles(chunk)
+        db.upsert_profiles(refreshed_chunk, provider_key)
+
+        for prof in refreshed_chunk:
+            updated_ids.add(prof.song_id)
+            nat = native_by_id.get(prof.song_id)
+            if nat is None:
+                continue
+            new_code, new_label = detect_song_version(
+                nat.title,
+                subtitle=nat.subtitle,
+                album=nat.album,
+                singers=nat.singers,
+                is_original=nat.is_original,
+                ai_detected_version=prof.detected_version,
+            )
+            version_breakdown[new_label] = version_breakdown.get(new_label, 0) + 1
+            old_code, old_label = old_versions.get(prof.song_id, ("original", "原唱"))
+            if new_code != old_code:
+                changes.append(
+                    {
+                        "song_id": nat.song_id,
+                        "title": nat.title,
+                        "singers": list(nat.singers) or ["未知歌手"],
+                        "album": nat.album,
+                        "cover_url": nat.cover_url,
+                        "old_version_type": old_code,
+                        "old_version_label": old_label,
+                        "new_version_type": new_code,
+                        "new_version_label": new_label,
+                        "vibe_summary": prof.vibe_summary,
+                    }
+                )
+
+        processed = end
+        if on_progress is not None:
+            on_progress(
+                processed,
+                total,
+                f"已完成 {processed}/{total} 首（已实时保存至本地 SQLite）",
+            )
+
     remaining = db.count_profiles_missing_version(provider_key)
-    updated_ids = {p.song_id for p in refreshed}
+    changed_cnt = len(changes)
+    summary_msg = (
+        f"已完成 {len(updated_ids)} 首曲目的 AI 细粒度版本识别，其中发现并纠正了 {changed_cnt} 首曲目的版本标签！"
+        if changed_cnt > 0
+        else f"已完成 {len(updated_ids)} 首曲目的 AI 细粒度版本复核，全部曲目标签均已确认准确！"
+    )
 
     return VersionBackfillOutcome(
         ok=True,
         provider_key=provider_key,
-        updated_count=len(refreshed),
+        updated_count=len(updated_ids),
         updated_song_ids=updated_ids,
         remaining_missing=remaining,
-        message=f"已增量补全 {len(refreshed)} 首旧缓存曲目的 AI 版本识别！",
+        message=summary_msg,
+        changes=changes,
+        version_breakdown=version_breakdown,
     )

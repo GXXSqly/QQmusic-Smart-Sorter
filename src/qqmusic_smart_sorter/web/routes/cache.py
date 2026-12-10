@@ -46,20 +46,65 @@ def build_cache_router(state: StudioState) -> APIRouter:
             "default_provider_key": default_provider_key or "",
         }
 
+    @router.get("/api/cache/refresh_versions/progress")
+    async def refresh_versions_progress() -> dict[str, Any]:
+        prog = state.version_backfill_progress
+        return {
+            "running": prog.running,
+            "stage": prog.stage,
+            "current": prog.current,
+            "total": prog.total,
+            "percent": prog.percent,
+            "message": prog.message,
+        }
+
     @router.post("/api/cache/refresh_versions")
     async def refresh_missing_versions(
         req: RefreshVersionsRequest | None = None,
     ) -> dict[str, Any]:
+        if state.version_backfill_lock.locked():
+            raise HTTPException(
+                status_code=409,
+                detail="已有版本识别补全任务正在进行中，请等待当前进度完成。",
+            )
+
         override_mode = req.provider if req is not None else None
-        try:
-            with SongCacheDB(db_path) as db:
-                outcome = await refresh_missing_version_profiles(
-                    cfg,
-                    db,
-                    override_mode=override_mode,
-                )
-        except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        prog = state.version_backfill_progress
+
+        def _on_progress(current: int, total: int, message: str) -> None:
+            prog.stage = "running"
+            prog.current = current
+            prog.total = total
+            prog.message = message
+
+        async with state.version_backfill_lock:
+            prog.running = True
+            prog.stage = "starting"
+            prog.current = 0
+            prog.total = 0
+            prog.message = "正在扫描缺少 AI 版本识别的旧缓存曲目..."
+            try:
+                with SongCacheDB(db_path) as db:
+                    outcome = await refresh_missing_version_profiles(
+                        cfg,
+                        db,
+                        override_mode=override_mode,
+                        on_progress=_on_progress,
+                    )
+                prog.stage = "done"
+                prog.current = outcome.updated_count
+                prog.total = outcome.updated_count
+                prog.message = outcome.message
+            except ValueError as exc:
+                prog.stage = "error"
+                prog.message = str(exc)
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                prog.stage = "error"
+                prog.message = str(exc)
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            finally:
+                prog.running = False
 
         for dirid in list(state.loaded.keys()):
             if any(t.song_id in outcome.updated_song_ids for t in state.loaded[dirid].tracks):
@@ -70,6 +115,9 @@ def build_cache_router(state: StudioState) -> APIRouter:
             "updated_count": outcome.updated_count,
             "provider_key": outcome.provider_key,
             "remaining_missing": outcome.remaining_missing,
+            "changed_count": len(outcome.changes),
+            "changes": outcome.changes,
+            "version_breakdown": outcome.version_breakdown,
             "message": outcome.message,
         }
 

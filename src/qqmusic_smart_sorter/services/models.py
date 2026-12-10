@@ -196,6 +196,8 @@ class VersionBackfillOutcome:
     updated_song_ids: set[int]
     remaining_missing: int
     message: str
+    changes: list[dict[str, Any]] = field(default_factory=list)
+    version_breakdown: dict[str, int] = field(default_factory=dict)
 
 
 def compute_baseline_diff(

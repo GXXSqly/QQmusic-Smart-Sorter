@@ -87,23 +87,108 @@ export async function loadCacheLibrary() {
 
 export async function backfillMissingVersions() {
   const btn = document.getElementById('cacheUpgradeBtn');
+  const progressWrap = document.getElementById('cacheUpgradeProgressWrap');
+  const progressText = document.getElementById('cacheUpgradeProgressText');
+  const progressPct = document.getElementById('cacheUpgradePercent');
+  const barFill = document.getElementById('cacheUpgradeBarFill');
   if (!btn) return;
+
   btn.disabled = true;
   const oldLabel = btn.textContent;
-  btn.textContent = '正在增量补全 AI 版本识别...';
+  btn.textContent = '补全进行中...';
+  if (progressWrap) progressWrap.style.display = 'flex';
+  if (progressText) progressText.textContent = '正在扫描缺少 AI 版本识别的旧缓存曲目...';
+  if (progressPct) progressPct.textContent = '0%';
+  if (barFill) barFill.style.width = '4%';
+
+  const pollTimer = setInterval(async () => {
+    try {
+      const p = await api('/api/cache/refresh_versions/progress');
+      const pct = Math.max(4, Number(p.percent || 0));
+      if (progressText && p.message) progressText.textContent = p.message;
+      if (progressPct) {
+        progressPct.textContent = p.total > 0 ? `${p.current}/${p.total} (${p.percent}%)` : `${p.percent}%`;
+      }
+      if (barFill) barFill.style.width = `${pct}%`;
+    } catch (_) {
+      // Ignore transient poll errors while main request runs
+    }
+  }, 450);
+
   try {
     const res = await api('/api/cache/refresh_versions', {
       method: 'POST',
       body: JSON.stringify({}),
     });
+    if (barFill) barFill.style.width = '100%';
+    if (progressPct) progressPct.textContent = '100%';
+    if (progressText) progressText.textContent = res.message || '补全完成！';
     showToast(res.message || '增量补全完成！');
     await loadCacheLibrary();
+    renderBackfillResultModal(res);
   } catch (err) {
     showToast(err.message, true);
   } finally {
+    clearInterval(pollTimer);
     btn.disabled = false;
     btn.textContent = oldLabel;
+    if (progressWrap) progressWrap.style.display = 'none';
   }
+}
+
+function renderBackfillResultModal(res) {
+  const modal = document.getElementById('backfillResultModal');
+  const body = document.getElementById('backfillResultBody');
+  if (!modal || !body) return;
+
+  const changes = Array.isArray(res.changes) ? res.changes : [];
+  const breakdown = res.version_breakdown || {};
+  const breakdownHtml = Object.entries(breakdown)
+    .map(([label, cnt]) => `<span class="badge tracked">${escapeHtml(label)} ${cnt} 首</span>`)
+    .join(' ');
+
+  const changesHtml = changes.length
+    ? changes.map(item => `
+        <div class="health-item">
+          <div class="song-cell" style="flex:1;min-width:220px;">
+            ${coverThumbHtml(item.cover_url)}
+            <div style="min-width:0;">
+              <div class="song-title">${escapeHtml(item.title)}</div>
+              <div class="song-meta">${escapeHtml((item.singers || []).join(' / '))}${item.album ? ' · 《' + escapeHtml(item.album) + '》' : ''}</div>
+            </div>
+          </div>
+          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap;">
+            ${versionPillHtml(item.old_version_type, item.old_version_label)}
+            <span class="diff-arrow">→</span>
+            ${versionPillHtml(item.new_version_type, item.new_version_label)}
+          </div>
+        </div>`).join('')
+    : `<div class="health-empty">✓ 本次复核的 ${res.updated_count || 0} 首曲目均经 AI 确认版本准确，未发现隐藏翻唱或误标曲目！</div>`;
+
+  body.innerHTML = `
+    <div class="health-summary">
+      <div class="health-head-row">
+        <div>
+          <div class="health-grade">已完成 ${res.updated_count || 0} 首旧缓存的 AI 细粒度版本识别</div>
+          <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">${escapeHtml(res.message || '')}</div>
+        </div>
+        <span class="badge ${changes.length ? 'diff' : 'tracked'}">
+          ${changes.length ? `共纠正 ${changes.length} 首标签` : '全部核验无误'}
+        </span>
+      </div>
+      ${breakdownHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;">${breakdownHtml}</div>` : ''}
+    </div>
+
+    <div class="health-section">
+      <div class="health-section-title">识别前后版本标签变化明细（旧规则 → AI 精细识别）</div>
+      <div class="health-list">${changesHtml}</div>
+    </div>
+
+    <div style="margin-top:16px;font-size:12px;color:var(--muted);line-height:1.6;">
+      💡 <strong>生效位置</strong>：更新后的精细版本已永久存入本地 SQLite，将自动作用于「已缓存库」版本筛选、「歌单体检」非原唱清点，以及排序算法中录音室与 Live/翻唱/Remix 之间的顺滑衔接权重。
+    </div>`;
+
+  modal.style.display = 'flex';
 }
 
 export async function deleteCachedSong(songId, title) {

@@ -31,6 +31,23 @@ class LoadProgressState:
     total: int = 0
 
 
+@dataclass
+class VersionBackfillProgressState:
+    """Live status for polling while legacy cached profiles are being version-backfilled."""
+
+    running: bool = False
+    stage: str = "idle"
+    current: int = 0
+    total: int = 0
+    message: str = ""
+
+    @property
+    def percent(self) -> int:
+        if self.total <= 0:
+            return 100 if self.stage == "done" else 0
+        return max(0, min(100, int(round((self.current / self.total) * 100))))
+
+
 class StudioState:
     """Shared per-app runtime state holding persistent QQ Music client, caches, and QR auth manager."""
 
@@ -40,6 +57,8 @@ class StudioState:
         self.db_path: Path = self.settings.data_dir / "songs_profile.db"
         self.loaded: dict[int, LoadedPlaylistContext] = {}
         self.progress: dict[int, LoadProgressState] = {}
+        self.version_backfill_progress = VersionBackfillProgressState()
+        self.version_backfill_lock = asyncio.Lock()
         self.io_lock = asyncio.Lock()
         self._keyring_cred: Credential | None = None
         self._keyring_loaded_at: float = 0.0
