@@ -339,11 +339,17 @@ def test_multi_account_switch_archives_and_restores_playlists_preserving_global_
 
 
 def test_cli_exposes_proof_and_cache_backfill_commands() -> None:
-    runner = CliRunner()
+    import re
+
+    ansi_re = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+    runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "140"})
+
     r_proof = runner.invoke(cli_app, ["proof", "--help"])
     assert r_proof.exit_code == 0
-    assert "empirical sort proof" in r_proof.output.lower()
+    proof_out = ansi_re.sub("", r_proof.output).lower()
+    assert "empirical sort proof" in proof_out
 
     r_cache = runner.invoke(cli_app, ["cache", "--help"])
     assert r_cache.exit_code == 0
-    assert "--backfill-versions" in r_cache.output
+    cache_out = ansi_re.sub("", r_cache.output)
+    assert "--backfill-versions" in cache_out
