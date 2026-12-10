@@ -19,7 +19,7 @@
   - 修正 `pyproject.toml` 依赖分类（`numpy` / `scikit-learn` 移入核心依赖、清理死依赖 `qrcode`），补齐 macOS / Linux 二维码图片打开支持；
   - 新增 `tests/test_phase26.py` 覆盖 Provider 解析/重试/降级、防空缓存污染、旧缓存增量补全、Web `/api/diff` 指纹跳过、`/apply` 安全锁与时间戳回写、`/undo --allow-diff` 及重复曲目边界。
 - [x] **Phase 2.8 核心（阶段 B：网页端内置扫码登录 + 全栈代码解耦）**：
-  - 新增异步后台轮询的 `WebQRAuthManager`（完整兼容微信 35s 长轮询、QQ 短轮询与手机 App 流式通道），网页右上角登录状态芯片可随时弹窗扫码/切换账号/退出登录，401 自动引导扫码，彻底摆脱终端；
+  - 新增异步后台轮询的 `WebQRAuthManager`（完整兼容微信 35s 长轮询、QQ 短轮询与手机 App 流式通道），网页右上角登录状态芯片可随时弹窗扫码/切换账号/退出登录，401 自动引导扫码，**扫码成功后自动触发云端同步**，修复快速切标签竞态覆盖 Bug，并支持按 `musicid` 的**多账号歌单无损归档/恢复隔离**（公共曲库分析表跨账号复用），彻底摆脱终端；
   - 抽离共享业务层 `services/`（`models.py`、`health.py`、`playlist_service.py`、`qr_session.py`），统一收口 CLI 与 Web 的特征富化、指纹巡检、歌单体检、四道安全锁写回、快照还原与旧缓存补全（CLI `qmss diff` 同步获得指纹秒筛，`qmss sort --apply` / `undo` 自动刷新网页曲目缓存与时间戳，新增 `qmss health` 命令）；
   - 将 1,700+ 行 `web/app.py` 拆分为 `web/state.py`、`web/schemas.py`、`web/serializers.py`、`web/routes/{auth,playlists,sort,cache}.py` 与 76 行 `web/app.py` 装配入口；
   - 将 1,807 行 `index.html` 零构建拆分为语义化 `index.html` + `styles.css` + 6 个原生 ES 模块（`js/{api,charts,qr_auth,cache_view,modals,app}.js`），并在浏览器真实只读验收中 0 报错、样式零回归；
@@ -29,7 +29,7 @@
 
 ## 2. 当前代码健康度（2026-12-10 实测）
 
-- **单元测试**：`pytest` **32/32 全部通过**（`test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28`）。
+- **单元测试**：`pytest` **34/34 全部通过**（`test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28`）。
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
 - **浏览器只读冒烟**：`http://127.0.0.1:8805` 实测 0 Console 错误、0 Failed 请求、全部静态模块 200、`#authModal` 与 `#cacheUpgradeBanner` 渲染正常。
 - **版本控制**：已初始化本地 Git 仓库（`main` 分支，具备原子阶段提交历史）。
@@ -44,6 +44,6 @@
 2. **多歌单批量增量插空 & 单曲直达官方页**：巡检发现多歌单有新歌时逐个快速预览确认；曲目旁附安全外链直达 QQ 音乐官方页核听。
 3. **调研「我喜欢」（`dirid=201`）**：核实 `SeqSonglist` 对 `dirid=201` 是否受官方支持与大曲库性能边界。
 
-### 阶段 C（Phase 3 · 开源发布准备）
-4. **全面重写 `README.md` 与文档体系**：补齐最新默认端口 `8799`、水晶磁带 Logo、暖燕麦 Web UI 截图、零 API Key 与 BYOK 快速上手指南、GPL-3.0 声明与 `CONTRIBUTING.md`。
-5. **发版前隐私全仓审计 & GitHub Actions CI**：自动化跑 `pytest` + `ruff`，按需提供 Windows 免安装单文件打包。
+### 阶段 C（Phase 3 · 开源发布准备，聚焦 Windows + macOS）
+4. **全面重写 `README.md` 与文档体系**：补齐最新默认端口 `8799`、水晶磁带 Logo、暖燕麦 Web UI 截图、Windows + macOS 零 API Key 与 BYOK 快速上手指南、GPL-3.0 声明与 `CONTRIBUTING.md`（以及单机公共曲库共享说明）。
+5. **发版前隐私全仓审计、macOS 启动器 & GitHub Actions CI**：补 macOS 双击启动脚本（`.command`）、自动化跑 `pytest` + `ruff`，按需提供 Windows / macOS 免安装打包。

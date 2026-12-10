@@ -29,4 +29,4 @@
   - 抽离 `services/` 共享业务层统一 CLI 与 Web 逻辑（CLI 新增 `qmss health` 与 `qmss diff` 指纹秒筛，`sort --apply`/`undo` 同步刷新网页缓存与时间戳）；
   - 实现 `WebQRAuthManager` 及网页端内置扫码登录弹窗（支持微信/QQ/App 三通道切换、账号信息/退出登录与 401 自动引导扫码，凭证仅加密存系统钥匙串）；
   - 将 `web/app.py` 拆分为 `state/schemas/serializers/routes/*`（主文件仅 76 行），将 `index.html` 零构建拆分为 `index.html` + `styles.css` + 6 个原生 ES 模块（`js/*.js`）；新增 `tests/test_phase28.py`。
-- **交付验证**：`pytest` 32/32 全绿，`ruff check src tests scripts` 0 告警，浏览器只读实测 0 控制台报错、0 网络失败请求、暖燕麦视觉风格零回归；随后进一步补齐「一键补全版本识别」的逐批落盘、实时进度条与前后变化对比弹窗，将中栏 KPI 卡片改写为大白话版「曲目版本构成」，并拍板面向 Windows + macOS 发行（`ADR-015`）。
+- **交付验证**：`pytest` **34/34 全绿**，`ruff check src tests scripts` 0 告警，浏览器只读实测 0 控制台报错、0 网络失败请求、暖燕麦视觉风格零回归；随后进一步补齐「一键补全版本识别」的逐批落盘、实时进度条与前后变化对比弹窗，将中栏 KPI 卡片改写为大白话版「曲目版本构成」，拍板面向 Windows + macOS 发行（`ADR-015`），并真机联调修复了**扫码登录后自动云端同步**、**微信/QQ 多账号歌单缓存无损隔离归档**与**快速切换扫码通道竞态覆盖 Bug**。
