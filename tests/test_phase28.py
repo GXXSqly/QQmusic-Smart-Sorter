@@ -1,0 +1,266 @@
+"""Phase 2.8 tests: built-in Web QR login, modular static/router endpoints, and shared services."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+from fastapi.testclient import TestClient
+from qqmusic_api import Credential
+from qqmusic_api.models.login import QR, QRCodeLoginEvents, QRLoginResult, QRLoginType
+from typer.testing import CliRunner
+
+from qqmusic_smart_sorter.cli import app as cli_app
+from qqmusic_smart_sorter.config import AIProviderMode, Settings
+from qqmusic_smart_sorter.services import WebQRAuthManager
+from qqmusic_smart_sorter.web import create_web_app
+
+
+class _InMemoryKeyringStore:
+    """In-memory stand-in for OS keyring during unit tests (never touches real OS vault)."""
+
+    def __init__(self) -> None:
+        self.cred: Credential | None = None
+
+    def backend_description(self) -> str:
+        return "InMemoryTestKeyring"
+
+    def load(self) -> Credential | None:
+        return self.cred
+
+    def save(self, cred: Credential) -> None:
+        self.cred = cred
+
+    def delete(self) -> bool:
+        existed = self.cred is not None
+        self.cred = None
+        return existed
+
+
+class _FakeQRClient:
+    """Mock `qqmusic_api.Client` driving scripted QR login state sequences."""
+
+    def __init__(self, events: list[QRLoginResult], *, delay: float = 0.01) -> None:
+        self._events = list(events)
+        self._delay = delay
+        self.closed = False
+        self.login = SimpleNamespace(
+            get_qrcode=self._get_qrcode,
+            check_qrcode=self._check_qrcode,
+            checking_mobile_qrcode=self._checking_mobile_qrcode,
+        )
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        self.closed = True
+        return None
+
+    async def _get_qrcode(self, login_type: QRLoginType) -> QR:
+        return QR(
+            data=b"\x89PNG\r\n\x1a\nfakepngbytes",
+            qr_type=login_type,
+            mimetype="image/png",
+            identifier="fake-qr-id",
+        )
+
+    async def _check_qrcode(self, _qr: QR) -> QRLoginResult:
+        if self._delay > 0:
+            await asyncio.sleep(self._delay)
+        if len(self._events) > 1:
+            return self._events.pop(0)
+        return self._events[0]
+
+    async def _checking_mobile_qrcode(self, _qr: QR, *, deadline: float = 0.0):
+        _ = deadline
+        for item in self._events:
+            if self._delay > 0:
+                await asyncio.sleep(self._delay)
+            yield item
+
+
+def test_web_qr_login_wx_flow_persists_credential_without_leaking_secrets(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        QMSS_DATA_DIR=tmp_path / "data",
+        QMSS_SNAPSHOT_DIR=tmp_path / "snapshots",
+        QMSS_AI_PROVIDER=AIProviderMode.NATIVE_ONLY,
+    )
+    app = create_web_app(settings)
+    studio = app.state.studio
+    mem_store = _InMemoryKeyringStore()
+    studio.make_store = lambda: mem_store  # type: ignore[method-assign]
+
+    secret_token = "W_X_super_secret_musickey_must_never_leak"
+    fake_cred = Credential(
+        musicid=888888,
+        musickey=secret_token,
+        encrypt_uin="oK4i7e6P7e4q",
+        login_type=1,
+    )
+    fake_client = _FakeQRClient(
+        [
+            QRLoginResult(event=QRCodeLoginEvents.SCAN),
+            QRLoginResult(event=QRCodeLoginEvents.CONF),
+            QRLoginResult(event=QRCodeLoginEvents.DONE, credential=fake_cred),
+        ],
+        delay=0.01,
+    )
+    studio.qr_auth = WebQRAuthManager(
+        store_factory=studio.make_store,
+        device_path=settings.device_cache_path,
+        client_factory=lambda **_kwargs: fake_client,
+    )
+
+    with TestClient(app) as client:
+        # Initially logged out
+        st0 = client.get("/api/status").json()
+        assert st0["auth"]["logged_in"] is False
+
+        # Start WX QR session
+        r_start = client.post("/api/auth/qr/start", json={"method": "wx"})
+        assert r_start.status_code == 200
+        start_body = r_start.json()
+        assert start_body["method"] == "wx"
+        assert start_body["qr_data_url"].startswith("data:image/png;base64,")
+        assert secret_token not in r_start.text
+        sid = start_body["session_id"]
+
+        # Poll until DONE (fast mocked sequence)
+        final_body = None
+        for _ in range(40):
+            r_poll = client.get(f"/api/auth/qr/{sid}")
+            assert r_poll.status_code == 200
+            assert secret_token not in r_poll.text
+            body = r_poll.json()
+            if body["status"] == "done":
+                final_body = body
+                break
+            time.sleep(0.05)
+
+        assert final_body is not None
+        assert final_body["auth"]["logged_in"] is True
+        assert final_body["auth"]["musicid"] == 888888
+        assert final_body["auth"]["login_type_label"] == "WeChat (微信)"
+        assert mem_store.cred is not None
+        assert mem_store.cred.musickey == secret_token
+        assert fake_client.closed is True
+
+        # /api/status now reflects logged-in state cleanly without secrets
+        r_st1 = client.get("/api/status")
+        assert secret_token not in r_st1.text
+        assert r_st1.json()["auth"]["logged_in"] is True
+
+        # Logout clears keyring & flips status back to logged_out
+        r_out = client.post("/api/auth/logout")
+        assert r_out.status_code == 200
+        assert r_out.json()["removed"] is True
+        assert r_out.json()["auth"]["logged_in"] is False
+        assert mem_store.cred is None
+
+
+def test_web_qr_login_mobile_stream_refuse_and_cancel(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        QMSS_DATA_DIR=tmp_path / "data",
+        QMSS_SNAPSHOT_DIR=tmp_path / "snapshots",
+        QMSS_AI_PROVIDER=AIProviderMode.NATIVE_ONLY,
+    )
+    app = create_web_app(settings)
+    studio = app.state.studio
+    mem_store = _InMemoryKeyringStore()
+    studio.make_store = lambda: mem_store  # type: ignore[method-assign]
+
+    # 1) Mobile channel returning REFUSE
+    mobile_client = _FakeQRClient(
+        [
+            QRLoginResult(event=QRCodeLoginEvents.SCAN),
+            QRLoginResult(event=QRCodeLoginEvents.REFUSE),
+        ],
+        delay=0.01,
+    )
+    studio.qr_auth = WebQRAuthManager(
+        store_factory=studio.make_store,
+        client_factory=lambda **_kwargs: mobile_client,
+    )
+
+    with TestClient(app) as client:
+        # Invalid login method returns 400
+        r_bad = client.post("/api/auth/qr/start", json={"method": "unknown"})
+        assert r_bad.status_code == 400
+
+        r_start = client.post("/api/auth/qr/start", json={"method": "mobile"})
+        assert r_start.status_code == 200
+        sid = r_start.json()["session_id"]
+
+        refused = False
+        for _ in range(30):
+            body = client.get(f"/api/auth/qr/{sid}").json()
+            if body["status"] == "refused":
+                refused = True
+                break
+            time.sleep(0.03)
+        assert refused is True
+        assert mobile_client.closed is True
+
+        # 2) Long-running SCAN session can be cancelled cleanly
+        slow_client = _FakeQRClient(
+            [QRLoginResult(event=QRCodeLoginEvents.SCAN)],
+            delay=0.2,
+        )
+        studio.qr_auth = WebQRAuthManager(
+            store_factory=studio.make_store,
+            client_factory=lambda **_kwargs: slow_client,
+        )
+        r_s2 = client.post("/api/auth/qr/start", json={"method": "qq"})
+        assert r_s2.status_code == 200
+        sid2 = r_s2.json()["session_id"]
+
+        r_cancel = client.post(f"/api/auth/qr/{sid2}/cancel")
+        assert r_cancel.status_code == 200
+        assert r_cancel.json()["ok"] is True
+        assert client.get(f"/api/auth/qr/{sid2}").json()["status"] == "cancelled"
+        assert slow_client.closed is True
+
+
+def test_web_serves_modular_static_assets_with_no_cache(tmp_path: Path) -> None:
+    settings = Settings(
+        _env_file=None,
+        QMSS_DATA_DIR=tmp_path / "data",
+        QMSS_SNAPSHOT_DIR=tmp_path / "snapshots",
+        QMSS_AI_PROVIDER=AIProviderMode.NATIVE_ONLY,
+    )
+    app = create_web_app(settings)
+    with TestClient(app) as client:
+        r_idx = client.get("/")
+        assert r_idx.status_code == 200
+        assert "/static/styles.css" in r_idx.text
+        assert "/static/js/app.js" in r_idx.text
+        assert "authModal" in r_idx.text
+
+        for path in (
+            "/static/styles.css",
+            "/static/js/api.js",
+            "/static/js/charts.js",
+            "/static/js/qr_auth.js",
+            "/static/js/cache_view.js",
+            "/static/js/modals.js",
+            "/static/js/app.js",
+        ):
+            r = client.get(path)
+            assert r.status_code == 200, f"Static asset failed: {path}"
+            assert r.headers.get("cache-control") == "no-cache"
+
+
+def test_cli_exposes_health_and_cache_backfill_commands() -> None:
+    runner = CliRunner()
+    r_health = runner.invoke(cli_app, ["health", "--help"])
+    assert r_health.exit_code == 0
+    assert "health audit" in r_health.output.lower()
+
+    r_cache = runner.invoke(cli_app, ["cache", "--help"])
+    assert r_cache.exit_code == 0
+    assert "--backfill-versions" in r_cache.output

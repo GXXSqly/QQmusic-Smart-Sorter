@@ -1,6 +1,6 @@
 # 当前项目状态快照（Rolling State）
 
-> 最后更新：2026-12-10（Session 2 收尾 & 全面体检评估完成）  
+> 最后更新：2026-12-10（Session 4：完成阶段 A Phase 2.6 Bug 清零 + Git 基线，以及阶段 B 网页端内置扫码登录与全栈代码解耦）  
 > **维护规则**：每次新会话完成重要改动或准备切换新会话时，必须更新本文件。
 
 ---
@@ -11,40 +11,38 @@
 - [x] **Phase 1（MVP 核心排序闭环）**：SQLite 跨歌单永久缓存、三合一 Provider（`gemini-4-neon` + `gemini-embedding-2` / OpenAI 兼容 / `native_only`）、四路融合相似度矩阵、7 种确定性排序模式、自动快照与 `undo` 一键回滚、CLI 全套命令。
 - [x] **Phase 2（多歌单维护与本地 Web Studio）**：全模式锁位、`qmss compare`、`qmss diff`、算法均衡与防扎堆优化、暖燕麦编辑室风本地 Web UI（`127.0.0.1:8799`）、8 类精细版本识别、真实专辑封面、已缓存曲库视图、设备持久化 + $O(1)$ 增量算法提速 + 时间戳指纹秒筛。
 - [x] **Phase 2.5（日常顺手度三件套 + 品牌视觉）**：曲目直接鼠标拖拽微调 + 实时重算、只读「歌单体检」弹窗（重复/同名多版本/非原唱/风格离群）、Windows 双击一键启动器（`启动歌单整理.bat`）与定稿水晶磁带图标（`assets/app_icon.*`）。
+- [x] **Phase 2.6（阶段 A：止血修 Bug + Git 与工程基线加固）**：
+  - 完成 `git init` 与隐私扫描，建立干净的本地 Git 提交历史（`.env`、`data/`、`snapshots/`、`docs/LOCAL_CONTEXT.md` 严格隔离）；
+  - 修复 `apply_sort` / `undo_snapshot` 写回后 `cloud_update_time` 归零 Bug（回查并锁定最新云端时间戳，指纹秒筛 100% 生效）；
+  - 修复 `fetch_song_native_features` 异常静默吞掉导致空缓存污染（区分“官方确无数据”与“瞬时/核心接口失败”，降级结果绝不写入永久缓存，且鉴权失效立即上抛）；
+  - 对齐 `openai_compat.py` 的 `detected_version` Schema 提示，为 Gemini 与 OpenAI 分支补齐 `429`/5xx/网络瞬断指数退避重试，并新增按需增量「一键补全旧缓存版本识别」接口、CLI `--backfill-versions` 与网页横幅入口；
+  - 修正 `pyproject.toml` 依赖分类（`numpy` / `scikit-learn` 移入核心依赖、清理死依赖 `qrcode`），补齐 macOS / Linux 二维码图片打开支持；
+  - 新增 `tests/test_phase26.py` 覆盖 Provider 解析/重试/降级、防空缓存污染、旧缓存增量补全、Web `/api/diff` 指纹跳过、`/apply` 安全锁与时间戳回写、`/undo --allow-diff` 及重复曲目边界。
+- [x] **Phase 2.8 核心（阶段 B：网页端内置扫码登录 + 全栈代码解耦）**：
+  - 新增异步后台轮询的 `WebQRAuthManager`（完整兼容微信 35s 长轮询、QQ 短轮询与手机 App 流式通道），网页右上角登录状态芯片可随时弹窗扫码/切换账号/退出登录，401 自动引导扫码，彻底摆脱终端；
+  - 抽离共享业务层 `services/`（`models.py`、`health.py`、`playlist_service.py`、`qr_session.py`），统一收口 CLI 与 Web 的特征富化、指纹巡检、歌单体检、四道安全锁写回、快照还原与旧缓存补全（CLI `qmss diff` 同步获得指纹秒筛，`qmss sort --apply` / `undo` 自动刷新网页曲目缓存与时间戳，新增 `qmss health` 命令）；
+  - 将 1,700+ 行 `web/app.py` 拆分为 `web/state.py`、`web/schemas.py`、`web/serializers.py`、`web/routes/{auth,playlists,sort,cache}.py` 与 76 行 `web/app.py` 装配入口；
+  - 将 1,807 行 `index.html` 零构建拆分为语义化 `index.html` + `styles.css` + 6 个原生 ES 模块（`js/{api,charts,qr_auth,cache_view,modals,app}.js`），并在浏览器真实只读验收中 0 报错、样式零回归。
 
 ---
 
 ## 2. 当前代码健康度（2026-12-10 实测）
 
-- **单元测试**：`pytest` **21/21 全部通过**（耗时 3.64s）。
+- **单元测试**：`pytest` **32/32 全部通过**（`test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28`）。
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
-- **代码规模**：总计约 7,500 行（其中 `web/static/index.html` 1,660 行、`web/app.py` 1,463 行、`workflow.py` 820 行、`algorithms.py` 658 行、`client.py` 535 行）。
-- **版本控制**：**尚未执行 `git init`**（极高优先级待办）。
+- **浏览器只读冒烟**：`http://127.0.0.1:8805` 实测 0 Console 错误、0 Failed 请求、全部静态模块 200、`#authModal` 与 `#cacheUpgradeBanner` 渲染正常。
+- **版本控制**：已初始化本地 Git 仓库（`main` 分支，具备原子阶段提交历史）。
+- **模块拆分后规模**：`web/app.py` 76 行、`web/static/index.html` 296 行、`web/routes/*.py` 各 60–240 行、`services/*.py` 各 160–420 行。
 
 ---
 
-## 3. 已审计确认的真实 Bug 与技术债清单（待优先处理）
+## 3. 剩余待办与下阶段入口
 
-### P0 — 真实功能 Bug（建议下一会话优先修）
-1. **同步/还原后丢失 `cloud_update_time` 指纹**（`web/app.py` 的 `apply_sort` 与 `undo_snapshot`）：写回成功后调用 `db.save_playlist_tracks_cache(...)` 时未传入最新 `cloud_update_time`（重置为 `0`），导致下一次点「同步云端 & 检查新歌」无法命中指纹跳过，会多拉一次云端。
-2. **历史缓存曲目缺少 AI `detected_version` 且无版本升级机制**（`providers/gemini.py` & `storage/cache.py`）：早期缓存的曲目（52/53 首）`detected_version` 为空；由于 `cache_key` 未包含提示词/Schema 版本，也没有「一键补全版本识别」入口，旧缓存无法自动享受 Gemini 细粒度 Live/翻唱识别。
-3. **原生信号抓取异常被静默吞掉导致空缓存污染**（`qqmusic/client.py:fetch_song_native_features`）：5 路接口均用 `except Exception: pass`，若遇到临时网络波动或限流，会把全空/残缺信号永久写入 `songs_native`，不再重试。
-4. **OpenAI 兼容分支 Schema 提示词漂移 & 缺少 API 重试退避**（`providers/openai_compat.py` & `providers/gemini.py`）：`openai_compat.py` 的 `schema_hint` 漏写了 `detected_version` 字段；两家 LLM 调用均缺少对 `429` / 瞬断的指数退避重试。
+### 阶段 B 可选体验增强（按需推进）
+1. **网页端轻量化设置弹窗**：在页面内查看/切换模型与思考深度、检测 AI 连通性、查看已用缓存统计。
+2. **多歌单批量增量插空 & 单曲直达官方页**：巡检发现多歌单有新歌时逐个快速预览确认；曲目旁附安全外链直达 QQ 音乐官方页核听。
+3. **调研「我喜欢」（`dirid=201`）**：核实 `SeqSonglist` 对 `dirid=201` 是否受官方支持与大曲库性能边界。
 
-### P1 — 工程基线与开源前必做项
-5. **未初始化 Git 仓库**：需核对 `.gitignore`（确保 `.env`、`data/`、`snapshots/`、`docs/LOCAL_CONTEXT.md` 不被纳入）后执行 `git init` 并打好基线提交。
-6. **`pyproject.toml` 依赖分类错误**：`qrcode` 是未使用的死依赖；而 `numpy`、`scikit-learn` 被放进可选 `[algo]`，但导入 `cli.py` 时会无条件导入，导致标准 `pip install .` 崩溃。
-7. **`README.md` 过时**：仍写旧端口 `8765`，缺少 Phase 2.5 功能、双击启动、版本识别、缓存库、拖拽微调、体检弹窗及定稿 Logo 展示。
-8. **跨平台小缺口**：`auth/qr_login.py` 的 `_open_image_viewer` 仅支持 Windows (`os.startfile`)，未兼容 macOS (`open`) 与 Linux (`xdg-open`)。
-
-### P2 — 架构可维护性与体验债
-9. **Web 后端与前端单文件膨胀**：`web/app.py`（1,463 行全塞在单个 `create_web_app()` 闭包内）与 `index.html`（1,660 行 CSS/HTML/JS 混写）应按职责拆分（不引入重构建工具，静态拆成 `styles.css` + 模块化 `app.js` 即可；后端拆出 `services/` 共享业务层和路由子模块）。
-10. **CLI 与 Web 逻辑分家**：`workflow.py` 与 `web/app.py` 重复实现了缓存、巡检与回滚逻辑且已出现分叉（如 CLI `qmss diff` 未复用指纹秒筛、CLI `sort --apply` 未刷新网页 `playlist_tracks_cache`、CLI 缺少 `qmss health`）。
-11. **Web 端缺少界面内扫码登录**：当前登录态过期后网页只能提示去终端运行 `qmss login`，未实现浏览器内扫码闭环。
-12. **核心写回与 Provider 分支测试空白**：需补齐 `GeminiProvider` / `OpenAICompatibleProvider` Mock 单测，以及 Web `/apply`、`/undo`、`/api/diff` 指纹跳过与重复曲目边界测试。
-
----
-
-## 4. 下一步建议入口（Session 3 起手动作）
-
-建议在 Session 3 按 [docs/ROADMAP.md](ROADMAP.md) 从 **阶段 A（Phase 2.6：止血修 Bug + Git 与工程基线加固）** 起步，半天即可让当前工具从“好用”跃升到“稳健可靠”。
+### 阶段 C（Phase 3 · 开源发布准备）
+4. **全面重写 `README.md` 与文档体系**：补齐最新默认端口 `8799`、水晶磁带 Logo、暖燕麦 Web UI 截图、零 API Key 与 BYOK 快速上手指南、GPL-3.0 声明与 `CONTRIBUTING.md`。
+5. **发版前隐私全仓审计 & GitHub Actions CI**：自动化跑 `pytest` + `ruff`，按需提供 Windows 免安装单文件打包。

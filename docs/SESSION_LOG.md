@@ -19,7 +19,14 @@
   - 落地曲目直接拖拽微调（<20ms 重算）、只读「歌单体检」弹窗、Windows 一键启动器（`启动歌单整理.bat`）与定稿全透明水晶智能理歌磁带图标（`assets/app_icon.*`）。
 - **交付验证**：21/21 `pytest` 通过，`ruff` 0 告警。
 
-### Session 3（2026-12-10 12:19）— 全面复盘审计与跨会话记忆体系建设（本次会话）
+### Session 3（2026-12-10 12:19）— 全面复盘审计与跨会话记忆体系建设
 - **审计发现**：完整审读全部历史会话与 ~7,500 行源码及 SQLite 实库，客观评估现状并识别出 4 个真实代码/缓存隐患（`apply`/`undo` 丢失 `cloud_update_time`、52/53 旧缓存缺 AI `detected_version`、原生抓取静默空缓存风险、`openai_compat` 漏字段与缺重试）及工程债务（未 `git init`、`pyproject.toml` 依赖分类问题、README 过时、Web 单文件膨胀与 CLI/Web 分叉）。
 - **记忆体系落地**：新建自动加载的根目录 `AGENTS.md`、公开文档库 `docs/{PROJECT_MEMORY,DECISIONS,CURRENT_STATE,ROADMAP,SESSION_LOG}.md`，以及 `.gitignore` 隔离的本机私有上下文 `docs/LOCAL_CONTEXT.md`。
-- **下步入口**：建议在下一会话从 **Phase 2.6（修 Bug + `git init` + 基线加固）** 正式开工。
+
+### Session 4（2026-12-10 12:36–13:00）— 阶段 A（Phase 2.6）与阶段 B（网页扫码登录 + 代码解耦）落地
+- **阶段 A（Phase 2.6）**：完成安全隐私扫描并执行 `git init` 打下基线提交；修复 4 个真实隐患（写回/还原后回锁 `cloud_update_time`、原生抓取异常分类与防永久空缓存污染、`openai_compat` 补全 `detected_version` + 双 Provider 指数退避重试、按需增量补全旧缓存版本识别）；修正 `pyproject.toml` 核心依赖与跨平台扫码图打开；新增 `tests/test_phase26.py`。
+- **阶段 B（Phase 2.8 核心）**：
+  - 抽离 `services/` 共享业务层统一 CLI 与 Web 逻辑（CLI 新增 `qmss health` 与 `qmss diff` 指纹秒筛，`sort --apply`/`undo` 同步刷新网页缓存与时间戳）；
+  - 实现 `WebQRAuthManager` 及网页端内置扫码登录弹窗（支持微信/QQ/App 三通道切换、账号信息/退出登录与 401 自动引导扫码，凭证仅加密存系统钥匙串）；
+  - 将 `web/app.py` 拆分为 `state/schemas/serializers/routes/*`（主文件仅 76 行），将 `index.html` 零构建拆分为 `index.html` + `styles.css` + 6 个原生 ES 模块（`js/*.js`）；新增 `tests/test_phase28.py`。
+- **交付验证**：`pytest` 32/32 全绿，`ruff check src tests scripts` 0 告警，浏览器只读实测 0 控制台报错、0 网络失败请求、暖燕麦视觉风格零回归。

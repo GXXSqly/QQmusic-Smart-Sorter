@@ -23,6 +23,7 @@ from .workflow import (
     check_ai_workflow,
     compare_playlist_workflow,
     diff_playlists_workflow,
+    health_playlist_workflow,
     list_playlists_workflow,
     list_snapshots_workflow,
     sort_playlist_workflow,
@@ -301,6 +302,37 @@ def compare(
 
 
 @app.command()
+def health(
+    playlist: str = typer.Argument(
+        ...,
+        help="Target playlist name or `dir:<dirid>` (run `qmss playlists` to inspect).",
+    ),
+    provider: Annotated[
+        AIProviderMode | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="Override AI provider (gemini_ai_studio / gemini_vertex / openai_compatible / native_only).",
+        ),
+    ] = None,
+) -> None:
+    """Run a read-only playlist health audit (duplicates, versions, and style outliers)."""
+    settings = get_settings()
+    try:
+        asyncio.run(
+            health_playlist_workflow(
+                settings,
+                playlist_selector=playlist,
+                override_provider=provider,
+                console=console,
+            )
+        )
+    except Exception as exc:
+        console.print(f"[bold red]歌单体检失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
 def diff(
     all_playlists: bool = typer.Option(
         False,
@@ -343,7 +375,7 @@ def cache(
     ] = None,
 ) -> None:
     """Inspect all songs currently cached in local SQLite (`data/songs_profile.db`)."""
-    from .providers import create_provider
+    from .services import refresh_missing_version_profiles
     from .storage import SongCacheDB
 
     settings = get_settings()
@@ -351,22 +383,14 @@ def cache(
 
     if backfill_versions:
         try:
-            ai_provider = create_provider(settings, override_mode=provider)
-            if ai_provider.cache_key.startswith("native_only"):
-                raise ValueError("无 API Key 原生模式不支持 AI 版本识别补全，请使用 Gemini 或 OpenAI 兼容引擎。")
             with SongCacheDB(db_path) as db:
-                targets = db.list_natives_missing_version(ai_provider.cache_key)
-            if not targets:
-                console.print(f"[green]引擎 {ai_provider.cache_key} 下的所有缓存均已包含 AI 版本识别，无需补全。[/green]")
-            else:
-                console.print(
-                    f"正在使用 [bold cyan]{ai_provider.cache_key}[/bold cyan] 增量补全 "
-                    f"[bold]{len(targets)}[/bold] 首旧缓存曲目的 AI 版本识别..."
+                outcome = asyncio.run(
+                    refresh_missing_version_profiles(settings, db, override_mode=provider)
                 )
-                refreshed = asyncio.run(ai_provider.enrich_profiles(targets))
-                with SongCacheDB(db_path) as db:
-                    db.upsert_profiles(refreshed, ai_provider.cache_key)
-                console.print(f"[bold green]✅ 已成功补全 {len(refreshed)} 首曲目的 AI 版本识别！[/bold green]")
+            if outcome.updated_count == 0:
+                console.print(f"[green]{outcome.message}[/green]")
+            else:
+                console.print(f"[bold green]✅ {outcome.message}[/bold green]")
         except Exception as exc:
             console.print(f"[bold red]增量补全版本识别失败：[/bold red]{exc}")
             raise typer.Exit(code=1) from exc

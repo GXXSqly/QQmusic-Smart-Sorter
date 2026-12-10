@@ -67,6 +67,27 @@
 - **决策**：定稿 `assets/app_icon.png` / `assets/app_icon.ico`（全透明水晶磁带壳 + 深森绿铭牌 + 7 柱自然起伏情绪波浪叠加香槟金丝滑曲线 + `✦ ↑↓` 排序标 + 暖铜/墨绿双卷轴）。
 - **被否决方案**：① 绿底金音符（太俗套）；② 极简黑胶转盘机（与桌面 `FocusStage` 圆形图标撞脸）；③ 黑胶封套（偏素像文件夹）；④ 抽象滑块卡带（首眼不易看懂）；⑤ 单调递增阶梯柱（不符合真实情绪曲线的有机起伏）。
 
+### ADR-012：抽离共享 `services/` 业务层并实行零构建模块化前后端拆分
+- **日期 / 会话**：2026-12-10 / Session 4
+- **决策**：
+  1. 新建 `services/`（`models.py`、`health.py`、`playlist_service.py`、`qr_session.py`），统一承载 CLI 与 Web 的歌单富化、时间戳指纹巡检、只读健康体检、四道安全锁写回、快照还原与旧缓存增量补全，彻底消除两端逻辑分叉；
+  2. 将 `web/app.py` 拆为 `state.py` / `schemas.py` / `serializers.py` 与 `routes/{auth,playlists,sort,cache}.py`；
+  3. 将 `web/static/index.html` 拆为 `index.html` + `styles.css` + 6 个浏览器原生 ES 模块（`js/*.js`），继续保持零 npm / 零构建工具链、低内存秒启与 `/static/` `Cache-Control: no-cache`。
+- **被否决方案**：引入 React/Vite/Node 前端构建流水线（对纯本地单机工具过重，破坏“Python 环境直接安装即跑”的简洁体验）。
+
+### ADR-013：网页端内置扫码登录采用后台 `asyncio.Task` 会话管理器
+- **日期 / 会话**：2026-12-10 / Session 4
+- **决策**：新增 `WebQRAuthManager`（`services/qr_session.py`），每次扫码开启独立短生命周期 `qqmusic_api.Client` 与后台轮询任务，前端通过轻量 `GET /api/auth/qr/{session_id}` 毫秒级轮询内存状态；扫码完成后直接加密写入 OS 钥匙串并热刷新 `StudioState` 客户端，浏览器绝不接触原始 `musickey`/Cookie。
+- **依据**：微信通道 `check_qrcode` 是长达 35 秒的阻塞式长轮询，手机 App 通道是异步流生成器；采用后台任务驱动可同时无阻塞支持三通道且随时支持切换标签/关闭弹窗即时取消。
+- **被否决方案**：在 HTTP 轮询接口里直接同步调用 `check_qrcode()`（会导致微信通道阻塞请求 35 秒，且无法适配手机 App 流式通道）。
+
+### ADR-014：降级抓取隔离永久缓存 + 旧缓存按需增量补全 `detected_version`
+- **日期 / 会话**：2026-12-10 / Session 4
+- **决策**：
+  1. `fetch_song_native_features` 区分“官方确无数据”与“核心接口/网络/限流异常”，异常时标记 `fetch_degraded=True`，`SongCacheDB.upsert_native` 及 AI 画像写入默认跳过降级条目，防止瞬时故障永久污染本地缓存；鉴权过期异常立即上抛不吞错；
+  2. 保持 `provider.cache_key` 稳定不强行作废既有缓存，通过 `SongMusicProfile.needs_version_backfill` 精确识别缺少 `detected_version` 的历史条目，提供 Web 一键按钮与 CLI `qmss cache --backfill-versions` 按需增量补全。
+- **被否决方案**：修改 `cache_key` 版本后缀强制全库作废重算（浪费用户额度且无法按需控制）。
+
 ---
 
-*（后续新会话请按 `ADR-012`、`ADR-013`… 顺序在此追加新决策。）*
+*（后续新会话请按 `ADR-015`、`ADR-016`… 顺序在此追加新决策。）*

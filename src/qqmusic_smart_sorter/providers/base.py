@@ -68,12 +68,10 @@ class SongMusicProfile(BaseModel):
 
     @property
     def needs_version_backfill(self) -> bool:
-        """True if this AI profile predates `detected_version` schema support."""
+        """True if this AI profile lacks a populated `detected_version`."""
         if self.provider_tag.startswith("native_only"):
             return False
-        return (not self.detected_version) or (
-            self.profile_schema_version < CURRENT_PROFILE_SCHEMA_VERSION
-        )
+        return not (self.detected_version or "").strip()
 
     def embedding_input_text(self, native: SongNativeFeatures | None = None) -> str:
         """Build a concise, rich musical description string for semantic embedding."""

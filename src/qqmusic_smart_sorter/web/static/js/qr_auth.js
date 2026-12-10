@@ -1,0 +1,213 @@
+/** Built-in browser QR code login modal (WeChat / QQ / Mobile App) & account management. */
+
+import { api, closeModal, escapeHtml, showToast, state } from './api.js';
+
+let _onAuthChanged = null;
+
+export function setAuthChangedHandler(fn) {
+  _onAuthChanged = fn;
+}
+
+export function renderAuthPill(auth) {
+  const authEl = document.getElementById('authPill');
+  if (!authEl) return;
+  if (auth && auth.logged_in) {
+    authEl.className = 'status-chip ok';
+    authEl.title = '点击查看本机加密登录态、切换账号或重新扫码';
+    authEl.innerHTML = `<i class="status-dot"></i>已登录 · ${escapeHtml(auth.login_type_label || 'QQ 音乐')}`;
+  } else {
+    authEl.className = 'status-chip warn';
+    authEl.title = '点击弹出微信 / QQ / App 二维码扫码登录';
+    authEl.innerHTML = '<i class="status-dot"></i>未登录 · 点击扫码登录';
+  }
+}
+
+function renderAccountSummaryCard() {
+  const box = document.getElementById('authAccountCard');
+  const auth = state.status && state.status.auth;
+  if (!box) return;
+  if (auth && auth.logged_in) {
+    box.style.display = 'flex';
+    box.innerHTML = `
+      <div>
+        <div style="font-size:14px;font-weight:800;color:var(--forest);">
+          ● 当前已登录（${escapeHtml(auth.login_type_label || 'QQ 音乐')}）
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+          账号标识：${escapeHtml(auth.encrypt_uin_masked || String(auth.musicid || ''))} ·
+          密钥存储：${escapeHtml(auth.keyring_backend || '系统钥匙串')}
+        </div>
+      </div>
+      <button class="btn sm danger" onclick="logoutAccount()">退出登录</button>
+    `;
+  } else {
+    box.style.display = 'none';
+    box.innerHTML = '';
+  }
+}
+
+function updateQrMethodTabs(method) {
+  state.qrMethod = method;
+  window.__qrRetryMethod = method;
+  for (const m of ['wx', 'qq', 'mobile']) {
+    const btn = document.getElementById(`qrTab_${m}`);
+    if (btn) btn.classList.toggle('active', m === method);
+  }
+}
+
+function setQrStatusUI(status, message, { showRefresh = false } = {}) {
+  const pill = document.getElementById('qrStatusPill');
+  const refreshBtn = document.getElementById('qrRefreshBtn');
+  if (pill) {
+    const cls = status === 'done'
+      ? 'done'
+      : status === 'confirm'
+        ? 'confirm'
+        : (status === 'error' || status === 'refused' || status === 'timeout')
+          ? 'error'
+          : 'scan';
+    pill.className = `qr-status-pill ${cls}`;
+    pill.textContent = message;
+  }
+  if (refreshBtn) {
+    refreshBtn.style.display = showRefresh ? 'inline-flex' : 'none';
+  }
+}
+
+export async function cancelActiveQrSession() {
+  clearInterval(state.qrPollTimer);
+  state.qrPollTimer = null;
+  const sid = state.qrSessionId;
+  state.qrSessionId = null;
+  if (sid) {
+    try {
+      await api(`/api/auth/qr/${encodeURIComponent(sid)}/cancel`, { method: 'POST' });
+    } catch (_) {
+      // Ignore cancellation errors on already-closed sessions
+    }
+  }
+}
+
+export async function openAuthModal({ autoStartQr = null } = {}) {
+  document.getElementById('authModal').style.display = 'flex';
+  renderAccountSummaryCard();
+  const isLoggedIn = Boolean(state.status && state.status.auth && state.status.auth.logged_in);
+  const shouldStart = autoStartQr !== null ? autoStartQr : !isLoggedIn;
+
+  const qrStage = document.getElementById('qrStage');
+  const loggedInPrompt = document.getElementById('qrLoggedInHint');
+  if (shouldStart) {
+    if (loggedInPrompt) loggedInPrompt.style.display = 'none';
+    if (qrStage) qrStage.style.display = 'flex';
+    await startQrLogin(state.qrMethod || 'wx');
+  } else {
+    await cancelActiveQrSession();
+    if (qrStage) qrStage.style.display = 'none';
+    if (loggedInPrompt) loggedInPrompt.style.display = 'flex';
+  }
+}
+
+export async function closeAuthModal() {
+  await cancelActiveQrSession();
+  closeModal('authModal');
+}
+
+export async function startQrLogin(method = 'wx') {
+  const qrStage = document.getElementById('qrStage');
+  const loggedInPrompt = document.getElementById('qrLoggedInHint');
+  if (loggedInPrompt) loggedInPrompt.style.display = 'none';
+  if (qrStage) qrStage.style.display = 'flex';
+
+  updateQrMethodTabs(method);
+  await cancelActiveQrSession();
+
+  const frame = document.getElementById('qrFrame');
+  frame.innerHTML = '<div class="spinner" style="width:28px;height:28px;"></div>';
+  setQrStatusUI('scan', '正在向 QQ 音乐申请登录二维码...', { showRefresh: false });
+
+  try {
+    const data = await api('/api/auth/qr/start', {
+      method: 'POST',
+      body: JSON.stringify({ method }),
+    });
+    state.qrSessionId = data.session_id;
+    frame.innerHTML = `<img src="${data.qr_data_url}" alt="QQ 音乐扫码登录二维码" />`;
+    setQrStatusUI('scan', data.message || '请使用手机扫描二维码', { showRefresh: false });
+
+    state.qrPollTimer = setInterval(() => pollQrStatus(data.session_id), 1200);
+  } catch (err) {
+    frame.innerHTML = '<div style="padding:18px;text-align:center;font-size:12.5px;color:var(--rose);">获取二维码失败</div>';
+    setQrStatusUI('error', err.message, { showRefresh: true });
+  }
+}
+
+async function pollQrStatus(sessionId) {
+  if (state.qrSessionId !== sessionId) return;
+  try {
+    const data = await api(`/api/auth/qr/${encodeURIComponent(sessionId)}`);
+    if (state.qrSessionId !== sessionId) return;
+
+    if (data.status === 'scan') {
+      setQrStatusUI('scan', data.message, { showRefresh: false });
+      return;
+    }
+    if (data.status === 'confirm') {
+      setQrStatusUI('confirm', data.message, { showRefresh: false });
+      return;
+    }
+
+    // Terminal state: stop polling
+    clearInterval(state.qrPollTimer);
+    state.qrPollTimer = null;
+    state.qrSessionId = null;
+
+    if (data.status === 'done') {
+      setQrStatusUI('done', data.message || '登录成功！', { showRefresh: false });
+      if (state.status && data.auth) {
+        state.status.auth = data.auth;
+      }
+      renderAuthPill(data.auth);
+      renderAccountSummaryCard();
+      showToast('扫码登录成功！凭证已安全存入系统钥匙串。');
+      if (typeof _onAuthChanged === 'function') {
+        await _onAuthChanged(true);
+      }
+      setTimeout(() => closeModal('authModal'), 1000);
+      return;
+    }
+
+    setQrStatusUI(
+      data.status === 'cancelled' ? 'scan' : 'error',
+      data.message || '二维码已失效，请点击刷新重试。',
+      { showRefresh: true },
+    );
+  } catch (err) {
+    clearInterval(state.qrPollTimer);
+    state.qrPollTimer = null;
+    state.qrSessionId = null;
+    setQrStatusUI('error', err.message, { showRefresh: true });
+  }
+}
+
+export async function logoutAccount() {
+  if (!confirm('确定要清除本机系统钥匙串中保存的 QQ 音乐登录凭证吗？（不会影响本地歌单与 AI 缓存）')) {
+    return;
+  }
+  await cancelActiveQrSession();
+  try {
+    const res = await api('/api/auth/logout', { method: 'POST' });
+    if (state.status) {
+      state.status.auth = res.auth;
+    }
+    renderAuthPill(res.auth);
+    renderAccountSummaryCard();
+    showToast(res.message || '已退出登录');
+    if (typeof _onAuthChanged === 'function') {
+      await _onAuthChanged(false);
+    }
+    // Smoothly offer fresh QR login right inside the modal
+    await startQrLogin(state.qrMethod || 'wx');
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}

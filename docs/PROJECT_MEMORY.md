@@ -17,30 +17,40 @@
 ```text
 src/qqmusic_smart_sorter/
 ├── config.py              # Pydantic Settings：.env 配置、4种 AIProviderMode、7种 SortMode、device_cache_path
-├── cli.py                 # Typer + Rich 命令行入口 (`qmss`)：login/whoami/logout/check-ai/playlists/sort/compare/diff/cache/snapshots/undo/ui/verify-phase0
-├── workflow.py            # CLI 端业务编排（拉取、缓存命中、对比、预演、安全写回与回滚）
+├── cli.py                 # Typer + Rich 命令行入口 (`qmss`)：login/whoami/logout/check-ai/playlists/sort/compare/health/diff/cache/snapshots/undo/ui/verify-phase0
+├── workflow.py            # CLI 端 Rich 展示编排（核心业务委托给 `services/`）
 ├── phase0.py              # Phase 0 隔离测试歌单协议验真与受护栏清理流程
 ├── auth/
 │   ├── keyring_store.py   # OS 钥匙串加密存储（支持 Windows 2560B 上限 900字符自动分片）
-│   └── qr_login.py        # QQ / 微信 / 手机App 扫码登录与自动续期
+│   └── qr_login.py        # QQ / 微信 / 手机App 扫码登录（跨平台 Win/macOS/Linux 图片打开）与自动续期
 ├── qqmusic/
-│   └── client.py          # SafeQQMusicClient：单线程随机限速、全量分页读取、SeqSonglist 多重集护栏、标签清洗、歌词提取、8类版本识别
+│   └── client.py          # SafeQQMusicClient：单线程随机限速、全量分页读取、SeqSonglist 多重集护栏、防空缓存污染抓取、标签清洗、歌词提取、8类版本识别
 ├── providers/
-│   ├── base.py            # FeatureProvider 抽象基类、SongNativeFeatures、SongMusicProfile
-│   ├── prompts.py         # 乐评人 System Instruction、BatchSongProfilesSchema 结构化输出约束
+│   ├── base.py            # FeatureProvider 抽象基类、SongNativeFeatures（含 fetch_degraded）、SongMusicProfile（含 schema 版本与版本补全判定）
+│   ├── prompts.py         # 乐评人 System Instruction、BatchSongProfilesSchema 结构化输出约束、合法版本集合校验
+│   ├── retry.py           # 共享异步指数退避重试（仅重试 429/5xx/网络瞬断，绝不重试 401/403）
 │   ├── gemini.py          # 默认主力：google-genai（AI Studio / Vertex AI，gemini-4-neon + gemini-embedding-2 @768d，thinking_level=LOW）
-│   ├── openai_compat.py   # OpenAI 兼容端点（DeepSeek / OpenAI / Qwen / Ollama / 本地 Strata）
+│   ├── openai_compat.py   # OpenAI 兼容端点（DeepSeek / OpenAI / Qwen / Ollama / 本地 Strata，含 detected_version 提示与退避重试）
 │   ├── native.py          # 零 API Key 兜底：基于流派先验、BPM、标签与关联歌单启发式画像
 │   └── factory.py         # Provider 工厂
 ├── storage/
-│   ├── cache.py           # SQLite (`data/songs_profile.db`, WAL模式)：5张表实现跨歌单永久特征缓存 + 目录/曲目秒开缓存
+│   ├── cache.py           # SQLite (`data/songs_profile.db`, WAL模式)：5张表实现跨歌单永久特征缓存 + 目录/曲目秒开缓存 + 降级过滤与旧版本扫描
 │   └── snapshots.py       # 写回前自动 JSON 快照存档 (`snapshots/`) 与查询/读取
 ├── sorting/
 │   ├── similarity.py      # 四路融合相似度矩阵 S(i,j) ∈ [0,1] + 同歌手布尔矩阵
 │   └── algorithms.py      # 全部7种确定性全排列算法 + 全模式锁位支持 + 数学不变量断言
+├── services/              # CLI 与 Web 共享核心业务层（单一事实来源）
+│   ├── models.py          # TrackMeta、LoadedPlaylistContext、排序记忆化、歌单防歧义选择器与结果模型
+│   ├── health.py          # 只读歌单健康体检（重复/同名多版本/非原唱/风格离群）
+│   ├── playlist_service.py# 特征富化、时间戳指纹巡检、四道安全锁写回+时间戳回锁、快照还原、旧缓存版本补全
+│   └── qr_session.py      # WebQRAuthManager：异步后台三通道（微信/QQ/App）网页端扫码会话管理
 └── web/
-    ├── app.py             # 仅监听 127.0.0.1 的 FastAPI 后端（常驻长连接、三级缓存、指纹巡检、拖拽重算、歌单体检、快照还原）
-    └── static/index.html  # 零构建单页前端「QQ 音乐智能理歌台」（暖燕麦编辑室风格、SVG 走势图、拖拽微调、已缓存库、体检弹窗）
+    ├── app.py             # 76行轻量化 FastAPI 装配入口（127.0.0.1 专用、静态挂载、no-cache、路由注册与优雅关停）
+    ├── state.py           # StudioState（常驻长连接、三级缓存、钥匙串热切换、QR 会话生命周期）
+    ├── schemas.py         # FastAPI Pydantic 请求模型
+    ├── serializers.py     # 目录与排序预览 JSON 序列化
+    ├── routes/            # 按领域拆分的 4 个路由子模块：auth.py / playlists.py / sort.py / cache.py
+    └── static/            # 零构建模块化前端：index.html + styles.css + js/{api,charts,qr_auth,cache_view,modals,app}.js
 ```
 
 配套脚本与资产：

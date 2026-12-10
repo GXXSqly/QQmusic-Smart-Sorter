@@ -1,0 +1,144 @@
+"""JSON response serializers for the local Studio Web API."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from typing import Any
+
+from ..qqmusic import detect_song_version
+from ..services import MODE_LABELS, LoadedPlaylistContext
+from ..sorting import SortResult
+from ..storage import PlaylistCatalogItem
+
+
+def serialize_catalog_items(
+    catalog: Sequence[PlaylistCatalogItem],
+    tracked_map: dict[int, Any],
+    loaded_dirids: set[int],
+) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for pl in catalog:
+        saved = tracked_map.get(pl.dirid)
+        items.append(
+            {
+                "dirid": pl.dirid,
+                "tid": pl.tid,
+                "title": pl.title,
+                "songnum": pl.songnum,
+                "tracked": saved is not None,
+                "baseline_count": len(saved.song_ids) if saved else None,
+                "baseline_updated_at": saved.updated_at if saved else None,
+                "loaded_in_session": pl.dirid in loaded_dirids,
+            }
+        )
+    return items
+
+
+def serialize_preview(
+    ctx: LoadedPlaylistContext,
+    result: SortResult,
+    *,
+    load_source: str = "memory",
+) -> dict[str, Any]:
+    ordered_tracks = []
+    inserted_set = set(result.inserted_indices)
+    locked_set = set(result.locked_positions.keys())
+
+    for new_pos, orig_idx in enumerate(result.ordered_indices):
+        track = ctx.tracks[orig_idx]
+        native = ctx.natives[orig_idx]
+        prof = ctx.profiles[orig_idx]
+        seam_next = result.seams_after[new_pos] if new_pos < len(result.seams_after) else None
+        singers_list = list(track.singers) or list(native.singers) or ["未知歌手"]
+        ver_code, ver_label = detect_song_version(
+            track.title,
+            subtitle=track.subtitle or native.subtitle,
+            album=track.album or native.album,
+            singers=singers_list,
+            is_original=track.ov if track.ov is not None else native.is_original,
+            ai_detected_version=prof.detected_version,
+        )
+        cover = track.cover_url or native.cover_url
+        ordered_tracks.append(
+            {
+                "new_pos": new_pos + 1,
+                "orig_index": orig_idx,
+                "orig_pos": orig_idx + 1,
+                "song_id": track.song_id,
+                "song_type": track.song_type,
+                "title": track.title,
+                "subtitle": track.subtitle or native.subtitle,
+                "singers": singers_list,
+                "album": track.album or native.album,
+                "cover_url": cover,
+                "version_type": ver_code,
+                "version_label": ver_label,
+                "bpm": native.bpm,
+                "language": native.language,
+                "pub_time": native.pub_time,
+                "primary_genre": prof.primary_genre,
+                "sub_genre": prof.sub_genre,
+                "instrumentation": prof.instrumentation,
+                "energy": prof.energy,
+                "valence": prof.valence,
+                "tempo_feel": prof.tempo_feel,
+                "acousticness": prof.acousticness,
+                "vibe_summary": prof.vibe_summary,
+                "block_label": (
+                    result.block_labels[new_pos] if result.block_labels is not None else None
+                ),
+                "is_locked": orig_idx in locked_set,
+                "is_inserted": orig_idx in inserted_set,
+                "seam_to_next": seam_next,
+            }
+        )
+
+    before_energies = [round(p.energy, 2) for p in ctx.profiles]
+    after_energies = [round(ctx.profiles[i].energy, 2) for i in result.ordered_indices]
+    before_valences = [round(p.valence, 2) for p in ctx.profiles]
+    after_valences = [round(ctx.profiles[i].valence, 2) for i in result.ordered_indices]
+
+    mosaic_covers: list[str] = []
+    seen_covers: set[str] = set()
+    for t in ordered_tracks:
+        url = t["cover_url"]
+        if url and url not in seen_covers:
+            seen_covers.add(url)
+            mosaic_covers.append(url)
+            if len(mosaic_covers) >= 4:
+                break
+
+    return {
+        "dirid": ctx.dirid,
+        "tid": ctx.tid,
+        "title": ctx.title,
+        "count": len(ctx.tracks),
+        "declared_total": ctx.declared_total,
+        "mosaic_covers": mosaic_covers,
+        "mode": result.mode.value,
+        "mode_label": MODE_LABELS.get(result.mode, result.mode.value),
+        "is_custom_order": False,
+        "provider_key": ctx.provider_key,
+        "load_source": load_source,
+        "cached_at": ctx.cached_at,
+        "native_cache_hits": ctx.native_cache_hits,
+        "ai_cache_hits": ctx.ai_cache_hits,
+        "degraded_native_count": ctx.degraded_native_count,
+        "score_before": round(result.score_before, 4),
+        "score_after": round(result.score_after, 4),
+        "min_seam_before": round(result.min_seam_before, 4),
+        "min_seam_after": round(result.min_seam_after, 4),
+        "seams_before": result.seams_before,
+        "seams_after": result.seams_after,
+        "before_energies": before_energies,
+        "after_energies": after_energies,
+        "before_valences": before_valences,
+        "after_valences": after_valences,
+        "ordered_indices": result.ordered_indices,
+        "locked_positions": result.locked_positions,
+        "inserted_count": len(result.inserted_indices),
+        "added_since_baseline": ctx.added_since_baseline,
+        "removed_since_baseline": ctx.removed_since_baseline,
+        "has_baseline": ctx.anchor_song_ids is not None,
+        "tracks": ordered_tracks,
+    }

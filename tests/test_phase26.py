@@ -385,7 +385,11 @@ def test_legacy_cache_version_backfill_endpoint(tmp_path: Path, monkeypatch: pyt
             ]
 
     monkeypatch.setattr(
-        "qqmusic_smart_sorter.web.app.create_provider",
+        "qqmusic_smart_sorter.services.playlist_service.create_provider",
+        lambda _cfg, override_mode=None: _FakeBackfillProvider(),
+    )
+    monkeypatch.setattr(
+        "qqmusic_smart_sorter.web.routes.cache.create_provider",
         lambda _cfg, override_mode=None: _FakeBackfillProvider(),
     )
 
@@ -575,11 +579,11 @@ def test_web_diff_fingerprint_skip_apply_latch_and_undo_allow_diff(
     _seed_playlist_db(db_path, fake_cloud, with_baseline=True)
 
     monkeypatch.setattr(
-        "qqmusic_smart_sorter.web.app.SafeQQMusicClient",
+        "qqmusic_smart_sorter.web.state.SafeQQMusicClient",
         lambda *_args, **_kwargs: fake_cloud,
     )
     monkeypatch.setattr(
-        "qqmusic_smart_sorter.web.app.KeyringCredentialStore.load",
+        "qqmusic_smart_sorter.web.state.KeyringCredentialStore.load",
         lambda _self: Credential(musicid=12345, musickey="Q_H_L_dummy"),
     )
 

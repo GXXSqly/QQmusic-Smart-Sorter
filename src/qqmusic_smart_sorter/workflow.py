@@ -1,13 +1,11 @@
-"""End-to-end Phase 1 workflows: playlist listing, cached enrichment, sorting, safe apply & undo."""
+"""CLI workflows backed by the shared `services/` layer (Rich terminal presentation)."""
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import Sequence
 
 from qqmusic_api import Credential
 from qqmusic_api.models.base import Song
-from qqmusic_api.models.user import UserPlaylistSummary
 from rich.console import Console
 from rich.panel import Panel
 from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
@@ -17,28 +15,23 @@ from .auth import KeyringCredentialStore, load_or_refresh_credential
 from .config import AIProviderMode, Settings, SortMode
 from .providers import SongMusicProfile, SongNativeFeatures, create_provider
 from .qqmusic import SafeQQMusicClient
-from .sorting import SortResult, compute_fusion_similarity_matrix, sort_playlist
-from .storage import PlaylistSnapshot, SnapshotManager, SnapshotSongEntry, SongCacheDB
-
-FULL_COMPARE_MODES: tuple[SortMode, ...] = (
-    SortMode.SMOOTH_FLOW,
-    SortMode.STYLE_BLOCKS,
-    SortMode.MOOD_ARC,
-    SortMode.ACTIVE_TO_CALM,
-    SortMode.CALM_TO_ACTIVE,
-    SortMode.SMART_SHUFFLE,
+from .services import (
+    FULL_COMPARE_MODES,
+    MODE_LABELS,
+    TrackMeta,
+    analyze_playlist_health,
+    apply_playlist_order_safe,
+    compute_undo_restore_pairs,
+    enrich_playlist_tracks,
+    patrol_playlists_diff,
+    select_playlist,
+    undo_snapshot_safe,
 )
+from .sorting import SortResult, compute_fusion_similarity_matrix, sort_playlist
+from .storage import PlaylistSnapshot, SnapshotManager, SongCacheDB
 
-MODE_LABELS: dict[SortMode, str] = {
-    SortMode.SMOOTH_FLOW: "丝滑渐变流 (Smooth Flow)",
-    SortMode.STYLE_BLOCKS: "曲风分块聚类 (Style Blocks)",
-    SortMode.MOOD_ARC: "情绪起伏曲线 (Mood Arc)",
-    SortMode.ACTIVE_TO_CALM: "由动入静 (Active to Calm)",
-    SortMode.CALM_TO_ACTIVE: "由静入动 (Calm to Active)",
-    SortMode.SMART_SHUFFLE: "智能防腻洗牌 (Smart Shuffle)",
-    SortMode.INCREMENTAL_INSERT: "增量精准插空 (Incremental Insert)",
-}
-
+# Keep backwards-compatible alias for existing tests and callers
+_select_playlist = select_playlist
 _SPARK_CHARS = "▁▂▃▄▅▆▇█"
 
 
@@ -76,16 +69,6 @@ def _format_singers(song: Song) -> str:
     return "/".join(s.name for s in song.singer if s.name) or "未知歌手"
 
 
-def _song_to_snapshot_entry(song: Song) -> SnapshotSongEntry:
-    return SnapshotSongEntry(
-        song_id=song.id,
-        song_type=song.type,
-        song_mid=song.mid,
-        title=song.name,
-        singers=[s.name for s in song.singer if s.name],
-    )
-
-
 async def _require_credential(settings: Settings, console: Console) -> Credential:
     store = KeyringCredentialStore(
         service_name=settings.keyring_service_name,
@@ -97,59 +80,8 @@ async def _require_credential(settings: Settings, console: Console) -> Credentia
         on_status=console.print,
     )
     if cred is None:
-        raise RuntimeError("未检测到有效本机登录态，请先运行 `qmss login --method wx`（或 qq/mobile）。")
+        raise RuntimeError("未检测到有效本机登录态，请先运行 `qmss login --method wx`（或在网页端点击扫码登录）。")
     return cred
-
-
-def _select_playlist(
-    playlists: Sequence[UserPlaylistSummary],
-    selector: str,
-) -> UserPlaylistSummary:
-    needle = selector.strip()
-    if not needle:
-        raise ValueError("请指定歌单名称或 dirid（可先运行 `qmss playlists` 查看）。")
-
-    # Explicit dirid prefix: `dir:54` or `#54`
-    if needle.lower().startswith("dir:") or needle.startswith("#"):
-        raw_id = needle[4:] if needle.lower().startswith("dir:") else needle[1:]
-        if not raw_id.strip().isdigit():
-            raise ValueError(f"无效的 dirid 指定格式：'{selector}'，示例：`dir:54`。")
-        target_dirid = int(raw_id.strip())
-        for pl in playlists:
-            if pl.dirid == target_dirid:
-                return pl
-        raise ValueError(f"未找到 dirid={target_dirid} 的自建歌单。")
-
-    # Purely numeric input: guard against collision between a playlist's dirid and another playlist's numeric title
-    if needle.isdigit():
-        num = int(needle)
-        by_id = [pl for pl in playlists if pl.dirid == num or pl.id == num]
-        by_title = [pl for pl in playlists if pl.title.strip() == needle]
-        combined = {pl.dirid: pl for pl in [*by_id, *by_title]}
-        if len(combined) == 1:
-            return next(iter(combined.values()))
-        if len(combined) > 1:
-            options = " | ".join(
-                f"歌单「{p.title}」(请用 dir:{p.dirid})" for p in combined.values()
-            )
-            raise ValueError(
-                f"输入 '{selector}' 同时命中了 dirid 与歌单名称，为防误操作已中止！请改用精确指定：{options}"
-            )
-
-    # Exact title match (case-insensitive)
-    exact = [pl for pl in playlists if pl.title.strip().lower() == needle.lower()]
-    if len(exact) == 1:
-        return exact[0]
-
-    # Substring match
-    partial = [pl for pl in playlists if needle.lower() in pl.title.strip().lower()]
-    if len(partial) == 1:
-        return partial[0]
-    if len(partial) > 1:
-        names = "、".join(f"「{p.title}」(dir:{p.dirid})" for p in partial[:6])
-        raise ValueError(f"关键词 '{selector}' 匹配到多个歌单：{names}，请改用 `dir:<dirid>` 精确指定。")
-
-    raise ValueError(f"未找到匹配 '{selector}' 的自建歌单，请先运行 `qmss playlists` 查看列表。")
 
 
 async def list_playlists_workflow(settings: Settings, *, console: Console) -> None:
@@ -165,7 +97,11 @@ async def list_playlists_workflow(settings: Settings, *, console: Console) -> No
     ) as client:
         playlists = await client.list_created_playlists()
 
+    valid_pls = [pl for pl in playlists if not pl.invalid]
     with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+        db.save_playlist_catalog(
+            [(pl.dirid, pl.id, pl.title, pl.songnum, pl.update_time) for pl in valid_pls]
+        )
         cache_stats = db.stats()
         table = Table(title="你的 QQ 音乐自建歌单（只读巡检）", show_lines=False)
         table.add_column("dirid", style="cyan", justify="right", width=6)
@@ -174,9 +110,7 @@ async def list_playlists_workflow(settings: Settings, *, console: Console) -> No
         table.add_column("tid", style="dim", justify="right", width=12)
         table.add_column("上次同步基线", style="dim", max_width=22)
 
-        for pl in playlists:
-            if pl.invalid:
-                continue
+        for pl in valid_pls:
             saved = db.get_playlist_state(pl.dirid)
             baseline = (
                 f"{len(saved.song_ids)} 首 ({saved.updated_at[:10]})"
@@ -225,6 +159,7 @@ async def check_ai_workflow(
     table.add_row("Provider Key", provider.cache_key)
     table.add_row("主流派 / 细分风格", f"{prof.primary_genre} / {prof.sub_genre}")
     table.add_row("编曲质感", prof.instrumentation)
+    table.add_row("版本识别", prof.detected_version or "(原生规则判定)")
     table.add_row(
         "四维评分 (0-10)",
         f"能量 {prof.energy:.1f} | 情绪 {prof.valence:.1f} | 速度感 {prof.tempo_feel:.1f} | 原声度 {prof.acousticness:.1f}",
@@ -317,6 +252,55 @@ def _render_sort_preview(
     console.print(table)
 
 
+async def _enrich_with_rich_progress(
+    *,
+    client: SafeQQMusicClient,
+    songs: Sequence[Song],
+    tracks: Sequence[TrackMeta],
+    db: SongCacheDB,
+    provider,
+    refresh_native: bool,
+    refresh_ai: bool,
+    include_lyric: bool,
+    console: Console,
+) -> tuple[list[SongNativeFeatures], list[SongMusicProfile], int, int, int]:
+    with Progress(
+        SpinnerColumn(),
+        TextColumn("[progress.description]{task.description}"),
+        BarColumn(),
+        TaskProgressColumn(),
+        console=console,
+        transient=True,
+    ) as progress:
+        native_task: int | None = None
+        ai_announced = False
+
+        def _on_progress(stage: str, current: int, total: int, message: str) -> None:
+            nonlocal native_task, ai_announced
+            if stage == "fetching_native":
+                if native_task is None:
+                    native_task = progress.add_task("拉取 QQ 音乐原生信号", total=total)
+                progress.update(native_task, completed=current, description=message)
+            elif stage == "analyzing_ai" and not ai_announced:
+                ai_announced = True
+                console.print(f"[cyan]{message}[/cyan]")
+
+        return await enrich_playlist_tracks(
+            songs=songs,
+            tracks=tracks,
+            db=db,
+            provider=provider,
+            fetch_native_fn=lambda s: client.fetch_song_native_features(
+                s,
+                include_related_playlists=True,
+                include_lyric=include_lyric,
+            ),
+            refresh_native=refresh_native,
+            refresh_ai=refresh_ai,
+            on_progress=_on_progress,
+        )
+
+
 async def sort_playlist_workflow(
     settings: Settings,
     *,
@@ -332,7 +316,7 @@ async def sort_playlist_workflow(
     include_lyric: bool = True,
     console: Console,
 ) -> SortResult:
-    """Full Phase 1 sort pipeline: fetch -> cached native/AI enrichment -> sort -> dry-run/apply."""
+    """Full sort pipeline backed by shared `services/`: fetch -> cache/enrich -> sort -> dry-run/apply."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
     provider = create_provider(settings, override_mode=override_provider)
@@ -344,7 +328,7 @@ async def sort_playlist_workflow(
         device_path=settings.device_cache_path,
     ) as client:
         playlists = await client.list_created_playlists()
-        target_pl = _select_playlist(playlists, playlist_selector)
+        target_pl = select_playlist(playlists, playlist_selector)
         console.print(
             f"已定位目标歌单：[bold cyan]{target_pl.title}[/bold cyan] "
             f"(dirid={target_pl.dirid}, tid={target_pl.id}, 宣称曲目数={target_pl.songnum})"
@@ -365,81 +349,41 @@ async def sort_playlist_workflow(
             if apply:
                 raise RuntimeError("曲目总数校验未通过，已中止 --apply 写回以保护歌单完整。")
 
-        song_ids = [s.id for s in songs]
+        tracks = [TrackMeta.from_song(s) for s in songs]
 
         with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            # 1) Native features (SQLite global cache)
-            native_map = {} if refresh_native else db.get_native_map(song_ids)
-            missing_native_songs = [s for s in songs if s.id not in native_map]
-            native_cache_hits = len(songs) - len(missing_native_songs)
+            db.save_playlist_tracks_cache(
+                dirid=target_pl.dirid,
+                tid=target_pl.id,
+                title=target_pl.title,
+                declared_total=detail_resp.total,
+                tracks=[t.to_dict() for t in tracks],
+                cloud_update_time=target_pl.update_time,
+            )
 
-            if missing_native_songs:
+            (
+                ordered_natives,
+                ordered_profiles,
+                native_cache_hits,
+                ai_cache_hits,
+                degraded_count,
+            ) = await _enrich_with_rich_progress(
+                client=client,
+                songs=songs,
+                tracks=tracks,
+                db=db,
+                provider=provider,
+                refresh_native=refresh_native,
+                refresh_ai=refresh_ai,
+                include_lyric=include_lyric,
+                console=console,
+            )
+            if degraded_count > 0:
                 console.print(
-                    f"本地缓存命中 {native_cache_hits}/{len(songs)} 首，"
-                    f"正在限速拉取剩余 {len(missing_native_songs)} 首歌曲的原生信号（每首歌终身只查一次）..."
+                    f"[yellow]⚠ 有 {degraded_count} 首歌曲的原生信号抓取遇到瞬时网络/限流异常，"
+                    "已跳过写入永久缓存，下次运行时将自动重试补齐。[/yellow]"
                 )
-                with Progress(
-                    SpinnerColumn(),
-                    TextColumn("[progress.description]{task.description}"),
-                    BarColumn(),
-                    TaskProgressColumn(),
-                    console=console,
-                ) as progress:
-                    task_id = progress.add_task("拉取 QQ 音乐原生信号", total=len(missing_native_songs))
-                    fetched_batch: list[SongNativeFeatures] = []
-                    degraded_native_count = 0
-                    for s in missing_native_songs:
-                        feat = await client.fetch_song_native_features(
-                            s,
-                            include_related_playlists=True,
-                            include_lyric=include_lyric,
-                        )
-                        native_map[s.id] = feat
-                        if feat.fetch_degraded:
-                            degraded_native_count += 1
-                        else:
-                            fetched_batch.append(feat)
-                        # Persist incrementally every 5 tracks so interrupted runs never lose work
-                        if len(fetched_batch) >= 5:
-                            db.upsert_native(fetched_batch)
-                            fetched_batch.clear()
-                        progress.advance(task_id)
-                    if fetched_batch:
-                        db.upsert_native(fetched_batch)
-                    if degraded_native_count > 0:
-                        console.print(
-                            f"[yellow]⚠ 有 {degraded_native_count} 首歌曲的原生信号抓取遇到瞬时网络/限流异常，"
-                            "已跳过写入永久缓存，下次运行时将自动重试补齐。[/yellow]"
-                        )
 
-            ordered_natives = [native_map[s.id] for s in songs]
-
-            # 2) AI / Native music profiles + semantic embeddings (SQLite cached by provider_key)
-            provider_key = provider.cache_key
-            profile_map = {} if refresh_ai else db.get_profile_map(song_ids, provider_key)
-            missing_ai_natives = [
-                native_map[sid]
-                for sid in dict.fromkeys(song_ids)
-                if sid not in profile_map
-            ]
-            ai_cache_hits = len(songs) - len(missing_ai_natives)
-
-            if missing_ai_natives:
-                console.print(
-                    f"正在调用 [bold cyan]{provider_key}[/bold cyan] 为 {len(missing_ai_natives)} 首未缓存歌曲"
-                    "生成结构化音乐画像与语义向量（脱敏文本元数据，绝不发送 Cookie）..."
-                )
-                new_profiles = await provider.enrich_profiles(missing_ai_natives)
-                cacheable_profiles = [
-                    p for p in new_profiles if not native_map[p.song_id].fetch_degraded
-                ]
-                db.upsert_profiles(cacheable_profiles, provider_key)
-                for prof in new_profiles:
-                    profile_map[prof.song_id] = prof
-
-            ordered_profiles = [profile_map[s.id] for s in songs]
-
-            # 3) Resolve historical baseline for incremental_insert if needed
             anchor_song_ids: list[int] | None = None
             if mode == SortMode.INCREMENTAL_INSERT and new_top_count == 0:
                 last_state = db.get_playlist_state(target_pl.dirid)
@@ -451,7 +395,6 @@ async def sort_playlist_workflow(
                         "请追加 `--new-count K`，或先使用 `smooth_flow` 等模式完成首次排序。[/yellow]"
                     )
 
-            # 4) Deterministic local mathematical sort
             locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
             result = sort_playlist(
                 ordered_natives,
@@ -470,14 +413,11 @@ async def sort_playlist_workflow(
                 natives=ordered_natives,
                 profiles=ordered_profiles,
                 result=result,
-                provider_key=provider_key,
+                provider_key=provider.cache_key,
                 native_cache_hits=native_cache_hits,
                 ai_cache_hits=ai_cache_hits,
                 console=console,
             )
-
-            reordered_songs = [songs[i] for i in result.ordered_indices]
-            changed = [s.id for s in reordered_songs] != [s.id for s in songs]
 
             if not apply:
                 console.print(
@@ -491,72 +431,41 @@ async def sort_playlist_workflow(
                 )
                 return result
 
-            if not changed:
-                console.print("[green]歌单当前顺序与计算结果完全一致，无需调用云端写接口。[/green]")
-                db.save_playlist_state(
-                    dirid=target_pl.dirid,
-                    tid=target_pl.id,
-                    title=target_pl.title,
-                    song_ids=[s.id for s in songs],
-                )
-                return result
-
-            # 5) Mandatory Safety Guardrails before write-back
-            snap_mgr = SnapshotManager(settings.snapshot_dir)
-            snapshot, snap_path = snap_mgr.create_snapshot(
+            reordered_tracks = [tracks[i] for i in result.ordered_indices]
+            outcome = await apply_playlist_order_safe(
+                client=client,
+                db=db,
+                snapshot_dir=settings.snapshot_dir,
                 dirid=target_pl.dirid,
                 tid=target_pl.id,
-                playlist_title=target_pl.title,
-                mode=mode.value,
-                provider_key=provider_key,
-                before_songs=[_song_to_snapshot_entry(s) for s in songs],
-                after_songs=[_song_to_snapshot_entry(s) for s in reordered_songs],
+                title=target_pl.title,
+                mode_value=mode.value,
+                provider_key=provider.cache_key,
+                target_tracks=reordered_tracks,
                 score_before=result.score_before,
                 score_after=result.score_after,
+                known_cloud_update_time=target_pl.update_time,
             )
-            console.print(f"[green]已自动保存原始顺序快照：[/green]{snap_path}")
 
-            current_pairs = [(s.id, s.type) for s in songs]
-            target_pairs = [(s.id, s.type) for s in reordered_songs]
-            ok = await client.reorder_songs_safe(
-                dirid=target_pl.dirid,
-                tid=target_pl.id,
-                current_songs=current_pairs,
-                target_songs=target_pairs,
-            )
-            if not ok:
-                raise RuntimeError(
-                    f"SeqSonglist 返回 False，云端未确认重排成功（快照已保留：{snapshot.snapshot_id}）。"
-                )
+            if outcome.snapshot_path:
+                console.print(f"[green]已自动保存原始顺序快照：[/green]{outcome.snapshot_path}")
 
-            # 6) Cloud read-back verification
-            await asyncio.sleep(1.5)
-            _, verified_songs = await client.get_playlist_all_songs(
-                songlist_id=target_pl.id,
-                dirid=target_pl.dirid,
-            )
-            expected_ids = [s.id for s in reordered_songs]
-            actual_ids = [s.id for s in verified_songs]
-            if actual_ids != expected_ids:
-                console.print(
-                    "[bold red]⚠ 云端回读顺序与期望存在差异！[/bold red]"
-                    f"（如需还原，请立即运行：`qmss undo {snapshot.snapshot_id} --apply`）"
-                )
-            else:
-                db.save_playlist_state(
-                    dirid=target_pl.dirid,
-                    tid=target_pl.id,
-                    title=target_pl.title,
-                    song_ids=actual_ids,
-                )
+            if not outcome.changed:
+                console.print(f"[green]{outcome.message}[/green]")
+            elif outcome.ok:
                 console.print(
                     Panel.fit(
-                        f"[bold green]✅ 云端原地重排同步成功并回读验证一致（{len(actual_ids)}/{len(expected_ids)}）！[/bold green]\n"
+                        f"[bold green]✅ {outcome.message}[/bold green]\n"
                         f"• 手机/电脑 QQ 音乐官方 App 刷新歌单「{target_pl.title}」即可生效。\n"
                         f"• 如需随时一键恢复原顺序，执行：\n"
-                        f"  [bold].\\.venv\\Scripts\\qmss.exe undo {snapshot.snapshot_id} --apply[/bold]",
+                        f"  [bold].\\.venv\\Scripts\\qmss.exe undo {outcome.snapshot_id} --apply[/bold]",
                         border_style="green",
                     )
+                )
+            else:
+                console.print(
+                    f"[bold red]⚠ {outcome.message}[/bold red]"
+                    f"（如需还原，请立即运行：`qmss undo {outcome.snapshot_id} --apply`）"
                 )
 
             return result
@@ -607,7 +516,7 @@ async def undo_snapshot_workflow(
     allow_diff: bool = False,
     console: Console,
 ) -> bool:
-    """Restore a playlist to its exact pre-sort order from a saved JSON snapshot."""
+    """Restore a playlist to its exact pre-sort order via shared `services/`."""
     mgr = SnapshotManager(settings.snapshot_dir)
     snapshot = mgr.load_snapshot(snapshot_id)
     cred = await _require_credential(settings, console)
@@ -618,102 +527,50 @@ async def undo_snapshot_workflow(
         delay_max=settings.request_delay_max,
         device_path=settings.device_cache_path,
     ) as client:
-        _, current_songs = await client.get_playlist_all_songs(
-            songlist_id=snapshot.tid,
-            dirid=snapshot.dirid,
-        )
-        current_pairs = [(s.id, s.type) for s in current_songs]
-        snap_pairs = [e.as_pair() for e in snapshot.before_songs]
-
-        current_by_id: dict[int, list[Song]] = {}
-        for s in current_songs:
-            current_by_id.setdefault(s.id, []).append(s)
-
-        if sorted(current_pairs) == sorted(snap_pairs):
-            restore_pairs = snap_pairs
-            diff_note = "云端曲目集合与快照 100% 一致，可无损恢复原顺序。"
-        else:
-            snap_id_set = {e.song_id for e in snapshot.before_songs}
-            cur_id_set = {s.id for s in current_songs}
-            added_cnt = len(cur_id_set - snap_id_set)
-            removed_cnt = len(snap_id_set - cur_id_set)
-            if not allow_diff:
-                raise RuntimeError(
-                    f"自快照创建以来，歌单曲目已发生增删（新增 {added_cnt} 首、移除 {removed_cnt} 首）。"
-                    "为避免异常，已中止自动回滚；若确认仅恢复尚存老歌顺序并保留新歌在顶部，请追加 `--allow-diff`。"
-                )
-            # Keep newly added songs at top, then restore surviving snapshot tracks in exact order
-            used_ids: dict[int, int] = {}
-            restored_surviving: list[tuple[int, int]] = []
-            for entry in snapshot.before_songs:
-                matches = current_by_id.get(entry.song_id, [])
-                used = used_ids.get(entry.song_id, 0)
-                if used < len(matches):
-                    s = matches[used]
-                    restored_surviving.append((s.id, s.type))
-                    used_ids[entry.song_id] = used + 1
-
-            added_pairs: list[tuple[int, int]] = []
-            for s in current_songs:
-                used = used_ids.get(s.id, 0)
-                if used > 0:
-                    used_ids[s.id] = used - 1
-                else:
-                    added_pairs.append((s.id, s.type))
-
-            restore_pairs = added_pairs + restored_surviving
-            diff_note = (
-                f"已启用 --allow-diff：保留 {len(added_pairs)} 首新增曲目在顶部，"
-                f"按快照恢复其余 {len(restored_surviving)} 首曲目顺序。"
-            )
-
-        console.print(
-            Panel.fit(
-                f"[bold cyan]回滚目标快照：{snapshot.snapshot_id}[/bold cyan]\n"
-                f"• 歌单：{snapshot.playlist_title} (dirid={snapshot.dirid}, tid={snapshot.tid})\n"
-                f"• 快照时间：{snapshot.created_at}（原排序模式：{snapshot.mode}）\n"
-                f"• 校验状态：{diff_note}",
-                border_style="cyan",
-            )
-        )
-
         if not apply:
+            _, current_songs = await client.get_playlist_all_songs(
+                songlist_id=snapshot.tid,
+                dirid=snapshot.dirid,
+            )
+            _, diff_note = compute_undo_restore_pairs(
+                current_songs,
+                snapshot,
+                allow_diff=allow_diff,
+            )
+            console.print(
+                Panel.fit(
+                    f"[bold cyan]回滚目标快照：{snapshot.snapshot_id}[/bold cyan]\n"
+                    f"• 歌单：{snapshot.playlist_title} (dirid={snapshot.dirid}, tid={snapshot.tid})\n"
+                    f"• 快照时间：{snapshot.created_at}（原排序模式：{snapshot.mode}）\n"
+                    f"• 校验状态：{diff_note}",
+                    border_style="cyan",
+                )
+            )
             console.print(
                 "[yellow]当前为 --dry-run 预演，未修改云端。确认回滚请追加 `--apply`：[/yellow]\n"
                 f"  [bold].\\.venv\\Scripts\\qmss.exe undo {snapshot.snapshot_id} --apply[/bold]"
             )
             return True
 
-        ok = await client.reorder_songs_safe(
-            dirid=snapshot.dirid,
-            tid=snapshot.tid,
-            current_songs=current_pairs,
-            target_songs=restore_pairs,
-        )
-        if not ok:
-            raise RuntimeError("SeqSonglist 回滚返回 False。")
-
-        await asyncio.sleep(1.5)
-        _, verified_songs = await client.get_playlist_all_songs(
-            songlist_id=snapshot.tid,
-            dirid=snapshot.dirid,
-        )
-        actual_ids = [s.id for s in verified_songs]
-        expected_ids = [pair[0] for pair in restore_pairs]
-        if actual_ids == expected_ids:
-            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-                db.save_playlist_state(
-                    dirid=snapshot.dirid,
-                    tid=snapshot.tid,
-                    title=snapshot.playlist_title,
-                    song_ids=actual_ids,
-                )
-            console.print(
-                f"[bold green]✅ 已成功还原歌单「{snapshot.playlist_title}」至快照顺序并回读验证一致！[/bold green]"
+        with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+            outcome = await undo_snapshot_safe(
+                client=client,
+                db=db,
+                snapshot=snapshot,
+                allow_diff=allow_diff,
             )
+        console.print(
+            Panel.fit(
+                f"[bold cyan]回滚目标快照：{snapshot.snapshot_id}[/bold cyan]\n"
+                f"• 歌单：{snapshot.playlist_title} (dirid={snapshot.dirid}, tid={snapshot.tid})\n"
+                f"• 校验状态：{outcome.diff_note}",
+                border_style="cyan",
+            )
+        )
+        if outcome.ok:
+            console.print(f"[bold green]✅ {outcome.message}[/bold green]")
             return True
-
-        console.print("[bold red]⚠ 回滚后云端回读顺序未完全匹配，请在 App 中核查。[/bold red]")
+        console.print(f"[bold red]⚠ {outcome.message}[/bold red]")
         return False
 
 
@@ -739,47 +596,34 @@ async def compare_playlist_workflow(
         device_path=settings.device_cache_path,
     ) as client:
         playlists = await client.list_created_playlists()
-        target_pl = _select_playlist(playlists, playlist_selector)
-        _, songs = await client.get_playlist_all_songs(songlist_id=target_pl.id, dirid=target_pl.dirid)
+        target_pl = select_playlist(playlists, playlist_selector)
+        detail_resp, songs = await client.get_playlist_all_songs(
+            songlist_id=target_pl.id, dirid=target_pl.dirid
+        )
         if not songs:
             raise RuntimeError("该歌单目前为空，无法对比排序模式。")
 
-        song_ids = [s.id for s in songs]
+        tracks = [TrackMeta.from_song(s) for s in songs]
         with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            native_map = db.get_native_map(song_ids)
-            missing_native = [s for s in songs if s.id not in native_map]
-            if missing_native:
-                console.print(f"首次拉取 {len(missing_native)} 首未缓存歌曲的原生信号...")
-                fetched: list[SongNativeFeatures] = []
-                for s in missing_native:
-                    feat = await client.fetch_song_native_features(
-                        s,
-                        include_related_playlists=True,
-                        include_lyric=include_lyric,
-                    )
-                    native_map[s.id] = feat
-                    fetched.append(feat)
-                db.upsert_native(fetched)
-
-            ordered_natives = [native_map[s.id] for s in songs]
-            provider_key = provider.cache_key
-            profile_map = db.get_profile_map(song_ids, provider_key)
-            missing_ai = [
-                native_map[sid]
-                for sid in dict.fromkeys(song_ids)
-                if sid not in profile_map
-            ]
-            if missing_ai:
-                console.print(f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌曲生成画像...")
-                new_profiles = await provider.enrich_profiles(missing_ai)
-                cacheable_profiles = [
-                    p for p in new_profiles if not native_map[p.song_id].fetch_degraded
-                ]
-                db.upsert_profiles(cacheable_profiles, provider_key)
-                for p in new_profiles:
-                    profile_map[p.song_id] = p
-
-            ordered_profiles = [profile_map[s.id] for s in songs]
+            db.save_playlist_tracks_cache(
+                dirid=target_pl.dirid,
+                tid=target_pl.id,
+                title=target_pl.title,
+                declared_total=detail_resp.total,
+                tracks=[t.to_dict() for t in tracks],
+                cloud_update_time=target_pl.update_time,
+            )
+            ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
+                client=client,
+                songs=songs,
+                tracks=tracks,
+                db=db,
+                provider=provider,
+                refresh_native=False,
+                refresh_ai=False,
+                include_lyric=include_lyric,
+                console=console,
+            )
 
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
     locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
@@ -839,18 +683,17 @@ async def compare_playlist_workflow(
     return results
 
 
-async def diff_playlists_workflow(
+async def health_playlist_workflow(
     settings: Settings,
     *,
-    show_all: bool = False,
+    playlist_selector: str,
+    override_provider: AIProviderMode | None = None,
     console: Console,
-) -> list[dict[str, object]]:
-    """Patrol tracked playlists against QQ Music cloud and report additions/deletions."""
+) -> dict[str, object]:
+    """Read-only CLI playlist health check powered by shared `services.analyze_playlist_health`."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
-
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-        tracked = db.list_playlist_states()
+    provider = create_provider(settings, override_mode=override_provider)
 
     async with SafeQQMusicClient(
         cred,
@@ -859,79 +702,206 @@ async def diff_playlists_workflow(
         device_path=settings.device_cache_path,
     ) as client:
         playlists = await client.list_created_playlists()
-        pl_by_dirid = {pl.dirid: pl for pl in playlists if not pl.invalid}
+        target_pl = select_playlist(playlists, playlist_selector)
+        detail_resp, songs = await client.get_playlist_all_songs(
+            songlist_id=target_pl.id, dirid=target_pl.dirid
+        )
+        if not songs:
+            raise RuntimeError("该歌单目前为空，无法体检。")
 
-        report_rows: list[dict[str, object]] = []
+        tracks = [TrackMeta.from_song(s) for s in songs]
+        with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+            db.save_playlist_tracks_cache(
+                dirid=target_pl.dirid,
+                tid=target_pl.id,
+                title=target_pl.title,
+                declared_total=detail_resp.total,
+                tracks=[t.to_dict() for t in tracks],
+                cloud_update_time=target_pl.update_time,
+            )
+            ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
+                client=client,
+                songs=songs,
+                tracks=tracks,
+                db=db,
+                provider=provider,
+                refresh_native=False,
+                refresh_ai=False,
+                include_lyric=True,
+                console=console,
+            )
+
+    sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
+    report = analyze_playlist_health(
+        dirid=target_pl.dirid,
+        title=target_pl.title,
+        tracks=tracks,
+        natives=ordered_natives,
+        profiles=ordered_profiles,
+        sim=sim,
+    )
+
+    grade_color = "green" if report["health_grade"] == "非常健康" else "yellow"
+    console.print(
+        Panel.fit(
+            f"[bold cyan]歌单体检：{report['title']}[/bold cyan]（共 {report['total_tracks']} 首，"
+            f"原唱 {report['original_count']}/{report['total_tracks']}）\n"
+            f"• 体检评级：[bold {grade_color}]{report['health_grade']}[/bold {grade_color}]\n"
+            f"• 结论：{report['summary_text']}\n"
+            f"• 完全重复 {len(report['exact_duplicates'])} | 同名多版本 {len(report['title_duplicates'])} | "
+            f"非原唱 {report['non_original_count']} | 风格离群 {len(report['outlier_tracks'])}",
+            title="歌单健康体检报告（只读）",
+            border_style=grade_color,
+        )
+    )
+
+    if report["exact_duplicates"]:
+        t_dup = Table(title="1. 完全重复曲目")
+        t_dup.add_column("歌曲", style="bold")
+        t_dup.add_column("歌手")
+        t_dup.add_column("出现位次", style="yellow")
+        for item in report["exact_duplicates"]:
+            t_dup.add_row(
+                item["title"],
+                " / ".join(item["singers"]),
+                "、".join(f"#{p}" for p in item["positions"]),
+            )
+        console.print(t_dup)
+
+    if report["title_duplicates"]:
+        t_td = Table(title="2. 同名不同版本")
+        t_td.add_column("曲目组", style="bold")
+        t_td.add_column("收录明细")
+        for g in report["title_duplicates"]:
+            details = "\n".join(
+                f"#{e['pos']} {e['title']} [{e['version_label']}] - {'/'.join(e['singers'])}"
+                for e in g["entries"]
+            )
+            t_td.add_row(g["display_title"], details)
+        console.print(t_td)
+
+    if report["non_original_tracks"]:
+        t_no = Table(title="3. 非原唱版本清点")
+        t_no.add_column("位次", justify="right", width=5)
+        t_no.add_column("歌曲", style="bold")
+        t_no.add_column("版本", style="yellow")
+        t_no.add_column("歌手 / 专辑", style="dim")
+        for item in report["non_original_tracks"]:
+            t_no.add_row(
+                f"#{item['pos']}",
+                item["title"],
+                item["version_label"],
+                f"{'/'.join(item['singers'])} · {item['album'] or '-'}",
+            )
+        console.print(t_no)
+
+    if report["outlier_tracks"]:
+        t_out = Table(title="4. 风格离群曲目（契合度偏低）")
+        t_out.add_column("位次", justify="right", width=5)
+        t_out.add_column("歌曲", style="bold")
+        t_out.add_column("契合度", justify="right", width=7)
+        t_out.add_column("离群原因")
+        for item in report["outlier_tracks"]:
+            t_out.add_row(
+                f"#{item['pos']}",
+                f"{item['title']} - {'/'.join(item['singers'])}",
+                f"{item['compatibility']:.3f}",
+                item["reason"],
+            )
+        console.print(t_out)
+
+    return report
+
+
+async def diff_playlists_workflow(
+    settings: Settings,
+    *,
+    show_all: bool = False,
+    console: Console,
+) -> list[dict[str, object]]:
+    """Patrol tracked playlists with shared `(songnum, update_time)` fingerprint skip."""
+    settings.ensure_local_dirs()
+    cred = await _require_credential(settings, console)
+
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+        tracked = db.list_playlist_states()
         if not tracked and not show_all:
             console.print(
                 "[yellow]目前还没有已同步基线的歌单（对任意歌单执行一次 `qmss sort ... --apply` 后会自动纳入巡检）。[/yellow]\n"
                 "[dim]提示：可运行 `qmss diff --all` 或 `qmss playlists` 查看全部自建歌单。[/dim]"
             )
-            return report_rows
+            return []
 
-        table = Table(title="多歌单变更巡检报告 (Diff Engine)", show_lines=False)
-        table.add_column("dirid", style="cyan", justify="right", width=6)
-        table.add_column("歌单名称", style="bold", max_width=28)
-        table.add_column("曲目数", justify="right", width=6)
-        table.add_column("变更状态", max_width=32)
-        table.add_column("建议操作", max_width=38)
+        async with SafeQQMusicClient(
+            cred,
+            delay_min=settings.request_delay_min,
+            delay_max=settings.request_delay_max,
+            device_path=settings.device_cache_path,
+        ) as client:
+            patrol = await patrol_playlists_diff(client, db)
 
-        for dirid, state in sorted(tracked.items()):
-            pl = pl_by_dirid.get(dirid)
-            if pl is None:
-                table.add_row(str(dirid), state.title, "-", "[red]云端已不存在[/red]", "-")
-                continue
-            _, current_songs = await client.get_playlist_all_songs(songlist_id=pl.id, dirid=pl.dirid)
-            cur_ids = [s.id for s in current_songs]
-            old_set = set(state.song_ids)
-            cur_set = set(cur_ids)
-            added = [s for s in current_songs if s.id not in old_set]
-            removed_cnt = len(old_set - cur_set)
+    table = Table(
+        title=(
+            f"多歌单变更巡检报告 (Diff Engine · 指纹跳过 {patrol.skipped_count} 个未改动，"
+            f"实读 {patrol.fetched_count} 个)"
+        ),
+        show_lines=False,
+    )
+    table.add_column("dirid", style="cyan", justify="right", width=6)
+    table.add_column("歌单名称", style="bold", max_width=28)
+    table.add_column("曲目数", justify="right", width=6)
+    table.add_column("变更状态", max_width=32)
+    table.add_column("建议操作", max_width=38)
 
-            if added or removed_cnt:
-                status_parts = []
-                if added:
-                    names = "、".join(s.name for s in added[:3])
-                    more = f" 等{len(added)}首" if len(added) > 3 else ""
-                    status_parts.append(f"[green]+{len(added)} 新歌[/green] ({names}{more})")
-                if removed_cnt:
-                    status_parts.append(f"[yellow]-{removed_cnt} 移除[/yellow]")
-                status_text = " / ".join(status_parts)
-                suggestion = (
-                    f"qmss sort dir:{dirid} --mode incremental_insert"
-                    if added
-                    else "仅删歌，剩余顺序保持完好"
-                )
-            elif cur_ids != state.song_ids:
-                status_text = "[yellow]曲目未增删，顺序已在外部调整[/yellow]"
-                suggestion = f"qmss sort dir:{dirid} --mode smooth_flow"
-            else:
-                status_text = "[green]无变化（已与上次同步一致）[/green]"
-                suggestion = "无需操作"
-
-            table.add_row(str(dirid), pl.title, str(len(current_songs)), status_text, suggestion)
-            report_rows.append(
-                {
-                    "dirid": dirid,
-                    "title": pl.title,
-                    "total": len(current_songs),
-                    "added": len(added),
-                    "removed": removed_cnt,
-                    "tracked": True,
-                }
+    report_rows: list[dict[str, object]] = []
+    for d in patrol.diffs:
+        if d.status == "deleted":
+            table.add_row(str(d.dirid), d.title, "-", "[red]云端已不存在[/red]", "-")
+            continue
+        if d.added_count or d.removed_count:
+            status_parts = []
+            if d.added_count:
+                names = "、".join(d.added_titles[:3])
+                more = f" 等{d.added_count}首" if d.added_count > 3 else ""
+                status_parts.append(f"[green]+{d.added_count} 新歌[/green] ({names}{more})")
+            if d.removed_count:
+                status_parts.append(f"[yellow]-{d.removed_count} 移除[/yellow]")
+            status_text = " / ".join(status_parts)
+            suggestion = (
+                f"qmss sort dir:{d.dirid} --mode incremental_insert"
+                if d.added_count
+                else "仅删歌，剩余顺序保持完好"
             )
+        elif d.order_drifted:
+            status_text = "[yellow]曲目未增删，顺序已在外部调整[/yellow]"
+            suggestion = f"qmss sort dir:{d.dirid} --mode smooth_flow"
+        else:
+            status_text = "[green]无变化（已与上次同步一致）[/green]"
+            suggestion = "无需操作"
 
-        if show_all:
-            for pl in playlists:
-                if pl.invalid or pl.dirid in tracked:
-                    continue
-                table.add_row(
-                    str(pl.dirid),
-                    pl.title,
-                    str(pl.songnum),
-                    "[dim]尚未纳入基线跟踪[/dim]",
-                    f"qmss compare dir:{pl.dirid}",
-                )
+        table.add_row(str(d.dirid), d.title, str(d.total), status_text, suggestion)
+        report_rows.append(
+            {
+                "dirid": d.dirid,
+                "title": d.title,
+                "total": d.total,
+                "added": d.added_count,
+                "removed": d.removed_count,
+                "tracked": True,
+            }
+        )
+
+    if show_all:
+        for pl in patrol.saved_catalog:
+            if pl.dirid in tracked:
+                continue
+            table.add_row(
+                str(pl.dirid),
+                pl.title,
+                str(pl.songnum),
+                "[dim]尚未纳入基线跟踪[/dim]",
+                f"qmss compare dir:{pl.dirid}",
+            )
 
     console.print(table)
     return report_rows

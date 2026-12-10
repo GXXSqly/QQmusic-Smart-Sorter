@@ -1,0 +1,586 @@
+/** Main Studio frontend orchestrator (ES Module, zero-build). */
+
+import {
+  DISC_SVG,
+  api,
+  closeModal,
+  coverThumbHtml,
+  escapeHtml,
+  showToast,
+  state,
+  versionPillHtml,
+} from './api.js';
+import {
+  backfillMissingVersions,
+  debouncedLoadCache,
+  deleteCachedSong,
+  loadCacheLibrary,
+  setCacheVersionFilter,
+  updateCacheIndicators,
+} from './cache_view.js';
+import { hidePointTip, renderCurveSvg, setChartMode, showPointTip } from './charts.js';
+import {
+  configureModalCallbacks,
+  executeApply,
+  openApplyModal,
+  openCompareModal,
+  openHealthModal,
+  openSnapshotsModal,
+  undoSnapshot,
+} from './modals.js';
+import {
+  closeAuthModal,
+  logoutAccount,
+  openAuthModal,
+  renderAuthPill,
+  setAuthChangedHandler,
+  startQrLogin,
+} from './qr_auth.js';
+
+function renderMosaic(covers) {
+  const box = document.getElementById('mosaicBox');
+  if (!covers || !covers.length) {
+    box.className = 'mosaic-box single';
+    box.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted-2);">${DISC_SVG}</div>`;
+    return;
+  }
+  if (covers.length < 4) {
+    box.className = 'mosaic-box single';
+    box.innerHTML = `<img src="${escapeHtml(covers[0])}" referrerpolicy="no-referrer" alt=""/>`;
+    return;
+  }
+  box.className = 'mosaic-box';
+  box.innerHTML = covers.slice(0, 4).map(u => `<img src="${escapeHtml(u)}" referrerpolicy="no-referrer" alt=""/>`).join('');
+}
+
+function switchWorkspaceTab(tab) {
+  state.activeTab = tab;
+  document.getElementById('tabPlaylists').classList.toggle('active', tab === 'playlists');
+  document.getElementById('tabCache').classList.toggle('active', tab === 'cache');
+
+  if (tab === 'cache') {
+    document.getElementById('emptyState').style.display = 'none';
+    document.getElementById('editorView').style.display = 'none';
+    document.getElementById('cacheView').style.display = 'flex';
+    loadCacheLibrary();
+  } else {
+    document.getElementById('cacheView').style.display = 'none';
+    if (state.preview) {
+      document.getElementById('emptyState').style.display = 'none';
+      document.getElementById('editorView').style.display = 'flex';
+    } else {
+      document.getElementById('emptyState').style.display = 'block';
+      document.getElementById('editorView').style.display = 'none';
+    }
+  }
+}
+
+async function init() {
+  try {
+    state.status = await api('/api/status');
+    document.getElementById('versionTag').textContent = 'v' + state.status.version;
+    renderAuthPill(state.status.auth);
+    document.getElementById('aiPill').textContent =
+      `${state.status.gemini_model} + ${state.status.gemini_embedding_model}`;
+    updateCacheIndicators(state.status.cache_stats);
+    document.getElementById('providerSelect').value = state.status.default_provider;
+    await loadPlaylists();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+async function loadPlaylists({ forceCloud = false } = {}) {
+  try {
+    const url = forceCloud ? '/api/playlists?force_cloud=true' : '/api/playlists';
+    const data = await api(url);
+    state.playlists = data.playlists || [];
+    document.getElementById('tabPlCount').textContent = String(state.playlists.length);
+    updateCacheIndicators(data.cache_stats);
+    renderPlaylists();
+  } catch (err) {
+    if (err.status === 401) {
+      document.getElementById('playlistList').innerHTML = `
+        <div style="padding:18px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">
+          <div style="color:var(--muted);font-size:13px;line-height:1.6;">尚未登录 QQ 音乐，扫码后即可自动读取你的全部自建歌单。</div>
+          <button class="btn sm soft-emerald" onclick="openAuthModal({ autoStartQr: true })">立即扫码登录</button>
+        </div>`;
+      return;
+    }
+    document.getElementById('playlistList').innerHTML =
+      `<div style="padding:14px;color:var(--rose);font-size:12.5px;">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderPlaylists() {
+  const q = (document.getElementById('plSearch').value || '').trim().toLowerCase();
+  const list = document.getElementById('playlistList');
+  const filtered = state.playlists.filter(p => !q || p.title.toLowerCase().includes(q));
+  if (!filtered.length) {
+    list.innerHTML = '<div style="padding:16px;color:var(--muted);font-size:12.5px;">未匹配到歌单</div>';
+    return;
+  }
+  list.innerHTML = filtered.map(p => {
+    const active = p.dirid === state.currentDirid && state.activeTab === 'playlists' ? ' active' : '';
+    const diff = state.diffsByDirid[p.dirid];
+    let badgeHtml = `<span class="badge">${p.songnum} 首</span>`;
+    if (diff && diff.added_count > 0) {
+      badgeHtml = `<span class="badge diff">+${diff.added_count} 新歌</span>`;
+    } else if (p.tracked) {
+      badgeHtml = `<span class="badge tracked">${p.songnum} 首</span>`;
+    }
+    return `
+      <div class="pl-item${active}" onclick="selectPlaylist(${p.dirid})">
+        <div style="min-width:0;">
+          <div class="pl-title">${escapeHtml(p.title)}</div>
+          ${p.tracked ? '<div class="pl-tag-line">已智能整理</div>' : ''}
+        </div>
+        ${badgeHtml}
+      </div>`;
+  }).join('');
+}
+
+async function runDiffPatrol() {
+  const btn = document.getElementById('diffBtn');
+  btn.disabled = true;
+  btn.textContent = '正在同步云端并检查新歌...';
+  try {
+    const data = await api('/api/diff', {
+      method: 'POST',
+      body: JSON.stringify({ active_dirid: state.currentDirid }),
+    });
+    if (Array.isArray(data.playlists)) {
+      state.playlists = data.playlists;
+      document.getElementById('tabPlCount').textContent = String(state.playlists.length);
+    }
+    state.diffsByDirid = {};
+    let changedCount = 0;
+    for (const d of (data.diffs || [])) {
+      state.diffsByDirid[d.dirid] = d;
+      if (d.added_count > 0 || d.removed_count > 0 || d.order_drifted) changedCount++;
+    }
+    renderPlaylists();
+
+    const curDiff = state.currentDirid !== null ? state.diffsByDirid[state.currentDirid] : null;
+    const shouldReloadActive = Boolean(data.active_changed) || Boolean(
+      curDiff && (curDiff.added_count > 0 || curDiff.removed_count > 0 || curDiff.order_drifted)
+    );
+    if (shouldReloadActive && state.currentDirid !== null) {
+      await reloadCurrentPlaylist(false);
+    }
+
+    const skipHint = (data.skipped_count || 0) > 0
+      ? `（指纹跳过 ${data.skipped_count} 个未改动歌单）`
+      : '';
+    if (data.active_changed && changedCount === 0) {
+      showToast(`已同步最新云端改动并刷新当前歌单${skipHint}！`);
+    } else if (!(data.diffs || []).length) {
+      showToast(`已同步全部 ${state.playlists.length} 个歌单目录${skipHint}；整理同步任意歌单后会自动开启新歌巡检！`);
+    } else if (changedCount === 0) {
+      showToast(`云端已同步${skipHint}，${data.diffs.length} 个已整理歌单均无新增或删歌！`);
+    } else {
+      showToast(`已同步云端${skipHint}，发现 ${changedCount} 个歌单有变动，已在左侧标出！`);
+    }
+  } catch (err) {
+    showToast(err.message, true);
+    if (err.status === 401) {
+      openAuthModal({ autoStartQr: true });
+    }
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '同步云端 & 检查新歌';
+  }
+}
+
+function startProgressPolling(
+  dirid,
+  { immediate = false, initialMessage = '正在读取歌单曲目并查询本地缓存...' } = {},
+) {
+  const box = document.getElementById('progressBox');
+  const txt = document.getElementById('progressText');
+  clearTimeout(state.progressShowTimer);
+  clearInterval(state.progressTimer);
+  txt.textContent = initialMessage;
+
+  const showAndPoll = () => {
+    box.style.display = 'flex';
+    state.progressTimer = setInterval(async () => {
+      try {
+        const p = await api(`/api/playlists/${dirid}/load_progress`);
+        if (p.message) txt.textContent = p.message;
+      } catch (_) {}
+    }, 600);
+  };
+
+  if (immediate) {
+    showAndPoll();
+  } else {
+    state.progressShowTimer = setTimeout(showAndPoll, 180);
+  }
+}
+
+function stopProgressPolling() {
+  clearTimeout(state.progressShowTimer);
+  clearInterval(state.progressTimer);
+  document.getElementById('progressBox').style.display = 'none';
+}
+
+async function selectPlaylist(dirid) {
+  state.currentDirid = dirid;
+  state.lockedPositions = {};
+  switchWorkspaceTab('playlists');
+  renderPlaylists();
+  await reloadCurrentPlaylist(false);
+}
+
+async function reloadCurrentPlaylist(forceCloud = false) {
+  if (state.currentDirid === null) return;
+  const dirid = state.currentDirid;
+  const provider = document.getElementById('providerSelect').value;
+  document.getElementById('emptyState').style.display = 'none';
+  startProgressPolling(dirid, {
+    immediate: forceCloud,
+    initialMessage: forceCloud ? '正在从 QQ 音乐云端拉取最新曲目...' : '正在读取歌单曲目并查询本地缓存...',
+  });
+  try {
+    const data = await api(`/api/playlists/${dirid}/load`, {
+      method: 'POST',
+      body: JSON.stringify({ provider, force_cloud: Boolean(forceCloud) }),
+    });
+    state.currentMode = data.mode;
+    state.preview = data;
+    stopProgressPolling();
+    renderEditor();
+    if (data.degraded_native_count > 0) {
+      showToast(`提示：有 ${data.degraded_native_count} 首曲目原生信号抓取受限，未写入永久缓存，下次加载会自动重试。`);
+    }
+    api('/api/status').then(st => updateCacheIndicators(st.cache_stats)).catch(() => {});
+  } catch (err) {
+    stopProgressPolling();
+    showToast(err.message, true);
+    if (err.status === 401) {
+      openAuthModal({ autoStartQr: true });
+    }
+  }
+}
+
+async function switchMode(mode) {
+  state.currentMode = mode;
+  await refreshPreview();
+}
+
+async function reshuffle() {
+  state.shuffleSeed = Math.floor(Math.random() * 100000);
+  await refreshPreview();
+}
+
+async function refreshPreview() {
+  if (state.currentDirid === null) return;
+  try {
+    const data = await api(`/api/playlists/${state.currentDirid}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: state.currentMode,
+        locked_positions: state.lockedPositions,
+        shuffle_seed: state.currentMode === 'smart_shuffle' ? state.shuffleSeed : null,
+      }),
+    });
+    state.preview = data;
+    renderEditor();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function toggleLock(origIndex, currentNewPos0) {
+  if (Object.prototype.hasOwnProperty.call(state.lockedPositions, origIndex)) {
+    delete state.lockedPositions[origIndex];
+  } else {
+    state.lockedPositions[origIndex] = currentNewPos0;
+  }
+  refreshPreview();
+}
+
+function changeLockedSlot(origIndex, newSlot0) {
+  const prevSlot = state.lockedPositions[origIndex];
+  for (const [k, v] of Object.entries(state.lockedPositions)) {
+    if (Number(k) !== origIndex && v === newSlot0) {
+      state.lockedPositions[Number(k)] = prevSlot;
+      break;
+    }
+  }
+  state.lockedPositions[origIndex] = newSlot0;
+  refreshPreview();
+}
+
+function clearAllLocks() {
+  state.lockedPositions = {};
+  refreshPreview();
+}
+
+function renderEditor() {
+  const p = state.preview;
+  if (!p || state.activeTab !== 'playlists') return;
+  document.getElementById('emptyState').style.display = 'none';
+  document.getElementById('editorView').style.display = 'flex';
+
+  renderMosaic(p.mosaic_covers);
+  document.getElementById('plHeading').textContent = p.title;
+  document.getElementById('plMetaBadge').textContent = `共 ${p.count} 首`;
+  const sourceLabel = p.load_source === 'cloud'
+    ? '已同步 QQ 音乐云端最新曲序'
+    : '本地缓存秒开（手机端改动后点左侧「同步云端 & 检查新歌」）';
+  document.getElementById('providerNote').textContent = `特征引擎：${p.provider_key} · ${sourceLabel}`;
+
+  const diffBadge = document.getElementById('diffBannerBadge');
+  if (p.added_since_baseline > 0) {
+    diffBadge.style.display = 'inline-block';
+    diffBadge.textContent = `发现 +${p.added_since_baseline} 首新歌（已推荐增量精准插空）`;
+  } else {
+    diffBadge.style.display = 'none';
+  }
+
+  const modes = (state.status && state.status.modes) || [];
+  document.getElementById('modeBar').innerHTML = modes.map(m => `
+    <button class="mode-pill${m.id === state.currentMode ? ' active' : ''}" onclick="switchMode('${m.id}')">
+      ${escapeHtml(m.label)}
+    </button>
+  `).join('');
+
+  document.getElementById('reshuffleBtn').style.display = state.currentMode === 'smart_shuffle' ? 'inline-flex' : 'none';
+  document.getElementById('customOrderBadge').style.display = p.is_custom_order ? 'inline-block' : 'none';
+  document.getElementById('resetCustomBtn').style.display = p.is_custom_order ? 'inline-flex' : 'none';
+
+  const lockCount = Object.keys(state.lockedPositions).length;
+  document.getElementById('clearLocksBtn').style.display = lockCount > 0 ? 'inline-flex' : 'none';
+  document.getElementById('kpiLocks').textContent = String(lockCount);
+
+  const delta = p.score_after - p.score_before;
+  const pct = p.score_before > 1e-6 ? (delta / p.score_before * 100) : 0;
+  document.getElementById('kpiScore').textContent = `${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}`;
+  const deltaEl = document.getElementById('kpiDelta');
+  deltaEl.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+  deltaEl.className = 'kpi-delta-pill ' + (delta >= 0 ? 'pos' : 'neg');
+  document.getElementById('kpiSeamFoot').innerHTML =
+    `最弱接缝（听感底线）：<strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>`;
+
+  document.getElementById('kpiCache').textContent = `原生 ${p.native_cache_hits}/${p.count} · AI ${p.ai_cache_hits}/${p.count}`;
+  const verCounts = {};
+  for (const t of p.tracks) {
+    verCounts[t.version_label] = (verCounts[t.version_label] || 0) + 1;
+  }
+  const verSummary = Object.entries(verCounts).map(([k, v]) => `${k} ${v}首`).join(' · ');
+  document.getElementById('kpiVersions').textContent = `版本构成：${verSummary}`;
+
+  renderCurveSvg(p);
+  renderTrackTable(p);
+}
+
+function renderTrackTable(p) {
+  const hasBlocks = p.tracks.some(t => t.block_label !== null);
+  document.getElementById('blockColHeader').style.display = hasBlocks ? '' : 'none';
+  const tbody = document.getElementById('trackTbody');
+  const n = p.count;
+
+  tbody.innerHTML = p.tracks.map((t, idx) => {
+    const slotOpts = t.is_locked
+      ? `<select class="slot-select" title="指定锁定到第几位" onchange="changeLockedSlot(${t.orig_index}, Number(this.value))">
+           ${Array.from({ length: n }, (_, s) => `<option value="${s}" ${s === idx ? 'selected' : ''}>#${s + 1}</option>`).join('')}
+         </select>`
+      : '';
+    const newBadge = t.is_inserted ? '<span class="badge new-tag" style="margin-right:6px;">新歌</span>' : '';
+    const seamHtml = t.seam_to_next === null
+      ? '<span style="color:var(--muted-2);">—</span>'
+      : `<span class="seam-chip${t.seam_to_next < 0.25 ? ' low' : ''}">${t.seam_to_next.toFixed(3)}</span>`;
+    const albumText = t.album ? ` · 《${escapeHtml(t.album)}》` : '';
+
+    const rowCls = ['track-row', t.is_locked ? 'locked-row' : (t.is_inserted ? 'inserted-row' : '')].filter(Boolean).join(' ');
+    return `
+      <tr class="${rowCls}" draggable="true"
+          ondragstart="onRowDragStart(event, ${idx})"
+          ondragover="onRowDragOver(event, ${idx})"
+          ondragleave="onRowDragLeave(event)"
+          ondrop="onRowDrop(event, ${idx})"
+          ondragend="onRowDragEnd(event)">
+        <td>
+          <div class="rank-cell">
+            <span class="drag-grip" title="按住上下拖动调整歌曲位次">⋮⋮</span>
+            <div>
+              <div class="rank-new">#${t.new_pos}</div>
+              <div class="rank-old">原 #${t.orig_pos}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          <button class="lock-btn${t.is_locked ? ' locked' : ''}" onclick="toggleLock(${t.orig_index}, ${idx})">
+            ${t.is_locked ? '🔒 已锁' : '🔓 锁定'}
+          </button>
+          ${slotOpts}
+        </td>
+        ${hasBlocks ? `<td><span class="badge tracked">区块 ${t.block_label}</span></td>` : ''}
+        <td>
+          <div class="song-cell">
+            ${coverThumbHtml(t.cover_url)}
+            <div style="min-width:0;">
+              <div class="song-title">${newBadge}${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}</div>
+              <div class="song-meta">${escapeHtml(t.singers.join(' / '))}${albumText}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          <div class="genre-main">${escapeHtml(t.primary_genre)}</div>
+          <div class="genre-sub">${escapeHtml(t.sub_genre)}</div>
+        </td>
+        <td>
+          <div class="meter-pair">
+            <div class="meter-row">
+              <span style="min-width:40px;white-space:nowrap;">能 ${t.energy.toFixed(1)}</span>
+              <div class="meter-bar"><div class="meter-fill-e" style="width:${Math.round(t.energy * 10)}%"></div></div>
+            </div>
+            <div class="meter-row">
+              <span style="min-width:40px;white-space:nowrap;">情 ${t.valence.toFixed(1)}</span>
+              <div class="meter-bar"><div class="meter-fill-v" style="width:${Math.round(t.valence * 10)}%"></div></div>
+            </div>
+          </div>
+        </td>
+        <td style="font-weight:600;color:var(--muted);">${t.bpm || '—'}</td>
+        <td>${seamHtml}</td>
+        <td><div class="vibe-text">${escapeHtml(t.vibe_summary)}</div></td>
+      </tr>`;
+  }).join('');
+}
+
+/* Drag-and-Drop Manual Reordering */
+function clearAllDragIndicators() {
+  document.querySelectorAll('#trackTbody tr.track-row').forEach(tr => {
+    tr.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom');
+  });
+}
+
+function onRowDragStart(evt, idx) {
+  if (evt.target && evt.target.closest('button, select, option')) {
+    evt.preventDefault();
+    return;
+  }
+  state.dragFromIdx = idx;
+  evt.dataTransfer.effectAllowed = 'move';
+  evt.dataTransfer.setData('text/plain', String(idx));
+  evt.currentTarget.classList.add('dragging');
+}
+
+function onRowDragOver(evt, idx) {
+  if (state.dragFromIdx === null || state.dragFromIdx === idx) return;
+  evt.preventDefault();
+  evt.dataTransfer.dropEffect = 'move';
+  const tr = evt.currentTarget;
+  const rect = tr.getBoundingClientRect();
+  const isBottom = (evt.clientY - rect.top) > rect.height / 2;
+  tr.classList.toggle('drag-over-top', !isBottom);
+  tr.classList.toggle('drag-over-bottom', isBottom);
+}
+
+function onRowDragLeave(evt) {
+  evt.currentTarget.classList.remove('drag-over-top', 'drag-over-bottom');
+}
+
+async function onRowDrop(evt, targetIdx) {
+  evt.preventDefault();
+  const fromIdx = state.dragFromIdx;
+  const tr = evt.currentTarget;
+  const rect = tr.getBoundingClientRect();
+  const insertAfter = (evt.clientY - rect.top) > rect.height / 2;
+  clearAllDragIndicators();
+  state.dragFromIdx = null;
+
+  if (fromIdx === null || !state.preview || fromIdx === targetIdx) return;
+
+  const order = [...state.preview.ordered_indices];
+  const [moved] = order.splice(fromIdx, 1);
+  let dest = insertAfter ? targetIdx + 1 : targetIdx;
+  if (fromIdx < dest) dest -= 1;
+  dest = Math.max(0, Math.min(order.length, dest));
+  if (dest === fromIdx) return;
+  order.splice(dest, 0, moved);
+
+  const syncedLocks = {};
+  for (const lockedOrig of Object.keys(state.lockedPositions)) {
+    const oi = Number(lockedOrig);
+    const newSlot = order.indexOf(oi);
+    if (newSlot >= 0) syncedLocks[oi] = newSlot;
+  }
+  state.lockedPositions = syncedLocks;
+
+  try {
+    const data = await api(`/api/playlists/${state.currentDirid}/evaluate_custom`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ordered_indices: order,
+        base_mode: state.currentMode,
+        locked_positions: state.lockedPositions,
+      }),
+    });
+    state.preview = data;
+    renderEditor();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function onRowDragEnd() {
+  state.dragFromIdx = null;
+  clearAllDragIndicators();
+}
+
+// Wire cross-module callbacks
+configureModalCallbacks({
+  refreshPreview,
+  loadPlaylists,
+  reloadCurrentPlaylist,
+});
+
+setAuthChangedHandler(async loggedIn => {
+  if (loggedIn) {
+    await loadPlaylists({ forceCloud: state.playlists.length === 0 });
+  }
+});
+
+// Expose interactive handlers for inline HTML attributes
+Object.assign(window, {
+  closeModal,
+  switchWorkspaceTab,
+  renderPlaylists,
+  runDiffPatrol,
+  selectPlaylist,
+  reloadCurrentPlaylist,
+  switchMode,
+  setChartMode,
+  showPointTip,
+  hidePointTip,
+  reshuffle,
+  refreshPreview,
+  toggleLock,
+  changeLockedSlot,
+  clearAllLocks,
+  onRowDragStart,
+  onRowDragOver,
+  onRowDragLeave,
+  onRowDrop,
+  onRowDragEnd,
+  openHealthModal,
+  openCompareModal,
+  openApplyModal,
+  executeApply,
+  openSnapshotsModal,
+  undoSnapshot,
+  debouncedLoadCache,
+  setCacheVersionFilter,
+  loadCacheLibrary,
+  deleteCachedSong,
+  backfillMissingVersions,
+  openAuthModal,
+  closeAuthModal,
+  startQrLogin,
+  logoutAccount,
+});
+
+init();
