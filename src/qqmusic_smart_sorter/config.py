@@ -1,0 +1,100 @@
+"""Application configuration loaded from environment variables and local `.env`."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from pathlib import Path
+
+from pydantic import Field, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class AIProviderMode(StrEnum):
+    """Supported feature-extraction backends."""
+
+    GEMINI_AI_STUDIO = "gemini_ai_studio"
+    GEMINI_VERTEX = "gemini_vertex"
+    OPENAI_COMPATIBLE = "openai_compatible"
+    NATIVE_ONLY = "native_only"
+
+
+class SortMode(StrEnum):
+    """Supported listening-style playlist sorting modes."""
+
+    SMOOTH_FLOW = "smooth_flow"
+    STYLE_BLOCKS = "style_blocks"
+    MOOD_ARC = "mood_arc"
+    ACTIVE_TO_CALM = "active_to_calm"
+    CALM_TO_ACTIVE = "calm_to_active"
+    SMART_SHUFFLE = "smart_shuffle"
+    INCREMENTAL_INSERT = "incremental_insert"
+
+
+class Settings(BaseSettings):
+    """Runtime settings for qqmusic_smart_sorter."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # AI provider selection (BYOK)
+    ai_provider: AIProviderMode = Field(
+        default=AIProviderMode.GEMINI_AI_STUDIO,
+        alias="QMSS_AI_PROVIDER",
+    )
+
+    # Google GenAI (AI Studio default + Vertex AI optional)
+    gemini_api_key: str | None = Field(default=None, alias="GEMINI_API_KEY")
+    gemini_model: str = Field(default="gemini-4-neon", alias="QMSS_GEMINI_MODEL")
+    gemini_embedding_model: str = Field(
+        default="gemini-embedding-2",
+        alias="QMSS_GEMINI_EMBEDDING_MODEL",
+    )
+    gemini_thinking_level: str = Field(default="LOW", alias="QMSS_GEMINI_THINKING_LEVEL")
+    google_cloud_project: str | None = Field(default=None, alias="GOOGLE_CLOUD_PROJECT")
+    google_cloud_location: str = Field(default="us-central1", alias="GOOGLE_CLOUD_LOCATION")
+
+    # OpenAI-compatible endpoint (DeepSeek / OpenAI / Qwen / Ollama / local Strata)
+    openai_base_url: str | None = Field(default=None, alias="QMSS_OPENAI_BASE_URL")
+    openai_api_key: str | None = Field(default=None, alias="QMSS_OPENAI_API_KEY")
+    openai_model: str | None = Field(default=None, alias="QMSS_OPENAI_MODEL")
+    openai_embedding_model: str | None = Field(
+        default=None,
+        alias="QMSS_OPENAI_EMBEDDING_MODEL",
+    )
+
+    # QQ Music polite rate limiting (seconds between requests)
+    request_delay_min: float = Field(default=0.35, ge=0.0, alias="QMSS_REQUEST_DELAY_MIN")
+    request_delay_max: float = Field(default=0.80, ge=0.0, alias="QMSS_REQUEST_DELAY_MAX")
+
+    # Local storage paths (gitignored)
+    data_dir: Path = Field(default=Path("data"), alias="QMSS_DATA_DIR")
+    snapshot_dir: Path = Field(default=Path("snapshots"), alias="QMSS_SNAPSHOT_DIR")
+
+    # Keyring service identifiers
+    keyring_service_name: str = "qqmusic-smart-sorter"
+    keyring_account_name: str = "default-credential"
+
+    @model_validator(mode="after")
+    def _validate_delay_range(self) -> Settings:
+        if self.request_delay_max < self.request_delay_min:
+            self.request_delay_max = self.request_delay_min
+        return self
+
+    def ensure_local_dirs(self) -> None:
+        """Create local cache and snapshot directories if they do not exist."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        self.snapshot_dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def device_cache_path(self) -> str:
+        """Absolute path for persisting QQ Music QIMEI & AndroidSession across runs."""
+        self.data_dir.mkdir(parents=True, exist_ok=True)
+        return str((self.data_dir / "qqmusic_device.json").resolve())
+
+
+def get_settings() -> Settings:
+    """Load and return current settings."""
+    return Settings()

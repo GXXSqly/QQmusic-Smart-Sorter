@@ -1,0 +1,25 @@
+# 跨会话开发日志（Session Log）
+
+> 每次会话结束或完成阶段性成果时追加一段简明记录，方便任意后续会话快速追溯历史演进。
+
+---
+
+### Session 1（2026-12-09 19:15–21:22）— 深度调研与架构拍板
+- **核心结论**：核实 QQ 音乐确无自建歌单智能风格排序；开源应用成品空白，但底座 `L-1124/QQMusicApi` (`v0.9.0` PR #307) 已逆向原生原地重排接口 `SeqSonglist`。
+- **拍板决策**：定名 `QQmusic-Smart-Sorter`（包名 `qqmusic_smart_sorter`），GPL-3.0 开源合规红线，采用“AI 打标 + 数学确定性排序”架构与路线 2（BYOK：默认 `google-genai` 双模式 + OpenAI 兼容 + 无 Key 原生模式）。
+- **产出**：完整调研与实施方案报告（见 `LOCAL_CONTEXT.md` 索引）。
+
+### Session 2（2026-12-09 21:25 – 2026-12-10 12:13）— Phase 0 ~ Phase 2.5 全量开发与打磨
+- **Phase 0 验真通过**：搭建项目骨架与 `keyring` 分片加密存储；微信扫码成功，隔离临时测试歌单 8/8 原地重排回读一致并安全删除。锁定 `SeqSonglist` 主写回路径。
+- **Phase 1 闭环落地**：升级默认模型至 `gemini-4-neon`（`LOW` 思考档位）+ `gemini-embedding-2`（768 维）；落地 SQLite 永久缓存、三合一 Provider、融合相似度矩阵、7 种排序算法、自动 JSON 快照与 `undo`；真实歌单首次云端原地重排同步并回读校验通过。
+- **Phase 2 & 2.5 升级**：
+  - 搭建 `127.0.0.1:8799` 本地 Web Studio（暖燕麦奶咖 + 暖米象牙编辑室风格定稿）；
+  - 新增 8 类精细歌曲版本识别（修复 `song.ov` 误判与 `Remixes` 专辑误判）、真实专辑封面拼图与缩略图、已缓存曲库管理页；
+  - 完成三层提速：持久化 `qqmusic_device.json` 消除 9 秒冷建连、SQLite 歌单/曲目秒开缓存（F5 <30ms）、`update_time` 时间戳指纹秒筛巡检、$O(1)$ 增量边界差算法提速（36 首 534ms → 32ms）；
+  - 落地曲目直接拖拽微调（<20ms 重算）、只读「歌单体检」弹窗、Windows 一键启动器（`启动歌单整理.bat`）与定稿全透明水晶智能理歌磁带图标（`assets/app_icon.*`）。
+- **交付验证**：21/21 `pytest` 通过，`ruff` 0 告警。
+
+### Session 3（2026-12-10 12:19）— 全面复盘审计与跨会话记忆体系建设（本次会话）
+- **审计发现**：完整审读全部历史会话与 ~7,500 行源码及 SQLite 实库，客观评估现状并识别出 4 个真实代码/缓存隐患（`apply`/`undo` 丢失 `cloud_update_time`、52/53 旧缓存缺 AI `detected_version`、原生抓取静默空缓存风险、`openai_compat` 漏字段与缺重试）及工程债务（未 `git init`、`pyproject.toml` 依赖分类问题、README 过时、Web 单文件膨胀与 CLI/Web 分叉）。
+- **记忆体系落地**：新建自动加载的根目录 `AGENTS.md`、公开文档库 `docs/{PROJECT_MEMORY,DECISIONS,CURRENT_STATE,ROADMAP,SESSION_LOG}.md`，以及 `.gitignore` 隔离的本机私有上下文 `docs/LOCAL_CONTEXT.md`。
+- **下步入口**：建议在下一会话从 **Phase 2.6（修 Bug + `git init` + 基线加固）** 正式开工。

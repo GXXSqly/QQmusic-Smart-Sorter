@@ -1,0 +1,162 @@
+"""Google GenAI provider (`google-genai` SDK) supporting AI Studio & Vertex AI dual modes."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from google import genai
+from google.genai import types
+
+from .base import FeatureProvider, SongMusicProfile, SongNativeFeatures
+from .native import build_native_profile
+from .prompts import (
+    SYSTEM_INSTRUCTION,
+    BatchSongProfilesSchema,
+    serialize_songs_for_prompt,
+    to_music_profile,
+)
+
+
+class GeminiProvider(FeatureProvider):
+    """Default flagship BYOK provider using Gemini 4 Neon + Gemini Embedding 2."""
+
+    name = "gemini"
+
+    def __init__(
+        self,
+        *,
+        mode: str = "gemini_ai_studio",
+        api_key: str | None = None,
+        project: str | None = None,
+        location: str = "us-central1",
+        model: str = "gemini-4-neon",
+        embedding_model: str = "gemini-embedding-2",
+        thinking_level: str = "LOW",
+        embedding_dim: int = 768,
+        batch_size: int = 16,
+    ) -> None:
+        self._mode = mode
+        self._model = model
+        self._embedding_model = embedding_model
+        self._thinking_level = (thinking_level or "").strip().upper()
+        self._embedding_dim = embedding_dim
+        self._batch_size = max(1, batch_size)
+
+        if mode == "gemini_vertex":
+            if not project:
+                raise ValueError(
+                    "GOOGLE_CLOUD_PROJECT must be set in `.env` when using `gemini_vertex` mode."
+                )
+            self._client = genai.Client(vertexai=True, project=project, location=location)
+        else:
+            if not api_key:
+                raise ValueError(
+                    "GEMINI_API_KEY must be set in `.env` when using `gemini_ai_studio` mode "
+                    "(or pass `--provider native_only` for zero-API-key mode)."
+                )
+            self._client = genai.Client(api_key=api_key)
+
+    @property
+    def cache_key(self) -> str:
+        emb_part = f"+{self._embedding_model}@{self._embedding_dim}" if self._embedding_model else ""
+        return f"{self._mode}:{self._model}{emb_part}"
+
+    @property
+    def embedding_model_name(self) -> str:
+        return self._embedding_model
+
+    async def analyze_songs(
+        self,
+        songs: Sequence[SongNativeFeatures],
+    ) -> list[SongMusicProfile]:
+        if not songs:
+            return []
+
+        results_by_id: dict[int, SongMusicProfile] = {}
+
+        for start in range(0, len(songs), self._batch_size):
+            batch = songs[start : start + self._batch_size]
+            payload_json = serialize_songs_for_prompt(batch)
+            prompt = (
+                "请分析以下歌曲列表，按 JSON Schema 返回每首歌的音乐风格画像（每首 input song_id 都必须输出一条）：\n"
+                f"{payload_json}"
+            )
+            response = await self._generate_batch(prompt)
+            parsed = self._parse_batch_response(response)
+            for item in parsed.profiles:
+                results_by_id[item.song_id] = to_music_profile(item, provider_tag=self.cache_key)
+
+        # Guarantee 1:1 ordering & fallback if any song was omitted
+        ordered: list[SongMusicProfile] = []
+        for song in songs:
+            profile = results_by_id.get(song.song_id)
+            if profile is None:
+                profile = build_native_profile(song).model_copy(
+                    update={"provider_tag": f"{self.cache_key}:fallback"}
+                )
+            ordered.append(profile)
+        return ordered
+
+    def _build_thinking_config(self) -> types.ThinkingConfig | None:
+        if not self._thinking_level:
+            return None
+        level_enum = getattr(types, "ThinkingLevel", None)
+        if level_enum is None or not hasattr(level_enum, self._thinking_level):
+            return None
+        return types.ThinkingConfig(thinking_level=getattr(level_enum, self._thinking_level))
+
+    async def _generate_batch(self, prompt: str) -> types.GenerateContentResponse:
+        thinking_cfg = self._build_thinking_config()
+        base_kwargs = {
+            "system_instruction": SYSTEM_INSTRUCTION,
+            "response_mime_type": "application/json",
+            "response_schema": BatchSongProfilesSchema,
+            "temperature": 0.2,
+        }
+        if thinking_cfg is not None:
+            try:
+                return await self._client.aio.models.generate_content(
+                    model=self._model,
+                    contents=prompt,
+                    config=types.GenerateContentConfig(**base_kwargs, thinking_config=thinking_cfg),
+                )
+            except Exception as exc:
+                # Gracefully fall back if a user switches .env to a non-thinking model
+                if "thinking" not in str(exc).lower():
+                    raise
+        return await self._client.aio.models.generate_content(
+            model=self._model,
+            contents=prompt,
+            config=types.GenerateContentConfig(**base_kwargs),
+        )
+
+    @staticmethod
+    def _parse_batch_response(response: types.GenerateContentResponse) -> BatchSongProfilesSchema:
+        parsed_attr = getattr(response, "parsed", None)
+        if isinstance(parsed_attr, BatchSongProfilesSchema):
+            return parsed_attr
+        text = (response.text or "").strip()
+        if not text:
+            return BatchSongProfilesSchema(profiles=[])
+        return BatchSongProfilesSchema.model_validate_json(text)
+
+    async def embed_texts(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts or not self._embedding_model:
+            return [[] for _ in texts]
+
+        vectors: list[list[float]] = []
+        chunk_size = 64
+        for start in range(0, len(texts), chunk_size):
+            batch_texts = list(texts[start : start + chunk_size])
+            resp = await self._client.aio.models.embed_content(
+                model=self._embedding_model,
+                contents=batch_texts,
+                config=types.EmbedContentConfig(
+                    task_type="SEMANTIC_SIMILARITY",
+                    output_dimensionality=self._embedding_dim,
+                ),
+            )
+            for emb in resp.embeddings or []:
+                vectors.append(list(emb.values or []))
+
+        return vectors

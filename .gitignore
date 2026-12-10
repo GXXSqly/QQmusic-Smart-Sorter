@@ -1,0 +1,46 @@
+# Python bytecode & caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+
+# Secrets & local credentials (NEVER commit!)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credential*
+*cookie*
+
+# Runtime data, SQLite caches, snapshots, temporary QR codes
+data/
+snapshots/
+*.db
+*.sqlite
+*.sqlite3
+*.sqlite3-journal
+*.sqlite3-wal
+*.sqlite3-shm
+qr_*.png
+.tmp/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Machine-local & personal agent context (NEVER push to public GitHub)
+docs/LOCAL_CONTEXT.md

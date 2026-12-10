@@ -1,0 +1,533 @@
+"""Command-line interface (`qmss`) for QQmusic-Smart-Sorter."""
+
+from __future__ import annotations
+
+import asyncio
+from typing import Annotated
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from . import __version__
+from .auth import (
+    KeyringCredentialStore,
+    load_or_refresh_credential,
+    parse_login_type,
+    qr_login_interactive,
+    summarize_credential,
+)
+from .config import AIProviderMode, SortMode, get_settings
+from .phase0 import cleanup_last_phase0_playlist, run_phase0_verification
+from .workflow import (
+    check_ai_workflow,
+    compare_playlist_workflow,
+    diff_playlists_workflow,
+    list_playlists_workflow,
+    list_snapshots_workflow,
+    sort_playlist_workflow,
+    undo_snapshot_workflow,
+)
+
+app = typer.Typer(
+    name="qmss",
+    help="QQmusic-Smart-Sorter: Safe AI-assisted & rule-based playlist sorter for QQ Music.",
+    no_args_is_help=True,
+)
+console = Console()
+
+
+def _build_store() -> KeyringCredentialStore:
+    settings = get_settings()
+    return KeyringCredentialStore(
+        service_name=settings.keyring_service_name,
+        account_name=settings.keyring_account_name,
+    )
+
+
+@app.command()
+def version() -> None:
+    """Show package version and configured AI provider & model."""
+    settings = get_settings()
+    model_info = (
+        f"{settings.gemini_model} + {settings.gemini_embedding_model}"
+        if settings.ai_provider in {AIProviderMode.GEMINI_AI_STUDIO, AIProviderMode.GEMINI_VERTEX}
+        else (settings.openai_model or "native")
+    )
+    console.print(
+        f"qqmusic-smart-sorter v{__version__} "
+        f"(provider={settings.ai_provider.value}, model={model_info})"
+    )
+
+
+@app.command()
+def login(
+    method: str = typer.Option(
+        "wx",
+        "--method",
+        "-m",
+        help="QR login method: wx (微信扫码), qq (QQ扫码), or mobile (QQ音乐手机App扫码).",
+    ),
+    no_open: bool = typer.Option(
+        False,
+        "--no-open",
+        help="Do not automatically open the QR image in the OS image viewer.",
+    ),
+    timeout: float = typer.Option(
+        180.0,
+        "--timeout",
+        help="Maximum seconds to wait for QR scan and confirmation.",
+    ),
+) -> None:
+    """Log in to QQ Music via QR code and save the credential securely in OS keyring."""
+    store = _build_store()
+    try:
+        qr_type = parse_login_type(method)
+        cred = asyncio.run(
+            qr_login_interactive(
+                qr_type,
+                store=store,
+                open_viewer=not no_open,
+                timeout_seconds=timeout,
+                on_status=console.print,
+            )
+        )
+    except Exception as exc:
+        console.print(f"[bold red]登录失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+    summary = summarize_credential(cred)
+    console.print(
+        f"[bold green]登录成功！[/bold green] musicid={summary.musicid} "
+        f"| 登录方式={summary.login_type_label} | 凭证存储={store.backend_description()}"
+    )
+
+
+@app.command()
+def whoami() -> None:
+    """Verify current credential stored in OS keyring (and auto-refresh if expired)."""
+    settings = get_settings()
+    store = _build_store()
+    cred = asyncio.run(
+        load_or_refresh_credential(
+            store,
+            device_path=settings.device_cache_path,
+            on_status=console.print,
+        )
+    )
+    if cred is None:
+        console.print("[yellow]当前未登录或本机凭证已失效，请运行 `qmss login` 重新扫码登录。[/yellow]")
+        raise typer.Exit(code=1)
+
+    summary = summarize_credential(cred)
+    table = Table(title="当前本机加密登录态（脱敏视图）", show_header=False)
+    table.add_column("Field", style="cyan")
+    table.add_column("Value")
+    table.add_row("musicid", str(summary.musicid))
+    table.add_row("encrypt_uin", summary.encrypt_uin_masked)
+    table.add_row("登录方式", summary.login_type_label)
+    table.add_row("在线校验", "[green]有效[/green]")
+    table.add_row("存储后端", store.backend_description())
+    console.print(table)
+
+
+@app.command()
+def logout() -> None:
+    """Delete saved QQ Music credential from the local OS keyring."""
+    store = _build_store()
+    removed = store.delete()
+    if removed:
+        console.print(f"[green]已从本机钥匙串（{store.backend_description()}）清除登录凭证。[/green]")
+    else:
+        console.print("[yellow]本机钥匙串中当前没有保存的登录凭证。[/yellow]")
+
+
+@app.command("check-ai")
+def check_ai(
+    provider: Annotated[
+        AIProviderMode | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="Override AI provider from .env (gemini_ai_studio / gemini_vertex / openai_compatible / native_only).",
+        ),
+    ] = None,
+) -> None:
+    """Run a 1-song sanitized connectivity test against the configured AI/Native feature provider."""
+    settings = get_settings()
+    try:
+        asyncio.run(check_ai_workflow(settings, override_provider=provider, console=console))
+    except Exception as exc:
+        console.print(f"[bold red]AI Provider 校验失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def playlists() -> None:
+    """List your created QQ Music playlists (read-only) and local cache status."""
+    settings = get_settings()
+    try:
+        asyncio.run(list_playlists_workflow(settings, console=console))
+    except Exception as exc:
+        console.print(f"[bold red]获取歌单列表失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def sort(
+    playlist: str = typer.Argument(
+        ...,
+        help="Target playlist name (exact or substring) or dirid (run `qmss playlists` to inspect).",
+    ),
+    mode: Annotated[
+        SortMode,
+        typer.Option(
+            "--mode",
+            "-m",
+            help=(
+                "Listening mode: smooth_flow | style_blocks | mood_arc | "
+                "active_to_calm | calm_to_active | smart_shuffle | incremental_insert"
+            ),
+        ),
+    ] = SortMode.SMOOTH_FLOW,
+    provider: Annotated[
+        AIProviderMode | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="Override AI provider (gemini_ai_studio / gemini_vertex / openai_compatible / native_only).",
+        ),
+    ] = None,
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Write the sorted order back to QQ Music cloud via SeqSonglist (defaults to safe --dry-run).",
+    ),
+    new_count: int = typer.Option(
+        0,
+        "--new-count",
+        min=0,
+        help="For incremental_insert: treat the top K tracks as newly added when no prior baseline exists.",
+    ),
+    seed: int | None = typer.Option(
+        None,
+        "--seed",
+        help="Optional random seed for reproducible smart_shuffle runs.",
+    ),
+    lock: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--lock",
+            "-l",
+            help="Pin track position(s), 1-based: e.g. `--lock 1` (keep #1 at #1) or `--lock 14:1` (pin #14 at #1). Repeatable.",
+        ),
+    ] = None,
+    refresh_native: bool = typer.Option(
+        False,
+        "--refresh-native",
+        help="Ignore local SQLite cache and re-fetch QQ Music native signals.",
+    ),
+    refresh_ai: bool = typer.Option(
+        False,
+        "--refresh-ai",
+        help="Ignore local SQLite cache and re-run AI music profiling & embeddings.",
+    ),
+    no_lyric: bool = typer.Option(
+        False,
+        "--no-lyric",
+        help="Skip fetching lyric snippets when populating native signals.",
+    ),
+) -> None:
+    """Analyze and smart-sort a QQ Music playlist (safe dry-run by default; pass --apply to sync)."""
+    settings = get_settings()
+    try:
+        asyncio.run(
+            sort_playlist_workflow(
+                settings,
+                playlist_selector=playlist,
+                mode=mode,
+                override_provider=provider,
+                apply=apply,
+                new_top_count=new_count,
+                shuffle_seed=seed,
+                lock_specs=lock or (),
+                refresh_native=refresh_native,
+                refresh_ai=refresh_ai,
+                include_lyric=not no_lyric,
+                console=console,
+            )
+        )
+    except Exception as exc:
+        console.print(f"[bold red]歌单排序失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def compare(
+    playlist: str = typer.Argument(
+        ...,
+        help="Target playlist name or `dir:<dirid>` (run `qmss playlists` to inspect).",
+    ),
+    provider: Annotated[
+        AIProviderMode | None,
+        typer.Option(
+            "--provider",
+            "-p",
+            help="Override AI provider (gemini_ai_studio / gemini_vertex / openai_compatible / native_only).",
+        ),
+    ] = None,
+    seed: int = typer.Option(42, "--seed", help="Random seed for smart_shuffle comparison."),
+    lock: Annotated[
+        list[str] | None,
+        typer.Option("--lock", "-l", help="Pin track position(s), 1-based, e.g. `--lock 14:1`."),
+    ] = None,
+) -> None:
+    """Fetch a playlist once and compare all 6 full-playlist listening modes side-by-side."""
+    settings = get_settings()
+    try:
+        asyncio.run(
+            compare_playlist_workflow(
+                settings,
+                playlist_selector=playlist,
+                override_provider=provider,
+                shuffle_seed=seed,
+                lock_specs=lock or (),
+                console=console,
+            )
+        )
+    except Exception as exc:
+        console.print(f"[bold red]模式对比失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def diff(
+    all_playlists: bool = typer.Option(
+        False,
+        "--all",
+        "-a",
+        help="Also include untracked playlists in the summary table.",
+    ),
+) -> None:
+    """Patrol tracked playlists against QQ Music cloud and report additions/deletions."""
+    settings = get_settings()
+    try:
+        asyncio.run(diff_playlists_workflow(settings, show_all=all_playlists, console=console))
+    except Exception as exc:
+        console.print(f"[bold red]歌单变更巡检失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def cache(
+    search: str = typer.Option("", "--search", "-s", help="Filter cached songs by title, singer, album, or genre."),
+    version: str = typer.Option(
+        "",
+        "--version",
+        "-v",
+        help="Filter by version type: original | live | cover | remix | acoustic | instrumental.",
+    ),
+    limit: int = typer.Option(50, "--limit", "-n", min=1, max=500, help="Max rows to display."),
+) -> None:
+    """Inspect all songs currently cached in local SQLite (`data/songs_profile.db`)."""
+    from .storage import SongCacheDB
+
+    settings = get_settings()
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+        items = db.list_cached_songs(search=search, version_filter=version, limit=limit)
+        stats = db.stats()
+        size_kb = db.db_size_bytes() / 1024.0
+        db_path = db.db_path.resolve()
+
+    table = Table(
+        title=f"本地 SQLite 已缓存歌曲库（共 {stats['native_songs']} 首 · 显示 {len(items)} 首）",
+        show_lines=False,
+    )
+    table.add_column("ID", style="dim", justify="right", width=10)
+    table.add_column("歌曲 / 歌手", style="bold", max_width=28)
+    table.add_column("版本", justify="center", width=10)
+    table.add_column("专辑", style="dim", max_width=22)
+    table.add_column("AI 曲风", max_width=18)
+    table.add_column("能/情", justify="center", width=9)
+    table.add_column("BPM", justify="right", width=4)
+
+    for item in items:
+        prof = item.get("profile")
+        singers = "/".join(item.get("singers") or [])  # type: ignore[arg-type]
+        genre_str = f"{prof['primary_genre']}\n[dim]{prof['sub_genre']}[/dim]" if isinstance(prof, dict) else "-"
+        ev_str = f"{prof['energy']:.1f}/{prof['valence']:.1f}" if isinstance(prof, dict) else "-"
+        ver_label = str(item["version_label"])
+        ver_styled = f"[yellow]{ver_label}[/yellow]" if item["version_type"] != "original" else f"[dim]{ver_label}[/dim]"
+        table.add_row(
+            str(item["song_id"]),
+            f"{item['title']}\n[dim]{singers}[/dim]",
+            ver_styled,
+            str(item.get("album") or "-"),
+            genre_str,
+            ev_str,
+            str(item["bpm"] or "-"),
+        )
+
+    console.print(table)
+    console.print(f"[dim]缓存文件：{db_path}（{size_kb:.1f} KB）| AI 画像条数：{stats['ai_profiles']}[/dim]")
+
+
+@app.command()
+def snapshots(
+    dirid: int | None = typer.Option(
+        None,
+        "--dirid",
+        help="Optional playlist dirid filter.",
+    ),
+    limit: int = typer.Option(
+        20,
+        "--limit",
+        min=1,
+        max=100,
+        help="Maximum snapshots to display.",
+    ),
+) -> None:
+    """List saved pre-sort playlist snapshots available for `qmss undo`."""
+    settings = get_settings()
+    list_snapshots_workflow(settings, dirid=dirid, limit=limit, console=console)
+
+
+@app.command()
+def undo(
+    snapshot_id: str = typer.Argument(
+        ...,
+        help="Snapshot ID to restore (run `qmss snapshots` to list available IDs).",
+    ),
+    apply: bool = typer.Option(
+        False,
+        "--apply",
+        help="Actually write the restored order to QQ Music cloud (defaults to safe preview).",
+    ),
+    allow_diff: bool = typer.Option(
+        False,
+        "--allow-diff",
+        help="Allow restoring surviving songs even if tracks were added/removed since the snapshot.",
+    ),
+) -> None:
+    """Restore a playlist to its pre-sort order from a saved JSON snapshot."""
+    settings = get_settings()
+    try:
+        ok = asyncio.run(
+            undo_snapshot_workflow(
+                settings,
+                snapshot_id=snapshot_id,
+                apply=apply,
+                allow_diff=allow_diff,
+                console=console,
+            )
+        )
+        raise typer.Exit(code=0 if ok else 1)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        console.print(f"[bold red]回滚失败：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc
+
+
+@app.command()
+def ui(
+    port: int = typer.Option(
+        8799,
+        "--port",
+        "-p",
+        min=1024,
+        max=65535,
+        help="Localhost port to bind the Web UI server (strictly 127.0.0.1 only; auto-increments if busy).",
+    ),
+    no_open: bool = typer.Option(
+        False,
+        "--no-open",
+        help="Do not automatically open the Web UI in your default browser.",
+    ),
+) -> None:
+    """Launch the lightweight localhost-only Web UI studio (<100 MB RAM)."""
+    import socket
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from .web import create_web_app
+
+    chosen_port = port
+    for candidate in range(port, min(port + 20, 65535)):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            if sock.connect_ex(("127.0.0.1", candidate)) != 0:
+                chosen_port = candidate
+                break
+
+    if chosen_port != port:
+        console.print(f"[yellow]端口 {port} 已被占用，已自动顺延至空闲端口 {chosen_port}。[/yellow]")
+
+    settings = get_settings()
+    web_app = create_web_app(settings)
+    url = f"http://127.0.0.1:{chosen_port}"
+    console.print(
+        f"[bold green]正在启动 QQmusic-Smart-Sorter 本地 Web UI：[/bold green][link={url}]{url}[/link] "
+        "[dim]（仅监听 127.0.0.1 本机回环，按 Ctrl+C 停止）[/dim]"
+    )
+    if not no_open:
+        threading.Timer(1.0, lambda: webbrowser.open(url)).start()
+    uvicorn.run(web_app, host="127.0.0.1", port=chosen_port, log_level="warning")
+
+
+@app.command("verify-phase0")
+def verify_phase0(
+    method: str | None = typer.Option(
+        None,
+        "--method",
+        "-m",
+        help="If login is needed, choose QR method: qq / wx / mobile.",
+    ),
+    count: int = typer.Option(
+        8,
+        "--count",
+        "-n",
+        min=5,
+        max=10,
+        help="Number of sample public tracks to add to the temporary test playlist (5~10).",
+    ),
+    keep: bool = typer.Option(
+        False,
+        "--keep",
+        help="Keep the temporary test playlist without prompting so you can inspect and run --cleanup later.",
+    ),
+    auto_delete: bool = typer.Option(
+        False,
+        "--auto-delete",
+        help="Automatically delete the temporary test playlist immediately after verification.",
+    ),
+    cleanup: bool = typer.Option(
+        False,
+        "--cleanup",
+        help="Only delete the temporary test playlist created by the previous Phase 0 run.",
+    ),
+) -> None:
+    """Run Phase 0 protocol verification on an isolated temporary test playlist."""
+    settings = get_settings()
+    try:
+        if cleanup:
+            ok = asyncio.run(cleanup_last_phase0_playlist(settings, console=console))
+            raise typer.Exit(code=0 if ok else 1)
+
+        ok = asyncio.run(
+            run_phase0_verification(
+                settings,
+                song_count=count,
+                login_method=method,
+                prompt_delete=not keep and not auto_delete,
+                auto_delete=auto_delete,
+                console=console,
+            )
+        )
+        raise typer.Exit(code=0 if ok else 1)
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        console.print(f"[bold red]Phase 0 验真异常中止：[/bold red]{exc}")
+        raise typer.Exit(code=1) from exc

@@ -1,0 +1,497 @@
+"""SQLite local cache for song native features, AI music profiles, and playlist history.
+
+Each song is fetched from QQ Music and analyzed by the AI provider ONCE globally,
+then shared across all playlists and future re-sorts.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+
+from ..providers.base import SongMusicProfile, SongNativeFeatures
+from ..qqmusic.client import detect_song_version
+
+
+@dataclass(frozen=True)
+class PlaylistStateRecord:
+    """Last-known cloud state of a playlist (used for diffing & incremental insert)."""
+
+    dirid: int
+    tid: int
+    title: str
+    song_ids: list[int]
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class PlaylistCatalogItem:
+    """Cached sidebar metadata for a user's created playlist."""
+
+    dirid: int
+    tid: int
+    title: str
+    songnum: int
+    updated_at: str
+    cloud_update_time: int = 0
+
+
+@dataclass(frozen=True)
+class CachedPlaylistTracks:
+    """Cached track order snapshot for instant (<30 ms) local playlist reopening."""
+
+    dirid: int
+    tid: int
+    title: str
+    declared_total: int
+    tracks: list[dict[str, object]]
+    updated_at: str
+    cloud_update_time: int = 0
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+class SongCacheDB:
+    """Lightweight SQLite store (zero external dependencies) for global song caching."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path))
+        self._conn.execute("PRAGMA journal_mode=WAL;")
+        self._init_schema()
+
+    def _init_schema(self) -> None:
+        self._conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS songs_native (
+                song_id INTEGER PRIMARY KEY,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS songs_profile (
+                song_id INTEGER NOT NULL,
+                provider_key TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (song_id, provider_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_last_state (
+                dirid INTEGER PRIMARY KEY,
+                tid INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                song_ids_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_catalog (
+                dirid INTEGER PRIMARY KEY,
+                tid INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                songnum INTEGER NOT NULL,
+                sort_order INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                cloud_update_time INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_tracks_cache (
+                dirid INTEGER PRIMARY KEY,
+                tid INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                declared_total INTEGER NOT NULL,
+                tracks_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                cloud_update_time INTEGER NOT NULL DEFAULT 0
+            );
+            """
+        )
+        # Safe in-place migration for existing local databases created before cloud_update_time
+        for table in ("playlist_catalog", "playlist_tracks_cache"):
+            cols = {
+                row[1]
+                for row in self._conn.execute(f"PRAGMA table_info({table})").fetchall()
+            }
+            if "cloud_update_time" not in cols:
+                self._conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN cloud_update_time INTEGER NOT NULL DEFAULT 0"
+                )
+        self._conn.commit()
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> SongCacheDB:
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb) -> None:
+        self.close()
+
+    # --- Native features ---
+
+    def get_native_map(self, song_ids: Sequence[int]) -> dict[int, SongNativeFeatures]:
+        if not song_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(int(sid) for sid in song_ids))
+        placeholders = ",".join("?" for _ in unique_ids)
+        rows = self._conn.execute(
+            f"SELECT song_id, payload_json FROM songs_native WHERE song_id IN ({placeholders})",
+            unique_ids,
+        ).fetchall()
+        return {int(row[0]): SongNativeFeatures.model_validate_json(row[1]) for row in rows}
+
+    def upsert_native(self, features: Sequence[SongNativeFeatures]) -> None:
+        if not features:
+            return
+        now = _utc_now_iso()
+        rows = [(f.song_id, f.model_dump_json(), now) for f in features]
+        self._conn.executemany(
+            """
+            INSERT INTO songs_native (song_id, payload_json, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(song_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            rows,
+        )
+        self._conn.commit()
+
+    # --- AI / Native structured profiles + embeddings ---
+
+    def get_profile_map(
+        self,
+        song_ids: Sequence[int],
+        provider_key: str,
+    ) -> dict[int, SongMusicProfile]:
+        if not song_ids:
+            return {}
+        unique_ids = list(dict.fromkeys(int(sid) for sid in song_ids))
+        placeholders = ",".join("?" for _ in unique_ids)
+        rows = self._conn.execute(
+            f"SELECT song_id, payload_json FROM songs_profile "
+            f"WHERE provider_key = ? AND song_id IN ({placeholders})",
+            [provider_key, *unique_ids],
+        ).fetchall()
+        return {int(row[0]): SongMusicProfile.model_validate_json(row[1]) for row in rows}
+
+    def upsert_profiles(
+        self,
+        profiles: Sequence[SongMusicProfile],
+        provider_key: str,
+    ) -> None:
+        if not profiles:
+            return
+        now = _utc_now_iso()
+        rows = [(p.song_id, provider_key, p.model_dump_json(), now) for p in profiles]
+        self._conn.executemany(
+            """
+            INSERT INTO songs_profile (song_id, provider_key, payload_json, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(song_id, provider_key) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                updated_at = excluded.updated_at
+            """,
+            rows,
+        )
+        self._conn.commit()
+
+    # --- Playlist last-known state (for incremental insert & diffing) ---
+
+    def save_playlist_state(
+        self,
+        *,
+        dirid: int,
+        tid: int,
+        title: str,
+        song_ids: Sequence[int],
+    ) -> None:
+        now = _utc_now_iso()
+        self._conn.execute(
+            """
+            INSERT INTO playlist_last_state (dirid, tid, title, song_ids_json, updated_at)
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(dirid) DO UPDATE SET
+                tid = excluded.tid,
+                title = excluded.title,
+                song_ids_json = excluded.song_ids_json,
+                updated_at = excluded.updated_at
+            """,
+            (dirid, tid, title, json.dumps([int(x) for x in song_ids]), now),
+        )
+        self._conn.commit()
+
+    def get_playlist_state(self, dirid: int) -> PlaylistStateRecord | None:
+        row = self._conn.execute(
+            "SELECT dirid, tid, title, song_ids_json, updated_at "
+            "FROM playlist_last_state WHERE dirid = ?",
+            (dirid,),
+        ).fetchone()
+        if row is None:
+            return None
+        return PlaylistStateRecord(
+            dirid=int(row[0]),
+            tid=int(row[1]),
+            title=str(row[2]),
+            song_ids=[int(x) for x in json.loads(row[3])],
+            updated_at=str(row[4]),
+        )
+
+    def list_playlist_states(self) -> dict[int, PlaylistStateRecord]:
+        rows = self._conn.execute(
+            "SELECT dirid, tid, title, song_ids_json, updated_at FROM playlist_last_state"
+        ).fetchall()
+        return {
+            int(row[0]): PlaylistStateRecord(
+                dirid=int(row[0]),
+                tid=int(row[1]),
+                title=str(row[2]),
+                song_ids=[int(x) for x in json.loads(row[3])],
+                updated_at=str(row[4]),
+            )
+            for row in rows
+        }
+
+    def stats(self) -> dict[str, int]:
+        native_cnt = int(self._conn.execute("SELECT COUNT(*) FROM songs_native").fetchone()[0])
+        profile_cnt = int(self._conn.execute("SELECT COUNT(*) FROM songs_profile").fetchone()[0])
+        playlist_cnt = int(
+            self._conn.execute("SELECT COUNT(*) FROM playlist_last_state").fetchone()[0]
+        )
+        return {
+            "native_songs": native_cnt,
+            "ai_profiles": profile_cnt,
+            "tracked_playlists": playlist_cnt,
+        }
+
+    def db_size_bytes(self) -> int:
+        return self.db_path.stat().st_size if self.db_path.exists() else 0
+
+    def list_cached_songs(
+        self,
+        *,
+        search: str = "",
+        version_filter: str = "",
+        limit: int = 300,
+    ) -> list[dict[str, object]]:
+        """List all cached songs joined with their AI/Native music profiles (newest first)."""
+        native_rows = self._conn.execute(
+            "SELECT song_id, payload_json, updated_at FROM songs_native ORDER BY updated_at DESC"
+        ).fetchall()
+        profile_rows = self._conn.execute(
+            "SELECT song_id, provider_key, payload_json, updated_at FROM songs_profile ORDER BY updated_at DESC"
+        ).fetchall()
+
+        profiles_by_song: dict[int, list[dict[str, object]]] = {}
+        for sid, pkey, pjson, pupdated in profile_rows:
+            prof = SongMusicProfile.model_validate_json(pjson)
+            profiles_by_song.setdefault(int(sid), []).append(
+                {
+                    "provider_key": str(pkey),
+                    "primary_genre": prof.primary_genre,
+                    "sub_genre": prof.sub_genre,
+                    "instrumentation": prof.instrumentation,
+                    "detected_version": prof.detected_version,
+                    "energy": prof.energy,
+                    "valence": prof.valence,
+                    "tempo_feel": prof.tempo_feel,
+                    "acousticness": prof.acousticness,
+                    "vibe_summary": prof.vibe_summary,
+                    "embedding_dim": len(prof.embedding),
+                    "updated_at": str(pupdated),
+                }
+            )
+
+        needle = search.strip().lower()
+        ver_need = version_filter.strip().lower()
+        items: list[dict[str, object]] = []
+
+        for sid, njson, nupdated in native_rows:
+            feat = SongNativeFeatures.model_validate_json(njson)
+            song_profiles = profiles_by_song.get(int(sid), [])
+            primary_prof = song_profiles[0] if song_profiles else None
+            ai_ver = str(primary_prof.get("detected_version", "")) if primary_prof else ""
+            ver_code, ver_label = detect_song_version(
+                feat.title,
+                subtitle=feat.subtitle,
+                album=feat.album,
+                singers=feat.singers,
+                is_original=feat.is_original,
+                ai_detected_version=ai_ver,
+            )
+            if ver_need:
+                if ver_need == "live":
+                    if not ver_code.startswith("live"):
+                        continue
+                elif ver_code != ver_need:
+                    continue
+
+            if needle:
+                haystack = " ".join(
+                    [
+                        str(feat.song_id),
+                        feat.title,
+                        feat.subtitle,
+                        " ".join(feat.singers),
+                        feat.album,
+                        feat.genre,
+                        ver_label,
+                        str(primary_prof.get("primary_genre", "")) if primary_prof else "",
+                        str(primary_prof.get("sub_genre", "")) if primary_prof else "",
+                        str(primary_prof.get("vibe_summary", "")) if primary_prof else "",
+                    ]
+                ).lower()
+                if needle not in haystack:
+                    continue
+
+            items.append(
+                {
+                    "song_id": feat.song_id,
+                    "title": feat.title,
+                    "subtitle": feat.subtitle,
+                    "singers": feat.singers,
+                    "album": feat.album,
+                    "cover_url": feat.cover_url,
+                    "version_type": ver_code,
+                    "version_label": ver_label,
+                    "bpm": feat.bpm,
+                    "genre": feat.genre,
+                    "language": feat.language,
+                    "pub_time": feat.pub_time,
+                    "native_updated_at": str(nupdated),
+                    "profile": primary_prof,
+                    "provider_keys": [str(p["provider_key"]) for p in song_profiles],
+                }
+            )
+            if len(items) >= limit:
+                break
+
+        return items
+
+    def delete_song_cache(self, song_id: int) -> bool:
+        """Delete both native signals and AI profiles for one song so it can be re-analyzed."""
+        cur1 = self._conn.execute("DELETE FROM songs_native WHERE song_id = ?", (song_id,))
+        cur2 = self._conn.execute("DELETE FROM songs_profile WHERE song_id = ?", (song_id,))
+        self._conn.commit()
+        return (cur1.rowcount + cur2.rowcount) > 0
+
+    # --- Instant-load sidebar catalog & playlist track order cache ---
+
+    def save_playlist_catalog(self, items: Sequence[tuple[int, ...]]) -> None:
+        """Persist `(dirid, tid, title, songnum[, cloud_update_time])` in display order."""
+        now = _utc_now_iso()
+        self._conn.execute("DELETE FROM playlist_catalog")
+        rows = []
+        for idx, item in enumerate(items):
+            dirid, tid, title, songnum = item[0], item[1], item[2], item[3]
+            cloud_ut = int(item[4]) if len(item) >= 5 else 0
+            rows.append((int(dirid), int(tid), str(title), int(songnum), idx, now, cloud_ut))
+        self._conn.executemany(
+            """
+            INSERT INTO playlist_catalog (dirid, tid, title, songnum, sort_order, updated_at, cloud_update_time)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            rows,
+        )
+        self._conn.commit()
+
+    def load_playlist_catalog(self) -> list[PlaylistCatalogItem]:
+        rows = self._conn.execute(
+            "SELECT dirid, tid, title, songnum, updated_at, cloud_update_time "
+            "FROM playlist_catalog ORDER BY sort_order ASC"
+        ).fetchall()
+        return [
+            PlaylistCatalogItem(
+                dirid=int(r[0]),
+                tid=int(r[1]),
+                title=str(r[2]),
+                songnum=int(r[3]),
+                updated_at=str(r[4]),
+                cloud_update_time=int(r[5] or 0),
+            )
+            for r in rows
+        ]
+
+    def save_playlist_tracks_cache(
+        self,
+        *,
+        dirid: int,
+        tid: int,
+        title: str,
+        declared_total: int,
+        tracks: Sequence[dict[str, object]],
+        cloud_update_time: int = 0,
+    ) -> None:
+        now = _utc_now_iso()
+        self._conn.execute(
+            """
+            INSERT INTO playlist_tracks_cache (
+                dirid, tid, title, declared_total, tracks_json, updated_at, cloud_update_time
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(dirid) DO UPDATE SET
+                tid = excluded.tid,
+                title = excluded.title,
+                declared_total = excluded.declared_total,
+                tracks_json = excluded.tracks_json,
+                updated_at = excluded.updated_at,
+                cloud_update_time = excluded.cloud_update_time
+            """,
+            (
+                int(dirid),
+                int(tid),
+                str(title),
+                int(declared_total),
+                json.dumps(list(tracks), ensure_ascii=False),
+                now,
+                int(cloud_update_time),
+            ),
+        )
+        self._conn.commit()
+
+    def load_playlist_tracks_cache(self, dirid: int) -> CachedPlaylistTracks | None:
+        row = self._conn.execute(
+            "SELECT dirid, tid, title, declared_total, tracks_json, updated_at, cloud_update_time "
+            "FROM playlist_tracks_cache WHERE dirid = ?",
+            (int(dirid),),
+        ).fetchone()
+        if row is None:
+            return None
+        return CachedPlaylistTracks(
+            dirid=int(row[0]),
+            tid=int(row[1]),
+            title=str(row[2]),
+            declared_total=int(row[3]),
+            tracks=list(json.loads(row[4])),
+            updated_at=str(row[5]),
+            cloud_update_time=int(row[6] or 0),
+        )
+
+    def load_all_playlist_tracks_cache(self) -> dict[int, CachedPlaylistTracks]:
+        rows = self._conn.execute(
+            "SELECT dirid, tid, title, declared_total, tracks_json, updated_at, cloud_update_time "
+            "FROM playlist_tracks_cache"
+        ).fetchall()
+        return {
+            int(row[0]): CachedPlaylistTracks(
+                dirid=int(row[0]),
+                tid=int(row[1]),
+                title=str(row[2]),
+                declared_total=int(row[3]),
+                tracks=list(json.loads(row[4])),
+                updated_at=str(row[5]),
+                cloud_update_time=int(row[6] or 0),
+            )
+            for row in rows
+        }
+
+    def invalidate_playlist_tracks_cache(self, dirid: int) -> None:
+        self._conn.execute("DELETE FROM playlist_tracks_cache WHERE dirid = ?", (int(dirid),))
+        self._conn.commit()

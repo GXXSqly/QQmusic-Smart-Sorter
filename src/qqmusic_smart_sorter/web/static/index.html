@@ -1,0 +1,1807 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" type="image/x-icon" href="/favicon.ico" />
+<title>QQ 音乐智能理歌台 · QQmusic-Smart-Sorter</title>
+<style>
+  :root {
+    /* Cohesive Warm Oat & Champagne-Ivory Palette */
+    --canvas: #ebe6dc;
+    --sidebar: #f3efe6;
+    --surface: #faf7f0;
+    --surface-pure: #fcfaf4;
+    --surface-tint: #f1ebe0;
+    --border: #dfd8ca;
+    --border-strong: #cfc6b5;
+
+    --ink: #1c1917;
+    --ink-2: #44403c;
+    --muted: #78716c;
+    --muted-2: #a8a29e;
+
+    --forest: #0e5a44;
+    --forest-2: #157d5e;
+    --emerald: #0f9f6e;
+    --emerald-hover: #0b855c;
+    --emerald-soft: #e6f6ef;
+    --emerald-ink: #086346;
+
+    --gold-bg: linear-gradient(135deg, #fef3c7 0%, #fde68a 100%);
+    --gold-ink: #92400e;
+    --gold-border: #f59e0b66;
+
+    --violet: #7c3aed;
+    --violet-soft: #f3ecff;
+    --amber: #c26d0a;
+    --amber-soft: #fef7e6;
+    --rose: #be123c;
+    --rose-soft: #ffeef1;
+    --blue: #0369a1;
+    --blue-soft: #e8f5fd;
+
+    --shadow-sm: 0 1px 2px rgba(28, 25, 23, 0.04);
+    --shadow-md: 0 8px 26px rgba(28, 25, 23, 0.055), 0 1px 3px rgba(28, 25, 23, 0.04);
+    --shadow-hero: 0 12px 32px rgba(14, 90, 68, 0.22);
+    --radius-lg: 20px;
+    --radius-md: 13px;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { width: 100%; height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei UI", "Segoe UI", sans-serif;
+    background:
+      radial-gradient(circle at 86% 6%, rgba(15, 159, 110, 0.085), transparent 44%),
+      radial-gradient(circle at 18% 96%, rgba(198, 149, 72, 0.10), transparent 46%),
+      var(--canvas);
+    color: var(--ink);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  /* Top Header — Clean & Uncluttered */
+  header {
+    height: 62px;
+    padding: 0 26px;
+    background: rgba(248, 245, 238, 0.94);
+    backdrop-filter: blur(12px);
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-shrink: 0;
+    z-index: 10;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand-logo {
+    width: 32px; height: 32px; border-radius: 10px;
+    background: linear-gradient(135deg, #0e5a44, #14966a);
+    display: flex; align-items: center; justify-content: center;
+    color: #fef3c7; font-size: 16px; font-weight: 800;
+    box-shadow: 0 4px 12px rgba(14, 90, 68, 0.26);
+  }
+  .brand-name { font-size: 17px; font-weight: 800; letter-spacing: -0.015em; color: var(--ink); }
+  .brand-ver {
+    font-size: 11px; font-weight: 600; color: var(--muted);
+    background: var(--surface-tint); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--border);
+  }
+
+  .header-right { display: flex; align-items: center; gap: 10px; }
+  .status-chip {
+    display: inline-flex; align-items: center; gap: 6px;
+    font-size: 12.5px; font-weight: 600; color: var(--ink-2);
+    background: var(--surface-tint); border: 1px solid var(--border);
+    padding: 5px 12px; border-radius: 999px;
+  }
+  .status-chip.ok { background: var(--emerald-soft); border-color: #b7e6d2; color: var(--emerald-ink); }
+  .status-chip.warn { background: var(--amber-soft); border-color: #f6d594; color: var(--amber); }
+  .status-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+
+  /* Main Layout */
+  main { flex: 1; display: grid; grid-template-columns: 300px 1fr; min-height: 0; }
+  @media (max-width: 1120px) { main { grid-template-columns: 248px 1fr; } }
+
+  /* Warm Parchment Sidebar */
+  aside {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; min-height: 0;
+  }
+  .nav-tabs {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+    padding: 14px 14px 10px; border-bottom: 1px solid var(--border);
+  }
+  .nav-tab {
+    padding: 9px 10px; border-radius: 11px; border: 1px solid transparent;
+    background: transparent; color: var(--muted);
+    font-size: 13px; font-weight: 700; cursor: pointer;
+    display: flex; align-items: center; justify-content: center; gap: 6px; transition: all 0.14s;
+  }
+  .nav-tab:hover { background: var(--canvas); color: var(--ink); }
+  .nav-tab.active {
+    background: var(--surface-pure); border-color: var(--border-strong); color: var(--forest);
+    box-shadow: var(--shadow-sm);
+  }
+  .nav-count {
+    font-size: 11px; font-weight: 700; padding: 1px 7px; border-radius: 999px;
+    background: var(--surface-tint); color: var(--ink-2);
+  }
+  .nav-tab.active .nav-count { background: var(--emerald-soft); color: var(--emerald-ink); }
+
+  .sidebar-controls {
+    padding: 12px 14px; border-bottom: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .search-input {
+    width: 100%; padding: 9px 13px; border-radius: 10px;
+    border: 1px solid var(--border); background: var(--surface-pure); color: var(--ink);
+    font-size: 13px; outline: none; transition: border-color 0.14s, box-shadow 0.14s;
+  }
+  .search-input:focus { border-color: var(--emerald); box-shadow: 0 0 0 3px rgba(15, 159, 110, 0.12); }
+
+  .sync-box {
+    background: var(--surface-tint); border: 1px solid var(--border);
+    border-radius: 12px; padding: 10px 11px; display: flex; flex-direction: column; gap: 6px;
+  }
+  .sync-hint { font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+
+  .playlist-list { flex: 1; overflow-y: auto; padding: 10px; display: flex; flex-direction: column; gap: 4px; }
+  .pl-item {
+    padding: 11px 13px; border-radius: 12px; cursor: pointer;
+    border: 1px solid transparent; border-left: 3.5px solid transparent;
+    transition: all 0.12s;
+    display: flex; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .pl-item:hover { background: rgba(255, 255, 255, 0.7); }
+  .pl-item.active {
+    background: var(--surface-pure);
+    border-color: var(--border);
+    border-left-color: var(--emerald);
+    box-shadow: var(--shadow-sm);
+  }
+  .pl-title {
+    font-size: 14px; font-weight: 700; color: var(--ink);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .pl-item.active .pl-title { color: var(--forest); }
+  .pl-tag-line { font-size: 11.5px; color: var(--emerald-ink); margin-top: 2px; font-weight: 600; }
+
+  /* Buttons */
+  .btn {
+    padding: 8px 14px; border-radius: 10px; border: 1px solid var(--border-strong);
+    background: var(--surface-pure); color: var(--ink-2); font-size: 13px; font-weight: 600;
+    cursor: pointer; transition: all 0.14s ease;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap;
+  }
+  .btn:hover:not(:disabled) { border-color: #a8a29e; color: var(--ink); background: var(--surface-tint); }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn.sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+  .btn.hero {
+    padding: 12px 24px; font-size: 14px; font-weight: 700; border-radius: 12px;
+    background: linear-gradient(135deg, #0e5a44, #128562); border-color: transparent; color: #ffffff;
+    box-shadow: var(--shadow-hero);
+  }
+  .btn.hero:hover:not(:disabled) { filter: brightness(1.07); transform: translateY(-1px); }
+  .btn.soft-emerald { background: var(--emerald-soft); border-color: #a7dfc6; color: var(--emerald-ink); }
+  .btn.soft-emerald:hover:not(:disabled) { background: #d5f0e4; }
+  .btn.danger { background: var(--rose-soft); border-color: #fbc5cf; color: var(--rose); }
+  .btn.danger:hover:not(:disabled) { background: #ffe0e6; }
+
+  .badge {
+    font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px;
+    background: var(--surface-tint); color: var(--muted); border: 1px solid var(--border); flex-shrink: 0;
+  }
+  .badge.tracked { background: var(--emerald-soft); border-color: #b7e6d2; color: var(--emerald-ink); }
+  .badge.diff { background: #efd0c0; border-color: #cc7755; color: #78230b; }
+  .badge.new-tag { background: #b54522; border-color: #9a3719; color: #fffaf5; }
+
+  /* Version Pills — Prestige Gold for Original, Rich Distinct Tints for Live/Cover */
+  .ver-pill {
+    display: inline-flex; align-items: center; gap: 3px;
+    font-size: 11px; font-weight: 700; padding: 2px 8px; border-radius: 6px;
+    margin-left: 7px; vertical-align: 1px; border: 1px solid transparent; letter-spacing: 0.01em;
+  }
+  .ver-original {
+    background: var(--gold-bg);
+    color: var(--gold-ink);
+    border-color: var(--gold-border);
+    box-shadow: 0 1px 2px rgba(180, 83, 9, 0.10);
+  }
+  .ver-live_original { background: #ffe4e6; color: #be123c; border-color: #fda4af; }
+  .ver-live_cover { background: #fae8ff; color: #86198F; border-color: #e879f9; }
+  .ver-live_collab { background: #ffedd5; color: #c2410c; border-color: #fdba74; }
+  .ver-live { background: #fff1f2; color: #e11d48; border-color: #fecdd3; }
+  .ver-cover { background: #ede9fe; color: #5b21b6; border-color: #c4b5FD; }
+  .ver-remix { background: #e0f2fe; color: #0369a1; border-color: #7dd3fc; }
+  .ver-acoustic { background: #ccfbf1; color: #0f766e; border-color: #5eead4; }
+  .ver-instrumental { background: #e7ece9; color: #3f5249; border-color: #c7d2cc; }
+
+  /* Workspace */
+  .workspace {
+    flex: 1; overflow-y: auto; padding: 26px 32px 48px;
+    display: flex; flex-direction: column; gap: 20px; min-height: 0;
+  }
+  .card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-lg); padding: 24px 28px; box-shadow: var(--shadow-md);
+  }
+  .card.hero-banner {
+    background: linear-gradient(180deg, #fbf8f1 0%, #f5efe2 100%);
+    border-color: #dcd3c2;
+  }
+
+  /* Real Album Art Mosaic & Song Covers */
+  .hero-left { display: flex; align-items: center; gap: 18px; min-width: 0; }
+  .mosaic-box {
+    width: 68px; height: 68px; border-radius: 14px; overflow: hidden; flex-shrink: 0;
+    background: var(--surface-tint); border: 1px solid var(--border-strong);
+    display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr;
+    box-shadow: 0 6px 18px rgba(28, 25, 23, 0.12);
+  }
+  .mosaic-box.single { display: block; }
+  .mosaic-box img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+  .song-cell { display: flex; align-items: center; gap: 12px; min-width: 220px; }
+  .cover-thumb {
+    width: 42px; height: 42px; border-radius: 9px; flex-shrink: 0; overflow: hidden;
+    background: var(--surface-tint); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; color: var(--muted-2);
+    box-shadow: 0 2px 6px rgba(28, 25, 23, 0.08);
+  }
+  .cover-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+
+  /* Empty Welcome */
+  .empty-state {
+    margin: auto; text-align: center; max-width: 520px;
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: 24px; padding: 48px 38px; box-shadow: var(--shadow-md);
+  }
+  .empty-icon {
+    width: 60px; height: 60px; margin: 0 auto 18px; border-radius: 18px;
+    background: linear-gradient(135deg, #0e5a44, #14966a); color: #fef3c7; font-size: 28px;
+    display: flex; align-items: center; justify-content: center;
+    box-shadow: 0 8px 20px rgba(14, 90, 68, 0.22);
+  }
+  .empty-state h2 { font-size: 24px; font-weight: 800; color: var(--ink); margin-bottom: 10px; }
+  .empty-state p { font-size: 14px; color: var(--muted); line-height: 1.8; }
+
+  /* Hero Header */
+  .hero-top { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 16px; }
+  .hero-title-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .hero-title { font-size: 32px; font-weight: 800; letter-spacing: -0.025em; color: var(--ink); line-height: 1.12; }
+  .hero-sub { font-size: 13px; color: var(--muted); margin-top: 7px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .hero-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  .mode-section { margin-top: 20px; padding-top: 16px; border-top: 1px solid rgba(28, 25, 23, 0.08); }
+  .mode-section-label { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 10px; }
+  .mode-bar { display: flex; flex-wrap: wrap; gap: 8px; }
+  .mode-pill {
+    padding: 8px 15px; border-radius: 999px; font-size: 13px; font-weight: 600;
+    border: 1px solid var(--border-strong); background: #fcf9f2; color: var(--ink-2);
+    cursor: pointer; transition: all 0.14s;
+  }
+  .mode-pill:hover { border-color: var(--forest); color: var(--forest); background: #ffffff; }
+  .mode-pill.active {
+    background: var(--ink); border-color: var(--ink); color: #fefcf7;
+    box-shadow: 0 4px 12px rgba(28, 25, 23, 0.18);
+  }
+
+  /* Asymmetric Editorial KPI Row */
+  .kpi-row { display: grid; grid-template-columns: 1.55fr 1.05fr 0.85fr; gap: 16px; }
+  @media (max-width: 1120px) { .kpi-row { grid-template-columns: 1fr; } }
+
+  .kpi-card {
+    background: var(--surface); border: 1px solid var(--border);
+    border-radius: var(--radius-lg); padding: 20px 24px; box-shadow: var(--shadow-sm);
+    display: flex; flex-direction: column; justify-content: space-between;
+  }
+  .kpi-card.featured {
+    background: linear-gradient(135deg, #0c4d3b 0%, #147659 100%);
+    border-color: transparent;
+    color: #ffffff;
+    box-shadow: var(--shadow-hero);
+  }
+  .kpi-card.featured .kpi-eyebrow { color: rgba(255, 255, 255, 0.78); }
+  .kpi-card.featured .kpi-hero-num { color: #ffffff; }
+  .kpi-card.featured .kpi-foot { color: rgba(255, 255, 255, 0.84); }
+
+  .kpi-eyebrow { font-size: 12px; font-weight: 700; color: var(--muted); margin-bottom: 8px; }
+  .kpi-hero-num {
+    font-size: 32px; font-weight: 800; letter-spacing: -0.02em; color: var(--ink);
+    display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; font-variant-numeric: tabular-nums;
+  }
+  .kpi-delta-pill {
+    font-size: 13px; font-weight: 800; padding: 3px 10px; border-radius: 999px;
+  }
+  .kpi-card.featured .kpi-delta-pill.pos { background: #fde68a; color: #78350f; }
+  .kpi-card.featured .kpi-delta-pill.neg { background: rgba(255, 255, 255, 0.18); color: #fef3c7; }
+  .kpi-delta-pill.pos { background: #dcfce7; color: #15803d; }
+  .kpi-delta-pill.neg { background: #fef3c7; color: #b45309; }
+  .kpi-foot { font-size: 12.5px; color: var(--muted); margin-top: 8px; line-height: 1.5; }
+  .kpi-mid-num { font-size: 20px; font-weight: 800; color: var(--ink); }
+
+  /* Chart Card */
+  .section-head {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-start;
+    gap: 12px; margin-bottom: 14px;
+  }
+  .section-title { font-size: 17px; font-weight: 800; color: var(--ink); }
+  .section-desc { font-size: 12.5px; color: var(--muted); margin-top: 4px; line-height: 1.55; }
+
+  .segmented {
+    display: inline-flex; background: var(--surface-tint); border: 1px solid var(--border);
+    padding: 3px; border-radius: 11px; gap: 2px;
+  }
+  .seg-btn {
+    padding: 6px 13px; border-radius: 8px; border: none; background: transparent;
+    color: var(--muted); font-size: 12.5px; font-weight: 700; cursor: pointer; transition: all 0.14s;
+  }
+  .seg-btn.active {
+    background: var(--surface-pure); color: var(--ink);
+    box-shadow: 0 1px 4px rgba(28, 25, 23, 0.10);
+  }
+
+  .chart-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--muted); margin-bottom: 10px; }
+  .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .line-swatch { width: 14px; height: 3px; border-radius: 99px; display: inline-block; }
+  .line-swatch.dashed { background: transparent; border-top: 2px dashed #a8a29e; height: 0; }
+  .dot-swatch { width: 9px; height: 9px; border-radius: 50%; display: inline-block; }
+
+  .chart-wrap { position: relative; width: 100%; }
+  svg.curve-svg { width: 100%; height: 225px; display: block; overflow: visible; }
+  .chart-tooltip {
+    position: absolute; pointer-events: none;
+    background: rgba(255, 254, 251, 0.98); border: 1px solid var(--border-strong);
+    border-radius: 13px; padding: 11px 15px; font-size: 12.5px; color: var(--ink);
+    box-shadow: 0 12px 32px rgba(28, 25, 23, 0.16); display: none; z-index: 25; max-width: 310px;
+  }
+
+  /* Progress Box */
+  .progress-box {
+    padding: 15px 20px; border-radius: 14px;
+    background: var(--emerald-soft); border: 1px solid #a7dfc6; color: var(--forest);
+    display: none; align-items: center; gap: 12px; font-size: 13.5px; font-weight: 600;
+  }
+  .spinner {
+    width: 17px; height: 17px; border-radius: 50%;
+    border: 2.5px solid #b7e6d2; border-top-color: var(--forest);
+    animation: spin 0.8s linear infinite; flex-shrink: 0;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Tracklist Table */
+  .table-card { padding: 0; overflow: hidden; }
+  .table-header-bar {
+    padding: 18px 26px; border-bottom: 1px solid var(--border);
+    display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;
+    background: var(--surface);
+  }
+  table.tracks { width: 100%; border-collapse: collapse; background: var(--surface); }
+  table.tracks th {
+    text-align: left; font-size: 11.5px; color: var(--muted); font-weight: 700;
+    padding: 11px 14px; border-bottom: 1px solid var(--border); background: var(--surface-tint);
+    white-space: nowrap;
+  }
+  th .help-dot {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 14px; height: 14px; border-radius: 50%; margin-left: 3px;
+    border: 1px solid var(--border-strong); color: var(--muted); font-size: 10px; font-weight: 700; cursor: help;
+  }
+  table.tracks td {
+    padding: 13px 14px; border-bottom: 1px solid #ebe4d7; vertical-align: middle; font-size: 13px;
+  }
+  table.tracks tbody tr:hover td { background: #f3ede0; }
+  table.tracks tbody tr.inserted-row td { background: #f5e6dc; }
+  table.tracks tbody tr.inserted-row td:first-child { box-shadow: inset 4px 0 0 #b54522; }
+  table.tracks tbody tr.locked-row td { background: #fbf1d8; }
+  table.tracks tbody tr.track-row { cursor: grab; transition: background 0.12s, opacity 0.12s; }
+  table.tracks tbody tr.track-row:active { cursor: grabbing; }
+  table.tracks tbody tr.track-row.dragging { opacity: 0.42; background: #ede5d6 !important; }
+  table.tracks tbody tr.track-row.drag-over-top td { box-shadow: inset 0 2.5px 0 var(--forest); }
+  table.tracks tbody tr.track-row.drag-over-bottom td { box-shadow: inset 0 -2.5px 0 var(--forest); }
+
+  .rank-cell { display: flex; align-items: center; gap: 7px; }
+  .drag-grip {
+    color: #bfb4a2; font-size: 13px; letter-spacing: -1.5px; line-height: 1;
+    user-select: none; cursor: grab; padding: 4px 2px; transition: color 0.12s;
+  }
+  tr.track-row:hover .drag-grip { color: var(--forest); }
+
+  /* Health Check Modal */
+  .health-summary {
+    background: linear-gradient(180deg, #fbf8f1 0%, #f4ede0 100%);
+    border: 1px solid var(--border-strong); border-radius: 14px; padding: 16px 18px; margin-bottom: 18px;
+  }
+  .health-head-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .health-grade { font-size: 18px; font-weight: 800; color: var(--forest); }
+  .health-grade.warn { color: #9e3c1e; }
+  .health-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-top: 12px; }
+  @media (max-width: 680px) { .health-stats { grid-template-columns: repeat(2, 1fr); } }
+  .health-stat {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 9px 12px; text-align: center;
+  }
+  .health-stat-num { font-size: 20px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; }
+  .health-stat-num.alert { color: #b54522; }
+  .health-stat-label { font-size: 11.5px; color: var(--muted); margin-top: 2px; font-weight: 600; }
+  .health-section { margin-top: 16px; }
+  .health-section-title {
+    font-size: 13.5px; font-weight: 800; color: var(--ink); margin-bottom: 8px;
+    display: flex; align-items: center; gap: 8px;
+  }
+  .health-list { display: flex; flex-direction: column; gap: 8px; }
+  .health-item {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    background: var(--surface-pure); border: 1px solid var(--border); border-radius: 11px; padding: 10px 13px;
+  }
+  .health-empty {
+    font-size: 12.5px; color: var(--emerald-ink); background: var(--emerald-soft);
+    border: 1px solid #b7e6d2; border-radius: 10px; padding: 10px 13px; font-weight: 600;
+  }
+
+  .rank-new { font-size: 18px; font-weight: 800; color: var(--ink); font-variant-numeric: tabular-nums; line-height: 1.1; }
+  .rank-old { font-size: 11px; color: var(--muted-2); margin-top: 2px; font-weight: 600; }
+  .song-title { font-size: 15px; font-weight: 700; color: var(--ink); line-height: 1.35; }
+  .song-meta { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+  .genre-main { font-size: 13px; font-weight: 700; color: var(--ink-2); }
+  .genre-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; }
+  .vibe-text { font-size: 12.5px; color: var(--ink-2); line-height: 1.5; max-width: 310px; }
+
+  .meter-pair { display: flex; flex-direction: column; gap: 6px; min-width: 112px; }
+  .meter-row { display: flex; align-items: center; gap: 7px; font-size: 11.5px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+  .meter-bar { flex: 1; height: 6px; border-radius: 99px; background: #e7e2d8; overflow: hidden; }
+  .meter-fill-e { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #10b981, #0e5a44); }
+  .meter-fill-v { height: 100%; border-radius: 99px; background: linear-gradient(90deg, #a78bfa, #d946ef); }
+
+  .seam-chip {
+    display: inline-block; padding: 3px 8px; border-radius: 8px; font-size: 12px; font-weight: 700;
+    font-variant-numeric: tabular-nums; background: var(--emerald-soft); color: var(--emerald-ink);
+  }
+  .seam-chip.low { background: var(--amber-soft); color: var(--amber); }
+
+  .lock-btn {
+    border: 1px solid var(--border-strong); background: var(--surface-pure); color: var(--muted);
+    border-radius: 8px; padding: 5px 9px; cursor: pointer; font-size: 12px; font-weight: 600; transition: all 0.12s;
+  }
+  .lock-btn:hover { border-color: var(--amber); color: var(--amber); }
+  .lock-btn.locked { background: #fef3c7; border-color: #f59e0b; color: #92400e; }
+  .slot-select {
+    background: #fff; color: #92400e; border: 1px solid #f59e0b;
+    border-radius: 7px; font-size: 12px; font-weight: 700; padding: 4px 5px; margin-left: 4px;
+  }
+
+  select.ctrl {
+    padding: 8px 12px; border-radius: 10px; border: 1px solid var(--border-strong);
+    background: var(--surface-pure); color: var(--ink); font-size: 13px; font-weight: 600;
+  }
+
+  /* Cache Filter Bar */
+  .filter-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 16px; }
+  .filter-pill {
+    padding: 6px 12px; border-radius: 999px; border: 1px solid var(--border-strong);
+    background: var(--surface-pure); color: var(--ink-2); font-size: 12.5px; font-weight: 600; cursor: pointer; transition: all 0.12s;
+  }
+  .filter-pill:hover { border-color: var(--forest); color: var(--forest); }
+  .filter-pill.active { background: var(--ink); border-color: var(--ink); color: #fefcf7; }
+
+  /* Modals & Toast */
+  .modal-backdrop {
+    position: fixed; inset: 0; background: rgba(28, 25, 23, 0.45); backdrop-filter: blur(4px);
+    display: none; align-items: center; justify-content: center; z-index: 50; padding: 20px;
+  }
+  .modal {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 20px;
+    max-width: 840px; width: 100%; max-height: 84vh; overflow-y: auto; padding: 24px 28px;
+    box-shadow: 0 24px 64px rgba(28, 25, 23, 0.24);
+  }
+  .modal-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
+  .modal-header h3 { font-size: 18px; font-weight: 800; color: var(--ink); }
+
+  .toast {
+    position: fixed; right: 24px; bottom: 24px; z-index: 60; padding: 13px 18px; border-radius: 14px;
+    background: #1c1917; color: #fafaf9; font-size: 13.5px; font-weight: 600;
+    box-shadow: 0 14px 36px rgba(28, 25, 23, 0.28); display: none; max-width: 460px;
+  }
+  .toast.error { background: #be123c; color: #fff; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <div class="brand-logo">♪</div>
+    <span class="brand-name">QQ 音乐智能理歌台</span>
+    <span id="versionTag" class="brand-ver">v0.1</span>
+  </div>
+  <div class="header-right">
+    <span id="authPill" class="status-chip"><i class="status-dot"></i>检测登录态...</span>
+    <span id="aiPill" class="status-chip">AI 引擎...</span>
+    <button class="btn sm" onclick="openSnapshotsModal()">历史快照 / 还原</button>
+  </div>
+</header>
+
+<main>
+  <aside>
+    <div class="nav-tabs">
+      <button id="tabPlaylists" class="nav-tab active" onclick="switchWorkspaceTab('playlists')">
+        我的歌单 <span id="tabPlCount" class="nav-count">0</span>
+      </button>
+      <button id="tabCache" class="nav-tab" onclick="switchWorkspaceTab('cache')">
+        已缓存库 <span id="tabCacheCount" class="nav-count">0</span>
+      </button>
+    </div>
+
+    <div class="sidebar-controls">
+      <input id="plSearch" class="search-input" placeholder="搜索我的歌单..." oninput="renderPlaylists()" />
+      <div class="sync-box">
+        <button class="btn sm soft-emerald" style="width:100%;" onclick="runDiffPatrol()" id="diffBtn">
+          同步云端 & 检查新歌
+        </button>
+        <div class="sync-hint">拉取手机端新建或修改的歌单，并自动标出已整理歌单的新增曲目，方便一键增量插空。</div>
+      </div>
+    </div>
+
+    <div id="playlistList" class="playlist-list">
+      <div style="padding:18px;color:var(--muted);font-size:13px;">正在读取你的 QQ 音乐自建歌单...</div>
+    </div>
+  </aside>
+
+  <section class="workspace" id="workspace">
+    <div id="progressBox" class="progress-box">
+      <div class="spinner"></div>
+      <div id="progressText">正在加载歌单...</div>
+    </div>
+
+    <!-- Empty Welcome State -->
+    <div id="emptyState" class="empty-state">
+      <div class="empty-icon">♫</div>
+      <h2>选一个歌单，开始丝滑编排</h2>
+      <p>
+        点击左侧任意自建歌单，系统会优先命中本地 SQLite 永久缓存，用 <strong>Gemini 4 Neon + Embedding 2</strong>
+        精准区分 <strong>★ 原唱</strong>、<strong>原唱 Live</strong>、<strong>翻唱 Live</strong>、<strong>原唱合唱 Live</strong> 与曲风情绪，零风险预览 7 种听歌模式后再一键安全同步至官方 App。
+      </p>
+    </div>
+
+    <!-- Playlist Editor View -->
+    <div id="editorView" style="display:none;flex-direction:column;gap:20px;">
+      <div class="card hero-banner">
+        <div class="hero-top">
+          <div class="hero-left">
+            <div id="mosaicBox" class="mosaic-box"></div>
+            <div style="min-width:0;">
+              <div class="hero-title-row">
+                <h1 id="plHeading" class="hero-title">歌单名称</h1>
+                <span id="plMetaBadge" class="badge"></span>
+                <span id="diffBannerBadge" class="badge diff" style="display:none;"></span>
+              </div>
+              <div id="providerNote" class="hero-sub"></div>
+            </div>
+          </div>
+          <div class="hero-actions">
+            <select id="providerSelect" class="ctrl" onchange="reloadCurrentPlaylist(false)">
+              <option value="gemini_ai_studio">Gemini 4 Neon（AI Studio 主力）</option>
+              <option value="openai_compatible">OpenAI 兼容 / 本地 Strata</option>
+              <option value="native_only">无 API Key 原生标签模式</option>
+            </select>
+            <button class="btn" onclick="openHealthModal()" title="检查当前歌单的重复曲目、非原唱版本与风格离群歌曲">歌单体检</button>
+            <button class="btn" onclick="openCompareModal()">对比全部 6 模式</button>
+            <button class="btn" id="clearLocksBtn" onclick="clearAllLocks()" style="display:none;">清空锁位</button>
+            <button class="btn hero" id="applyBtn" onclick="openApplyModal()">应用新顺序到 QQ 音乐</button>
+          </div>
+        </div>
+
+        <div class="mode-section">
+          <div class="mode-section-label">听歌风格模式（点击瞬间重排，未点右上角同步前绝不改动云端）</div>
+          <div id="modeBar" class="mode-bar"></div>
+        </div>
+      </div>
+
+      <!-- Asymmetric Editorial KPIs -->
+      <div class="kpi-row">
+        <div class="kpi-card featured">
+          <div class="kpi-eyebrow">听感衔接顺滑度（排序前 → 排序后）</div>
+          <div class="kpi-hero-num">
+            <span id="kpiScore">-</span>
+            <span id="kpiDelta" class="kpi-delta-pill pos">-</span>
+          </div>
+          <div class="kpi-foot" id="kpiSeamFoot">最弱接缝（最易跳戏处）：-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-eyebrow">缓存命中与版本构成</div>
+          <div class="kpi-mid-num" id="kpiCache">-</div>
+          <div class="kpi-foot" id="kpiVersions">-</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-eyebrow">手动锁定锚点</div>
+          <div class="kpi-mid-num"><span id="kpiLocks">0</span> <span style="font-size:13px;font-weight:600;color:var(--muted);">首已锁</span></div>
+          <div class="kpi-foot">点列表「锁定」可固定开场或压轴曲目</div>
+        </div>
+      </div>
+
+      <!-- Dual-Dimension Interactive Chart -->
+      <div class="card">
+        <div class="section-head">
+          <div>
+            <div class="section-title">能量与情绪走势对比图</div>
+            <div class="section-desc">
+              <strong>能量（动静强弱）</strong>：0 轻柔静谧 → 10 高燃舞曲/摇滚；
+              <strong>情绪（悲喜明暗）</strong>：0 伤感低沉 → 10 甜蜜欢快。悬停圆点查看单曲与接缝详情。
+            </div>
+          </div>
+          <div class="segmented">
+            <button id="chartTabEnergy" class="seg-btn active" onclick="setChartMode('energy')">能量对比（排前 vs 排后）</button>
+            <button id="chartTabValence" class="seg-btn" onclick="setChartMode('valence')">情绪对比（排前 vs 排后）</button>
+            <button id="chartTabBoth" class="seg-btn" onclick="setChartMode('both')">双维度同看（排后）</button>
+          </div>
+        </div>
+        <div id="chartLegend" class="chart-legend"></div>
+        <div class="chart-wrap">
+          <svg id="curveSvg" class="curve-svg" viewBox="0 0 920 225" preserveAspectRatio="none"></svg>
+          <div id="chartTooltip" class="chart-tooltip"></div>
+        </div>
+      </div>
+
+      <!-- Tracklist Table -->
+      <div class="card table-card">
+        <div class="table-header-bar">
+          <div>
+            <div class="section-title">新曲序详情与版本识别</div>
+            <div class="section-desc">按住任意行上下<strong>拖拽</strong>即可手动微调顺序（实时重算顺滑度与曲线），点「锁定」可固定开场或压轴锚点。</div>
+          </div>
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span id="customOrderBadge" class="badge diff" style="display:none;">已手动拖拽微调</span>
+            <button class="btn sm" id="resetCustomBtn" style="display:none;" onclick="refreshPreview()">恢复自动排序</button>
+            <button class="btn sm" id="reshuffleBtn" style="display:none;" onclick="reshuffle()">换一组智能洗牌</button>
+          </div>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="tracks">
+            <thead>
+              <tr>
+                <th style="width:82px;">位次</th>
+                <th style="width:128px;">锁定锚点</th>
+                <th id="blockColHeader" style="width:62px;display:none;">区块</th>
+                <th>歌曲 · 版本 · 歌手 / 专辑</th>
+                <th style="width:155px;">AI 细分曲风</th>
+                <th style="width:136px;">能量 / 情绪</th>
+                <th style="width:66px;" title="每分钟节拍数（歌曲快慢速度）。显示 — 表示 QQ 音乐官方曲库未收录该曲 BPM，排序时会自动结合 AI 律动速度感衔接，不影响效果。">
+                  BPM<span class="help-dot">?</span>
+                </th>
+                <th style="width:94px;" title="当前歌曲切到下一首时的融合流畅度（0~1，越高越顺滑），由 AI 语义向量 40% + 连续音乐属性与 BPM 30% + QQ 音乐官方相似图谱 20% + 语种年代版本 10% 加权计算。">
+                  下首衔接<span class="help-dot">?</span>
+                </th>
+                <th>AI 乐评听感</th>
+              </tr>
+            </thead>
+            <tbody id="trackTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cached Songs Library View -->
+    <div id="cacheView" style="display:none;flex-direction:column;gap:20px;">
+      <div class="card hero-banner">
+        <div class="hero-top">
+          <div>
+            <div class="hero-title-row">
+              <h1 class="hero-title">本地已缓存歌曲库</h1>
+              <span id="cacheTotalBadge" class="badge tracked">0 首</span>
+            </div>
+            <div id="cacheDbInfo" class="hero-sub">SQLite 路径加载中...</div>
+          </div>
+          <div class="hero-actions">
+            <button class="btn" onclick="loadCacheLibrary()">刷新列表</button>
+            <button class="btn soft-emerald" onclick="switchWorkspaceTab('playlists')">返回歌单编排</button>
+          </div>
+        </div>
+
+        <div class="filter-bar">
+          <input id="cacheSearchInput" class="search-input" style="max-width:320px;"
+                 placeholder="搜歌名、歌手、专辑、曲风或听感关键词..." oninput="debouncedLoadCache()" />
+          <button class="filter-pill active" onclick="setCacheVersionFilter(this, '')">全部版本</button>
+          <button class="filter-pill" onclick="setCacheVersionFilter(this, 'original')">★ 原唱</button>
+          <button class="filter-pill" onclick="setCacheVersionFilter(this, 'live')">全部 Live</button>
+          <button class="filter-pill" onclick="setCacheVersionFilter(this, 'live_original')">原唱 Live</button>
+          <button class="filter-pill" onclick="setCacheVersionFilter(this, 'live_cover')">翻唱 Live</button>
+          <button class="filter-pill" onclick="setCacheVersionFilter(this, 'live_collab')">原唱合唱 Live</button>
+          <button class="filter-pill" onclick="setCacheVersionFilter(this, 'cover')">翻唱</button>
+          <button class="filter-pill" onclick="setCacheVersionFilter(this, 'remix')">Remix 混音</button>
+        </div>
+      </div>
+
+      <div class="card table-card">
+        <div class="table-header-bar">
+          <div>
+            <div class="section-title">已建档曲目（跨歌单共享，每首歌终身只查一次）</div>
+            <div class="section-desc">点右侧「重置」可清除单首歌缓存，下次打开歌单时会由 Gemini 4 Neon 重新分析（包括精细区分原唱/翻唱/合唱 Live）。</div>
+          </div>
+          <span id="cacheShownCount" class="badge">当前显示 0 首</span>
+        </div>
+        <div style="overflow-x:auto;">
+          <table class="tracks">
+            <thead>
+              <tr>
+                <th>歌曲 · 版本 · 歌手 / 专辑</th>
+                <th style="width:155px;">AI 细分曲风</th>
+                <th style="width:136px;">能量 / 情绪</th>
+                <th style="width:54px;">BPM</th>
+                <th>AI 听感概括</th>
+                <th style="width:112px;">缓存时间</th>
+                <th style="width:76px;">操作</th>
+              </tr>
+            </thead>
+            <tbody id="cacheTbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- Compare Modal -->
+<div id="compareModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('compareModal')">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>全部 6 种听歌模式横向对比</h3>
+      <button class="btn sm" onclick="closeModal('compareModal')">关闭</button>
+    </div>
+    <div id="compareBody"></div>
+  </div>
+</div>
+
+<!-- Playlist Health Check Modal -->
+<div id="healthModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('healthModal')">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>歌单健康体检报告（只读检查）</h3>
+      <button class="btn sm" onclick="closeModal('healthModal')">关闭</button>
+    </div>
+    <div id="healthBody" style="font-size:13px;color:var(--muted);">体检中...</div>
+  </div>
+</div>
+
+<!-- Apply Confirm Modal -->
+<div id="applyModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('applyModal')">
+  <div class="modal" style="max-width:540px;">
+    <div class="modal-header">
+      <h3>确认同步新顺序到 QQ 音乐？</h3>
+      <button class="btn sm" onclick="closeModal('applyModal')">取消</button>
+    </div>
+    <div id="applySummary" style="font-size:13.5px;line-height:1.8;color:var(--ink-2);margin-bottom:20px;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;">
+      <button class="btn" onclick="closeModal('applyModal')">先不改</button>
+      <button class="btn hero" id="confirmApplyBtn" onclick="executeApply()">确认同步（自动备份快照）</button>
+    </div>
+  </div>
+</div>
+
+<!-- Snapshots / Undo Modal -->
+<div id="snapshotsModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('snapshotsModal')">
+  <div class="modal">
+    <div class="modal-header">
+      <h3>历史快照与一键无损还原 (Undo)</h3>
+      <button class="btn sm" onclick="closeModal('snapshotsModal')">关闭</button>
+    </div>
+    <div id="snapshotsBody" style="font-size:13px;color:var(--muted);">读取中...</div>
+  </div>
+</div>
+
+<div id="toast" class="toast"></div>
+
+<script>
+const state = {
+  status: null,
+  activeTab: 'playlists',
+  playlists: [],
+  diffsByDirid: {},
+  currentDirid: null,
+  currentMode: 'smooth_flow',
+  chartMode: 'energy',
+  preview: null,
+  lockedPositions: {},
+  shuffleSeed: 42,
+  progressTimer: null,
+  progressShowTimer: null,
+  cacheVersionFilter: '',
+  cacheSearchTimer: null,
+  dragFromIdx: null,
+};
+
+const VALID_VER_TYPES = [
+  'original', 'live_original', 'live_cover', 'live_collab',
+  'live', 'cover', 'remix', 'acoustic', 'instrumental',
+];
+
+const DISC_SVG = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="2.5"/></svg>`;
+
+function showToast(msg, isError = false) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = 'toast' + (isError ? ' error' : '');
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.style.display = 'none'; }, 4800);
+}
+
+function closeModal(id) { document.getElementById(id).style.display = 'none'; }
+
+async function api(url, opts = {}) {
+  const res = await fetch(url, {
+    headers: { 'Content-Type': 'application/json' },
+    ...opts,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+function versionPillHtml(verType, verLabel) {
+  const safeType = VALID_VER_TYPES.includes(verType) ? verType : 'original';
+  const text = safeType === 'original' ? `★ ${verLabel || '原唱'}` : (verLabel || '原唱');
+  return `<span class="ver-pill ver-${safeType}">${escapeHtml(text)}</span>`;
+}
+
+function coverThumbHtml(url) {
+  if (!url) return `<div class="cover-thumb">${DISC_SVG}</div>`;
+  return `<div class="cover-thumb"><img src="${escapeHtml(url)}" referrerpolicy="no-referrer" loading="lazy" alt="" onerror="this.parentElement.innerHTML=DISC_SVG"/></div>`;
+}
+
+function renderMosaic(covers) {
+  const box = document.getElementById('mosaicBox');
+  if (!covers || !covers.length) {
+    box.className = 'mosaic-box single';
+    box.innerHTML = `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;color:var(--muted-2);">${DISC_SVG}</div>`;
+    return;
+  }
+  if (covers.length < 4) {
+    box.className = 'mosaic-box single';
+    box.innerHTML = `<img src="${escapeHtml(covers[0])}" referrerpolicy="no-referrer" alt=""/>`;
+    return;
+  }
+  box.className = 'mosaic-box';
+  box.innerHTML = covers.slice(0, 4).map(u => `<img src="${escapeHtml(u)}" referrerpolicy="no-referrer" alt=""/>`).join('');
+}
+
+function switchWorkspaceTab(tab) {
+  state.activeTab = tab;
+  document.getElementById('tabPlaylists').classList.toggle('active', tab === 'playlists');
+  document.getElementById('tabCache').classList.toggle('active', tab === 'cache');
+
+  if (tab === 'cache') {
+    document.getElementById('emptyState').style.display = 'none';
+    document.getElementById('editorView').style.display = 'none';
+    document.getElementById('cacheView').style.display = 'flex';
+    loadCacheLibrary();
+  } else {
+    document.getElementById('cacheView').style.display = 'none';
+    if (state.preview) {
+      document.getElementById('emptyState').style.display = 'none';
+      document.getElementById('editorView').style.display = 'flex';
+    } else {
+      document.getElementById('emptyState').style.display = 'block';
+      document.getElementById('editorView').style.display = 'none';
+    }
+  }
+}
+
+async function init() {
+  try {
+    state.status = await api('/api/status');
+    document.getElementById('versionTag').textContent = 'v' + state.status.version;
+    const authEl = document.getElementById('authPill');
+    if (state.status.auth.logged_in) {
+      authEl.className = 'status-chip ok';
+      authEl.innerHTML = `<i class="status-dot"></i>已登录 · ${escapeHtml(state.status.auth.login_type_label)}`;
+    } else {
+      authEl.className = 'status-chip warn';
+      authEl.innerHTML = '<i class="status-dot"></i>未登录（请运行 qmss login）';
+    }
+    document.getElementById('aiPill').textContent = `${state.status.gemini_model} + ${state.status.gemini_embedding_model}`;
+    updateCacheIndicators(state.status.cache_stats);
+    document.getElementById('providerSelect').value = state.status.default_provider;
+    await loadPlaylists();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function updateCacheIndicators(cs) {
+  if (!cs) return;
+  document.getElementById('tabCacheCount').textContent = String(cs.native_songs);
+}
+
+async function loadPlaylists() {
+  try {
+    const data = await api('/api/playlists');
+    state.playlists = data.playlists || [];
+    document.getElementById('tabPlCount').textContent = String(state.playlists.length);
+    updateCacheIndicators(data.cache_stats);
+    renderPlaylists();
+  } catch (err) {
+    document.getElementById('playlistList').innerHTML = `<div style="padding:14px;color:var(--rose);font-size:12.5px;">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function renderPlaylists() {
+  const q = (document.getElementById('plSearch').value || '').trim().toLowerCase();
+  const list = document.getElementById('playlistList');
+  const filtered = state.playlists.filter(p => !q || p.title.toLowerCase().includes(q));
+  if (!filtered.length) {
+    list.innerHTML = '<div style="padding:16px;color:var(--muted);font-size:12.5px;">未匹配到歌单</div>';
+    return;
+  }
+  list.innerHTML = filtered.map(p => {
+    const active = p.dirid === state.currentDirid && state.activeTab === 'playlists' ? ' active' : '';
+    const diff = state.diffsByDirid[p.dirid];
+    let badgeHtml = `<span class="badge">${p.songnum} 首</span>`;
+    if (diff && diff.added_count > 0) {
+      badgeHtml = `<span class="badge diff">+${diff.added_count} 新歌</span>`;
+    } else if (p.tracked) {
+      badgeHtml = `<span class="badge tracked">${p.songnum} 首</span>`;
+    }
+    return `
+      <div class="pl-item${active}" onclick="selectPlaylist(${p.dirid})">
+        <div style="min-width:0;">
+          <div class="pl-title">${escapeHtml(p.title)}</div>
+          ${p.tracked ? '<div class="pl-tag-line">已智能整理</div>' : ''}
+        </div>
+        ${badgeHtml}
+      </div>`;
+  }).join('');
+}
+
+async function runDiffPatrol() {
+  const btn = document.getElementById('diffBtn');
+  btn.disabled = true;
+  btn.textContent = '正在同步云端并检查新歌...';
+  try {
+    const data = await api('/api/diff', {
+      method: 'POST',
+      body: JSON.stringify({ active_dirid: state.currentDirid }),
+    });
+    if (Array.isArray(data.playlists)) {
+      state.playlists = data.playlists;
+      document.getElementById('tabPlCount').textContent = String(state.playlists.length);
+    }
+    state.diffsByDirid = {};
+    let changedCount = 0;
+    for (const d of (data.diffs || [])) {
+      state.diffsByDirid[d.dirid] = d;
+      if (d.added_count > 0 || d.removed_count > 0 || d.order_drifted) changedCount++;
+    }
+    renderPlaylists();
+
+    const curDiff = state.currentDirid !== null ? state.diffsByDirid[state.currentDirid] : null;
+    const shouldReloadActive = Boolean(data.active_changed) || Boolean(
+      curDiff && (curDiff.added_count > 0 || curDiff.removed_count > 0 || curDiff.order_drifted)
+    );
+    if (shouldReloadActive && state.currentDirid !== null) {
+      await reloadCurrentPlaylist(false);
+    }
+
+    const skipHint = (data.skipped_count || 0) > 0
+      ? `（指纹跳过 ${data.skipped_count} 个未改动歌单）`
+      : '';
+    if (data.active_changed && changedCount === 0) {
+      showToast(`已同步最新云端改动并刷新当前歌单${skipHint}！`);
+    } else if (!(data.diffs || []).length) {
+      showToast(`已同步全部 ${state.playlists.length} 个歌单目录${skipHint}；整理同步任意歌单后会自动开启新歌巡检！`);
+    } else if (changedCount === 0) {
+      showToast(`云端已同步${skipHint}，${data.diffs.length} 个已整理歌单均无新增或删歌！`);
+    } else {
+      showToast(`已同步云端${skipHint}，发现 ${changedCount} 个歌单有变动，已在左侧标出！`);
+    }
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '同步云端 & 检查新歌';
+  }
+}
+
+function startProgressPolling(dirid, { immediate = false, initialMessage = '正在读取歌单曲目并查询本地缓存...' } = {}) {
+  const box = document.getElementById('progressBox');
+  const txt = document.getElementById('progressText');
+  clearTimeout(state.progressShowTimer);
+  clearInterval(state.progressTimer);
+  txt.textContent = initialMessage;
+
+  const showAndPoll = () => {
+    box.style.display = 'flex';
+    state.progressTimer = setInterval(async () => {
+      try {
+        const p = await api(`/api/playlists/${dirid}/load_progress`);
+        if (p.message) txt.textContent = p.message;
+      } catch (_) {}
+    }, 600);
+  };
+
+  if (immediate) {
+    showAndPoll();
+  } else {
+    // Delay 180ms so instant local-cache loads (<40ms) have zero spinner flicker
+    state.progressShowTimer = setTimeout(showAndPoll, 180);
+  }
+}
+
+function stopProgressPolling() {
+  clearTimeout(state.progressShowTimer);
+  clearInterval(state.progressTimer);
+  document.getElementById('progressBox').style.display = 'none';
+}
+
+async function selectPlaylist(dirid) {
+  state.currentDirid = dirid;
+  state.lockedPositions = {};
+  switchWorkspaceTab('playlists');
+  renderPlaylists();
+  await reloadCurrentPlaylist(false);
+}
+
+async function reloadCurrentPlaylist(forceCloud = false) {
+  if (state.currentDirid === null) return;
+  const dirid = state.currentDirid;
+  const provider = document.getElementById('providerSelect').value;
+  document.getElementById('emptyState').style.display = 'none';
+  startProgressPolling(dirid, {
+    immediate: forceCloud,
+    initialMessage: forceCloud ? '正在从 QQ 音乐云端拉取最新曲目...' : '正在读取歌单曲目并查询本地缓存...',
+  });
+  try {
+    const data = await api(`/api/playlists/${dirid}/load`, {
+      method: 'POST',
+      body: JSON.stringify({ provider, force_cloud: Boolean(forceCloud) }),
+    });
+    state.currentMode = data.mode;
+    state.preview = data;
+    stopProgressPolling();
+    renderEditor();
+    api('/api/status').then(st => updateCacheIndicators(st.cache_stats)).catch(() => {});
+  } catch (err) {
+    stopProgressPolling();
+    showToast(err.message, true);
+  }
+}
+
+async function switchMode(mode) {
+  state.currentMode = mode;
+  await refreshPreview();
+}
+
+function setChartMode(mode) {
+  state.chartMode = mode;
+  document.getElementById('chartTabEnergy').classList.toggle('active', mode === 'energy');
+  document.getElementById('chartTabValence').classList.toggle('active', mode === 'valence');
+  document.getElementById('chartTabBoth').classList.toggle('active', mode === 'both');
+  if (state.preview) renderCurveSvg(state.preview);
+}
+
+async function reshuffle() {
+  state.shuffleSeed = Math.floor(Math.random() * 100000);
+  await refreshPreview();
+}
+
+async function refreshPreview() {
+  if (state.currentDirid === null) return;
+  try {
+    const data = await api(`/api/playlists/${state.currentDirid}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: state.currentMode,
+        locked_positions: state.lockedPositions,
+        shuffle_seed: state.currentMode === 'smart_shuffle' ? state.shuffleSeed : null,
+      }),
+    });
+    state.preview = data;
+    renderEditor();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function toggleLock(origIndex, currentNewPos0) {
+  if (Object.prototype.hasOwnProperty.call(state.lockedPositions, origIndex)) {
+    delete state.lockedPositions[origIndex];
+  } else {
+    state.lockedPositions[origIndex] = currentNewPos0;
+  }
+  refreshPreview();
+}
+
+function changeLockedSlot(origIndex, newSlot0) {
+  const prevSlot = state.lockedPositions[origIndex];
+  for (const [k, v] of Object.entries(state.lockedPositions)) {
+    if (Number(k) !== origIndex && v === newSlot0) {
+      state.lockedPositions[Number(k)] = prevSlot;
+      break;
+    }
+  }
+  state.lockedPositions[origIndex] = newSlot0;
+  refreshPreview();
+}
+
+function clearAllLocks() {
+  state.lockedPositions = {};
+  refreshPreview();
+}
+
+function renderEditor() {
+  const p = state.preview;
+  if (!p || state.activeTab !== 'playlists') return;
+  document.getElementById('emptyState').style.display = 'none';
+  document.getElementById('editorView').style.display = 'flex';
+
+  renderMosaic(p.mosaic_covers);
+  document.getElementById('plHeading').textContent = p.title;
+  document.getElementById('plMetaBadge').textContent = `共 ${p.count} 首`;
+  const sourceLabel = p.load_source === 'cloud'
+    ? '已同步 QQ 音乐云端最新曲序'
+    : '本地缓存秒开（手机端改动后点左侧「同步云端 & 检查新歌」）';
+  document.getElementById('providerNote').textContent = `特征引擎：${p.provider_key} · ${sourceLabel}`;
+
+  const diffBadge = document.getElementById('diffBannerBadge');
+  if (p.added_since_baseline > 0) {
+    diffBadge.style.display = 'inline-block';
+    diffBadge.textContent = `发现 +${p.added_since_baseline} 首新歌（已推荐增量精准插空）`;
+  } else {
+    diffBadge.style.display = 'none';
+  }
+
+  const modes = (state.status && state.status.modes) || [];
+  document.getElementById('modeBar').innerHTML = modes.map(m => `
+    <button class="mode-pill${m.id === state.currentMode ? ' active' : ''}" onclick="switchMode('${m.id}')">
+      ${escapeHtml(m.label)}
+    </button>
+  `).join('');
+
+  document.getElementById('reshuffleBtn').style.display = state.currentMode === 'smart_shuffle' ? 'inline-flex' : 'none';
+  document.getElementById('customOrderBadge').style.display = p.is_custom_order ? 'inline-block' : 'none';
+  document.getElementById('resetCustomBtn').style.display = p.is_custom_order ? 'inline-flex' : 'none';
+
+  const lockCount = Object.keys(state.lockedPositions).length;
+  document.getElementById('clearLocksBtn').style.display = lockCount > 0 ? 'inline-flex' : 'none';
+  document.getElementById('kpiLocks').textContent = String(lockCount);
+
+  const delta = p.score_after - p.score_before;
+  const pct = p.score_before > 1e-6 ? (delta / p.score_before * 100) : 0;
+  document.getElementById('kpiScore').textContent = `${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}`;
+  const deltaEl = document.getElementById('kpiDelta');
+  deltaEl.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
+  deltaEl.className = 'kpi-delta-pill ' + (delta >= 0 ? 'pos' : 'neg');
+  document.getElementById('kpiSeamFoot').innerHTML =
+    `最弱接缝（听感底线）：<strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>`;
+
+  document.getElementById('kpiCache').textContent = `原生 ${p.native_cache_hits}/${p.count} · AI ${p.ai_cache_hits}/${p.count}`;
+  const verCounts = {};
+  for (const t of p.tracks) {
+    verCounts[t.version_label] = (verCounts[t.version_label] || 0) + 1;
+  }
+  const verSummary = Object.entries(verCounts).map(([k, v]) => `${k} ${v}首`).join(' · ');
+  document.getElementById('kpiVersions').textContent = `版本构成：${verSummary}`;
+
+  renderCurveSvg(p);
+  renderTrackTable(p);
+}
+
+function renderCurveSvg(p) {
+  const svg = document.getElementById('curveSvg');
+  const legendEl = document.getElementById('chartLegend');
+  const W = 920, H = 225, padL = 54, padR = 22, padT = 20, padB = 30;
+  const n = p.count;
+  const xOf = i => n <= 1 ? W / 2 : padL + (i / (n - 1)) * (W - padL - padR);
+  const yOf = val => padT + (1 - Math.max(0, Math.min(10, val)) / 10) * (H - padT - padB);
+  const toPath = arr => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+
+  const isEnergy = state.chartMode === 'energy';
+  const isValence = state.chartMode === 'valence';
+
+  let primaryArr, dashedArr, mainColor, gradId, topHint, botHint;
+  const insertedLegend = p.inserted_count > 0
+    ? '<span><i class="dot-swatch" style="background:#b54522;"></i>新增待插空曲目</span>'
+    : '';
+  if (isEnergy) {
+    primaryArr = p.after_energies;
+    dashedArr = p.before_energies;
+    mainColor = '#0f9f6e';
+    gradId = 'energyAreaGrad';
+    topHint = '高燃 (10)';
+    botHint = '静谧 (0)';
+    legendEl.innerHTML = `
+      <span><i class="line-swatch dashed"></i>排序前能量</span>
+      <span><i class="line-swatch" style="background:#0f9f6e;"></i>排序后能量（当前方案）</span>
+      ${insertedLegend}
+      <span><i class="dot-swatch" style="background:#c26d0a;"></i>手动锁定锚点</span>
+    `;
+  } else if (isValence) {
+    primaryArr = p.after_valences;
+    dashedArr = p.before_valences;
+    mainColor = '#7c3aed';
+    gradId = 'valenceAreaGrad';
+    topHint = '欢快 (10)';
+    botHint = '伤感 (0)';
+    legendEl.innerHTML = `
+      <span><i class="line-swatch dashed"></i>排序前情绪明暗</span>
+      <span><i class="line-swatch" style="background:#7c3aed;"></i>排序后情绪明暗（当前方案）</span>
+      ${insertedLegend}
+      <span><i class="dot-swatch" style="background:#c26d0a;"></i>手动锁定锚点</span>
+    `;
+  } else {
+    primaryArr = p.after_energies;
+    dashedArr = null;
+    mainColor = '#0f9f6e';
+    gradId = 'energyAreaGrad';
+    topHint = '高 (10)';
+    botHint = '低 (0)';
+    legendEl.innerHTML = `
+      <span><i class="line-swatch" style="background:#0f9f6e;"></i>排序后能量（动静）</span>
+      <span><i class="line-swatch" style="background:#7c3aed;"></i>排序后情绪（悲喜）</span>
+      ${insertedLegend}
+      <span><i class="dot-swatch" style="background:#c26d0a;"></i>手动锁定锚点</span>
+    `;
+  }
+
+  const gridValues = [0, 2.5, 5, 7.5, 10];
+  const gridLines = gridValues.map(v => {
+    const y = yOf(v).toFixed(1);
+    const label = v === 10 ? topHint : (v === 0 ? botHint : String(v));
+    return `
+      <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e7e2d8" stroke-dasharray="${v === 0 ? '0' : '4 4'}"/>
+      <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#a8a29e" font-size="11" font-weight="600">${label}</text>
+    `;
+  }).join('');
+
+  const step = Math.max(1, Math.ceil(n / 16));
+  const xLabels = Array.from({ length: n }, (_, i) => i)
+    .filter(i => i % step === 0 || i === n - 1)
+    .map(i => `<text x="${xOf(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#a8a29e" font-size="11" font-weight="600">#${i + 1}</text>`)
+    .join('');
+
+  const mainPath = toPath(primaryArr);
+  const areaPath = mainPath + ` L${xOf(n - 1).toFixed(1)},${(H - padB).toFixed(1)} L${xOf(0).toFixed(1)},${(H - padB).toFixed(1)} Z`;
+
+  const secondCurve = dashedArr
+    ? `<path d="${toPath(dashedArr)}" fill="none" stroke="#a8a29e" stroke-width="2" stroke-dasharray="6 5" />`
+    : `<path d="${toPath(p.after_valences)}" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />`;
+
+  const dots = p.tracks.map((t, i) => {
+    const cx = xOf(i).toFixed(1);
+    const val = isValence ? t.valence : t.energy;
+    const cy = yOf(val).toFixed(1);
+    const fill = t.is_locked ? '#c26d0a' : (t.is_inserted ? '#b54522' : mainColor);
+    const r = t.is_locked ? 6 : 4.5;
+    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="#fdfcf9" stroke-width="2"
+              style="cursor:pointer;" onmouseenter="showPointTip(event, ${i})" onmouseleave="hidePointTip()"/>`;
+  }).join('');
+
+  svg.innerHTML = `
+    <defs>
+      <linearGradient id="energyAreaGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#0f9f6e" stop-opacity="0.22"/>
+        <stop offset="100%" stop-color="#0f9f6e" stop-opacity="0.01"/>
+      </linearGradient>
+      <linearGradient id="valenceAreaGrad" x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stop-color="#7c3aed" stop-opacity="0.18"/>
+        <stop offset="100%" stop-color="#7c3aed" stop-opacity="0.01"/>
+      </linearGradient>
+    </defs>
+    ${gridLines}
+    ${xLabels}
+    <path d="${areaPath}" fill="url(#${gradId})" />
+    ${secondCurve}
+    <path d="${mainPath}" fill="none" stroke="${mainColor}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+    ${dots}
+  `;
+}
+
+function showPointTip(evt, idx) {
+  const t = state.preview.tracks[idx];
+  const tip = document.getElementById('chartTooltip');
+  const wrap = tip.parentElement.getBoundingClientRect();
+  tip.innerHTML = `
+    <div style="font-weight:800;font-size:14px;color:var(--ink);margin-bottom:4px;">
+      #${t.new_pos} ${escapeHtml(t.title)} ${versionPillHtml(t.version_type, t.version_label)}
+    </div>
+    <div style="color:var(--muted);font-size:12px;margin-bottom:6px;">
+      ${escapeHtml(t.singers.join(' / '))} · ${escapeHtml(t.sub_genre || t.primary_genre)}
+    </div>
+    <div style="font-size:12.5px;display:flex;gap:12px;">
+      <span>能量 <strong style="color:#086346;">${t.energy.toFixed(1)}</strong></span>
+      <span>情绪 <strong style="color:#7c3aed;">${t.valence.toFixed(1)}</strong></span>
+      <span>BPM <strong>${t.bpm || '—'}</strong></span>
+    </div>
+    ${t.seam_to_next !== null ? `<div style="margin-top:5px;font-size:12px;color:var(--emerald-ink);font-weight:600;">与下一首衔接流畅度：${t.seam_to_next.toFixed(3)}</div>` : ''}
+  `;
+  tip.style.display = 'block';
+  const left = Math.min(wrap.width - 280, Math.max(10, evt.clientX - wrap.left + 14));
+  tip.style.left = left + 'px';
+  tip.style.top = '8px';
+}
+
+function hidePointTip() { document.getElementById('chartTooltip').style.display = 'none'; }
+
+function renderTrackTable(p) {
+  const hasBlocks = p.tracks.some(t => t.block_label !== null);
+  document.getElementById('blockColHeader').style.display = hasBlocks ? '' : 'none';
+  const tbody = document.getElementById('trackTbody');
+  const n = p.count;
+
+  tbody.innerHTML = p.tracks.map((t, idx) => {
+    const slotOpts = t.is_locked
+      ? `<select class="slot-select" title="指定锁定到第几位" onchange="changeLockedSlot(${t.orig_index}, Number(this.value))">
+           ${Array.from({ length: n }, (_, s) => `<option value="${s}" ${s === idx ? 'selected' : ''}>#${s + 1}</option>`).join('')}
+         </select>`
+      : '';
+    const newBadge = t.is_inserted ? '<span class="badge new-tag" style="margin-right:6px;">新歌</span>' : '';
+    const seamHtml = t.seam_to_next === null
+      ? '<span style="color:var(--muted-2);">—</span>'
+      : `<span class="seam-chip${t.seam_to_next < 0.25 ? ' low' : ''}">${t.seam_to_next.toFixed(3)}</span>`;
+    const albumText = t.album ? ` · 《${escapeHtml(t.album)}》` : '';
+
+    const rowCls = ['track-row', t.is_locked ? 'locked-row' : (t.is_inserted ? 'inserted-row' : '')].filter(Boolean).join(' ');
+    return `
+      <tr class="${rowCls}" draggable="true"
+          ondragstart="onRowDragStart(event, ${idx})"
+          ondragover="onRowDragOver(event, ${idx})"
+          ondragleave="onRowDragLeave(event)"
+          ondrop="onRowDrop(event, ${idx})"
+          ondragend="onRowDragEnd(event)">
+        <td>
+          <div class="rank-cell">
+            <span class="drag-grip" title="按住上下拖动调整歌曲位次">⋮⋮</span>
+            <div>
+              <div class="rank-new">#${t.new_pos}</div>
+              <div class="rank-old">原 #${t.orig_pos}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          <button class="lock-btn${t.is_locked ? ' locked' : ''}" onclick="toggleLock(${t.orig_index}, ${idx})">
+            ${t.is_locked ? '🔒 已锁' : '🔓 锁定'}
+          </button>
+          ${slotOpts}
+        </td>
+        ${hasBlocks ? `<td><span class="badge tracked">区块 ${t.block_label}</span></td>` : ''}
+        <td>
+          <div class="song-cell">
+            ${coverThumbHtml(t.cover_url)}
+            <div style="min-width:0;">
+              <div class="song-title">${newBadge}${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}</div>
+              <div class="song-meta">${escapeHtml(t.singers.join(' / '))}${albumText}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          <div class="genre-main">${escapeHtml(t.primary_genre)}</div>
+          <div class="genre-sub">${escapeHtml(t.sub_genre)}</div>
+        </td>
+        <td>
+          <div class="meter-pair">
+            <div class="meter-row">
+              <span style="min-width:40px;white-space:nowrap;">能 ${t.energy.toFixed(1)}</span>
+              <div class="meter-bar"><div class="meter-fill-e" style="width:${Math.round(t.energy * 10)}%"></div></div>
+            </div>
+            <div class="meter-row">
+              <span style="min-width:40px;white-space:nowrap;">情 ${t.valence.toFixed(1)}</span>
+              <div class="meter-bar"><div class="meter-fill-v" style="width:${Math.round(t.valence * 10)}%"></div></div>
+            </div>
+          </div>
+        </td>
+        <td style="font-weight:600;color:var(--muted);">${t.bpm || '—'}</td>
+        <td>${seamHtml}</td>
+        <td><div class="vibe-text">${escapeHtml(t.vibe_summary)}</div></td>
+      </tr>`;
+  }).join('');
+}
+
+/* Drag-and-Drop Manual Reordering */
+function clearAllDragIndicators() {
+  document.querySelectorAll('#trackTbody tr.track-row').forEach(tr => {
+    tr.classList.remove('dragging', 'drag-over-top', 'drag-over-bottom');
+  });
+}
+
+function onRowDragStart(evt, idx) {
+  if (evt.target && evt.target.closest('button, select, option')) {
+    evt.preventDefault();
+    return;
+  }
+  state.dragFromIdx = idx;
+  evt.dataTransfer.effectAllowed = 'move';
+  evt.dataTransfer.setData('text/plain', String(idx));
+  evt.currentTarget.classList.add('dragging');
+}
+
+function onRowDragOver(evt, idx) {
+  if (state.dragFromIdx === null || state.dragFromIdx === idx) return;
+  evt.preventDefault();
+  evt.dataTransfer.dropEffect = 'move';
+  const tr = evt.currentTarget;
+  const rect = tr.getBoundingClientRect();
+  const isBottom = (evt.clientY - rect.top) > rect.height / 2;
+  tr.classList.toggle('drag-over-top', !isBottom);
+  tr.classList.toggle('drag-over-bottom', isBottom);
+}
+
+function onRowDragLeave(evt) {
+  evt.currentTarget.classList.remove('drag-over-top', 'drag-over-bottom');
+}
+
+async function onRowDrop(evt, targetIdx) {
+  evt.preventDefault();
+  const fromIdx = state.dragFromIdx;
+  const tr = evt.currentTarget;
+  const rect = tr.getBoundingClientRect();
+  const insertAfter = (evt.clientY - rect.top) > rect.height / 2;
+  clearAllDragIndicators();
+  state.dragFromIdx = null;
+
+  if (fromIdx === null || !state.preview || fromIdx === targetIdx) return;
+
+  const order = [...state.preview.ordered_indices];
+  const [moved] = order.splice(fromIdx, 1);
+  let dest = insertAfter ? targetIdx + 1 : targetIdx;
+  if (fromIdx < dest) dest -= 1;
+  dest = Math.max(0, Math.min(order.length, dest));
+  if (dest === fromIdx) return;
+  order.splice(dest, 0, moved);
+
+  // Keep locked track slots aligned with their new visual positions after manual drag
+  const syncedLocks = {};
+  for (const lockedOrig of Object.keys(state.lockedPositions)) {
+    const oi = Number(lockedOrig);
+    const newSlot = order.indexOf(oi);
+    if (newSlot >= 0) syncedLocks[oi] = newSlot;
+  }
+  state.lockedPositions = syncedLocks;
+
+  try {
+    const data = await api(`/api/playlists/${state.currentDirid}/evaluate_custom`, {
+      method: 'POST',
+      body: JSON.stringify({
+        ordered_indices: order,
+        base_mode: state.currentMode,
+        locked_positions: state.lockedPositions,
+      }),
+    });
+    state.preview = data;
+    renderEditor();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function onRowDragEnd() {
+  state.dragFromIdx = null;
+  clearAllDragIndicators();
+}
+
+/* Playlist Health Check Modal */
+async function openHealthModal() {
+  if (state.currentDirid === null) return;
+  document.getElementById('healthModal').style.display = 'flex';
+  const body = document.getElementById('healthBody');
+  body.innerHTML = '<div style="color:var(--muted);padding:14px;">正在体检当前歌单...</div>';
+  try {
+    const h = await api(`/api/playlists/${state.currentDirid}/health`);
+    const gradeWarn = h.health_grade !== '非常健康' ? ' warn' : '';
+
+    const exactHtml = h.exact_duplicates.length
+      ? h.exact_duplicates.map(d => `
+          <div class="health-item">
+            <div class="song-cell">
+              ${coverThumbHtml(d.cover_url)}
+              <div>
+                <div class="song-title">${escapeHtml(d.title)}</div>
+                <div class="song-meta">${escapeHtml(d.singers.join(' / '))}</div>
+              </div>
+            </div>
+            <span class="badge new-tag">重复出现在第 ${d.positions.map(p => '#' + p).join('、')} 位</span>
+          </div>`).join('')
+      : '<div class="health-empty">✓ 未发现完全相同的重复歌曲。</div>';
+
+    const titleDupHtml = h.title_duplicates.length
+      ? h.title_duplicates.map(g => `
+          <div class="health-item" style="flex-direction:column;align-items:stretch;gap:8px;">
+            <div style="font-size:12.5px;font-weight:700;color:#78230b;">疑似同一首歌收录了 ${g.entries.length} 个版本：</div>
+            ${g.entries.map(e => `
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding-left:6px;">
+                <div class="song-cell">
+                  ${coverThumbHtml(e.cover_url)}
+                  <div>
+                    <div class="song-title">#${e.pos} ${escapeHtml(e.title)}${versionPillHtml(e.version_type, e.version_label)}</div>
+                    <div class="song-meta">${escapeHtml(e.singers.join(' / '))}${e.album ? ' · 《' + escapeHtml(e.album) + '》' : ''}</div>
+                  </div>
+                </div>
+              </div>`).join('')}
+          </div>`).join('')
+      : '<div class="health-empty">✓ 未发现同名不同版本重复收录。</div>';
+
+    const nonOrigHtml = h.non_original_tracks.length
+      ? h.non_original_tracks.map(t => `
+          <div class="health-item">
+            <div class="song-cell">
+              ${coverThumbHtml(t.cover_url)}
+              <div>
+                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}</div>
+                <div class="song-meta">${escapeHtml(t.singers.join(' / '))}${t.album ? ' · 《' + escapeHtml(t.album) + '》' : ''}</div>
+              </div>
+            </div>
+          </div>`).join('')
+      : '<div class="health-empty">✓ 全部曲目均为干净的「★ 原唱」版本！</div>';
+
+    const outlierHtml = h.outlier_tracks.length
+      ? h.outlier_tracks.map(t => `
+          <div class="health-item">
+            <div class="song-cell" style="flex:1;min-width:220px;">
+              ${coverThumbHtml(t.cover_url)}
+              <div>
+                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}</div>
+                <div class="song-meta">${escapeHtml(t.singers.join(' / '))} · ${escapeHtml(t.sub_genre || t.primary_genre)}</div>
+                <div style="font-size:12px;color:#78230b;margin-top:4px;">${escapeHtml(t.reason)}</div>
+              </div>
+            </div>
+            <span class="seam-chip low" title="与歌单内最相近 3 首歌的平均融合契合度">契合度 ${t.compatibility.toFixed(3)}</span>
+          </div>`).join('')
+      : '<div class="health-empty">✓ 歌单整体风格统一，没有明显突兀跳戏的离群歌曲。</div>';
+
+    body.innerHTML = `
+      <div class="health-summary">
+        <div class="health-head-row">
+          <div>
+            <div class="health-grade${gradeWarn}">歌单「${escapeHtml(h.title)}」· ${escapeHtml(h.health_grade)}</div>
+            <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">${escapeHtml(h.summary_text)}</div>
+          </div>
+          <span class="badge tracked">原唱占比 ${h.original_count}/${h.total_tracks}</span>
+        </div>
+        <div class="health-stats">
+          <div class="health-stat">
+            <div class="health-stat-num${h.exact_duplicates.length ? ' alert' : ''}">${h.exact_duplicates.length}</div>
+            <div class="health-stat-label">完全重复</div>
+          </div>
+          <div class="health-stat">
+            <div class="health-stat-num${h.title_duplicates.length ? ' alert' : ''}">${h.title_duplicates.length}</div>
+            <div class="health-stat-label">同名多版本</div>
+          </div>
+          <div class="health-stat">
+            <div class="health-stat-num">${h.non_original_count}</div>
+            <div class="health-stat-label">非原唱版本</div>
+          </div>
+          <div class="health-stat">
+            <div class="health-stat-num${h.outlier_tracks.length ? ' alert' : ''}">${h.outlier_tracks.length}</div>
+            <div class="health-stat-label">风格离群曲目</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="health-section">
+        <div class="health-section-title">1. 完全重复曲目检查</div>
+        <div class="health-list">${exactHtml}</div>
+      </div>
+      <div class="health-section">
+        <div class="health-section-title">2. 同名不同版本核对（如原版 + 翻唱 / Live）</div>
+        <div class="health-list">${titleDupHtml}</div>
+      </div>
+      <div class="health-section">
+        <div class="health-section-title">3. 非原唱版本清点（翻唱 / Live / Remix / 伴奏）</div>
+        <div class="health-list">${nonOrigHtml}</div>
+      </div>
+      <div class="health-section">
+        <div class="health-section-title">4. 最易跳戏的风格离群曲目（契合度偏低）</div>
+        <div class="health-list">${outlierHtml}</div>
+      </div>`;
+  } catch (err) {
+    body.innerHTML = `<div style="color:var(--rose);">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+/* Cache Library Browser */
+function debouncedLoadCache() {
+  clearTimeout(state.cacheSearchTimer);
+  state.cacheSearchTimer = setTimeout(() => loadCacheLibrary(), 180);
+}
+
+function setCacheVersionFilter(btn, ver) {
+  state.cacheVersionFilter = ver;
+  document.querySelectorAll('.filter-pill').forEach(el => el.classList.remove('active'));
+  btn.classList.add('active');
+  loadCacheLibrary();
+}
+
+async function loadCacheLibrary() {
+  const q = encodeURIComponent(document.getElementById('cacheSearchInput').value || '');
+  const ver = encodeURIComponent(state.cacheVersionFilter || '');
+  const tbody = document.getElementById('cacheTbody');
+  tbody.innerHTML = '<tr><td colspan="7" style="padding:24px;text-align:center;color:var(--muted);">正在读取本地 SQLite 缓存...</td></tr>';
+  try {
+    const data = await api(`/api/cache/songs?q=${q}&version=${ver}&limit=500`);
+    updateCacheIndicators(data.stats);
+    document.getElementById('cacheTotalBadge').textContent = `共缓存 ${data.stats.native_songs} 首`;
+    document.getElementById('cacheDbInfo').textContent =
+      `数据库文件：${data.db_path}（${data.db_size_kb} KB） · AI 画像 ${data.stats.ai_profiles} 条 · 已整理歌单 ${data.stats.tracked_playlists} 个`;
+    document.getElementById('cacheShownCount').textContent = `当前显示 ${data.songs.length} 首`;
+
+    if (!data.songs.length) {
+      tbody.innerHTML = '<tr><td colspan="7" style="padding:28px;text-align:center;color:var(--muted);">没有符合条件的已缓存歌曲</td></tr>';
+      return;
+    }
+    tbody.innerHTML = data.songs.map(s => {
+      const p = s.profile;
+      const albumText = s.album ? ` · 《${escapeHtml(s.album)}》` : '';
+      return `
+        <tr>
+          <td>
+            <div class="song-cell">
+              ${coverThumbHtml(s.cover_url)}
+              <div style="min-width:0;">
+                <div class="song-title">${escapeHtml(s.title)}${versionPillHtml(s.version_type, s.version_label)}</div>
+                <div class="song-meta">${escapeHtml((s.singers || []).join(' / '))}${albumText}</div>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div class="genre-main">${escapeHtml(p ? p.primary_genre : (s.genre || '—'))}</div>
+            <div class="genre-sub">${escapeHtml(p ? p.sub_genre : '未生成 AI 画像')}</div>
+          </td>
+          <td>
+            ${p ? `
+              <div class="meter-pair">
+                <div class="meter-row"><span style="min-width:40px;white-space:nowrap;">能 ${p.energy.toFixed(1)}</span><div class="meter-bar"><div class="meter-fill-e" style="width:${Math.round(p.energy * 10)}%"></div></div></div>
+                <div class="meter-row"><span style="min-width:40px;white-space:nowrap;">情 ${p.valence.toFixed(1)}</span><div class="meter-bar"><div class="meter-fill-v" style="width:${Math.round(p.valence * 10)}%"></div></div></div>
+              </div>` : '<span style="color:var(--muted-2);">—</span>'}
+          </td>
+          <td style="font-weight:600;color:var(--muted);">${s.bpm || '—'}</td>
+          <td><div class="vibe-text">${escapeHtml(p ? p.vibe_summary : '—')}</div></td>
+          <td style="font-size:11.5px;color:var(--muted);">${escapeHtml((s.native_updated_at || '').replace('T', ' ').slice(0, 16))}</td>
+          <td><button class="btn sm danger" onclick="deleteCachedSong(${s.song_id}, '${escapeHtml(s.title).replace(/'/g, '')}')">重置</button></td>
+        </tr>`;
+    }).join('');
+  } catch (err) {
+    tbody.innerHTML = `<tr><td colspan="7" style="padding:20px;color:var(--rose);">${escapeHtml(err.message)}</td></tr>`;
+  }
+}
+
+async function deleteCachedSong(songId, title) {
+  if (!confirm(`确定要清除《${title}》的本地缓存吗？下次打开包含这首歌的歌单时会重新拉取并让 Gemini 4 Neon 重新分析。`)) return;
+  try {
+    await api(`/api/cache/songs/${songId}`, { method: 'DELETE' });
+    showToast(`已重置《${title}》的本地缓存`);
+    await loadCacheLibrary();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+/* Modals */
+async function openCompareModal() {
+  if (state.currentDirid === null) return;
+  document.getElementById('compareModal').style.display = 'flex';
+  document.getElementById('compareBody').innerHTML = '<div style="color:var(--muted);padding:14px;">正在毫秒级计算 6 种模式...</div>';
+  try {
+    const data = await api(`/api/playlists/${state.currentDirid}/compare`, {
+      method: 'POST',
+      body: JSON.stringify({ locked_positions: state.lockedPositions, shuffle_seed: state.shuffleSeed }),
+    });
+    document.getElementById('compareBody').innerHTML = `
+      <table class="tracks">
+        <thead>
+          <tr><th>模式</th><th>顺滑度 (排前→排后)</th><th>最弱接缝</th><th>曲序骨架（首 / 中 / 尾）</th><th></th></tr>
+        </thead>
+        <tbody>
+          ${data.comparisons.map(c => `
+            <tr>
+              <td><div style="font-weight:700;color:var(--ink);">${escapeHtml(c.label)}</div><div class="genre-sub">${c.mode}${c.block_count ? ` · ${c.block_count} 个区块` : ''}</div></td>
+              <td>${c.score_before.toFixed(3)} → <strong>${c.score_after.toFixed(3)}</strong> <span class="kpi-delta-pill ${c.delta_pct >= 0 ? 'pos' : 'neg'}" style="font-size:11px;padding:1px 7px;">${c.delta_pct >= 0 ? '+' : ''}${c.delta_pct}%</span></td>
+              <td>${c.min_seam_before.toFixed(3)} → <strong>${c.min_seam_after.toFixed(3)}</strong></td>
+              <td style="font-size:12px;color:var(--ink-2);line-height:1.55;">1. ${escapeHtml(c.head_title)}<br/>… ${escapeHtml(c.mid_title)}<br/>尾. ${escapeHtml(c.tail_title)}</td>
+              <td><button class="btn sm soft-emerald" onclick="closeModal('compareModal'); switchMode('${c.mode}')">采用</button></td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    document.getElementById('compareBody').innerHTML = `<div style="color:var(--rose);">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+function openApplyModal() {
+  const p = state.preview;
+  if (!p) return;
+  document.getElementById('applySummary').innerHTML = `
+    即将把歌单 <strong>「${escapeHtml(p.title)}」</strong>（共 ${p.count} 首）按 <strong>${escapeHtml(p.mode_label)}</strong> 原地同步到 QQ 音乐云端：<br/>
+    • 顺滑度变化：<strong>${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}</strong>（最弱接缝 <strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>）<br/>
+    • 写回前会自动把原顺序备份到 <code>snapshots/</code>，并强制核对云端曲目全量一致；<br/>
+    • 写回后自动回读校验，随时可在右上角「历史快照 / 还原」一键无损恢复。
+  `;
+  document.getElementById('applyModal').style.display = 'flex';
+}
+
+async function executeApply() {
+  const p = state.preview;
+  const btn = document.getElementById('confirmApplyBtn');
+  btn.disabled = true;
+  btn.textContent = '正在备份并同步...';
+  try {
+    const res = await api(`/api/playlists/${p.dirid}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({
+        mode: p.mode,
+        ordered_indices: p.ordered_indices,
+        score_before: p.score_before,
+        score_after: p.score_after,
+      }),
+    });
+    closeModal('applyModal');
+    showToast(res.message + (res.snapshot_id ? `（快照：${res.snapshot_id}）` : ''), !res.ok);
+    state.lockedPositions = {};
+    delete state.diffsByDirid[p.dirid];
+    await refreshPreview();
+    await loadPlaylists();
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '确认同步（自动备份快照）';
+  }
+}
+
+async function openSnapshotsModal() {
+  document.getElementById('snapshotsModal').style.display = 'flex';
+  const body = document.getElementById('snapshotsBody');
+  body.innerHTML = '正在读取本地快照...';
+  try {
+    const data = await api('/api/snapshots');
+    const snaps = data.snapshots || [];
+    if (!snaps.length) {
+      body.innerHTML = '<div style="padding:20px;text-align:center;">暂无历史快照记录（同步任意歌单后会自动保存）。</div>';
+      return;
+    }
+    body.innerHTML = `
+      <table class="tracks">
+        <thead><tr><th>快照 ID</th><th>歌单</th><th>模式</th><th>顺滑度</th><th>时间</th><th>操作</th></tr></thead>
+        <tbody>
+          ${snaps.map(s => `
+            <tr>
+              <td style="font-family:monospace;font-size:11.5px;color:var(--blue);">${escapeHtml(s.snapshot_id)}</td>
+              <td><strong>${escapeHtml(s.playlist_title)}</strong> <span class="genre-sub">(${s.track_count}首)</span></td>
+              <td>${escapeHtml(s.mode)}</td>
+              <td>${s.score_before.toFixed(3)} → ${s.score_after.toFixed(3)}</td>
+              <td style="font-size:11.5px;color:var(--muted);">${escapeHtml(s.created_at)}</td>
+              <td><button class="btn sm danger" onclick="undoSnapshot('${escapeHtml(s.snapshot_id)}')">一键还原</button></td>
+            </tr>
+          `).join('')}
+        </tbody>
+      </table>`;
+  } catch (err) {
+    body.innerHTML = `<div style="color:var(--rose);">${escapeHtml(err.message)}</div>`;
+  }
+}
+
+async function undoSnapshot(snapshotId) {
+  if (!confirm(`确定要将歌单还原到快照 ${snapshotId} 之前的原始顺序吗？`)) return;
+  try {
+    const res = await api(`/api/snapshots/${encodeURIComponent(snapshotId)}/undo`, {
+      method: 'POST',
+      body: JSON.stringify({ allow_diff: false }),
+    });
+    showToast(res.message, !res.ok);
+    closeModal('snapshotsModal');
+    if (state.currentDirid !== null) await reloadCurrentPlaylist();
+  } catch (err) {
+    showToast(err.message, true);
+  }
+}
+
+function escapeHtml(str) {
+  return String(str ?? '').replace(/[&<>"']/g, c => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
+  }[c]));
+}
+
+init();
+</script>
+</body>
+</html>

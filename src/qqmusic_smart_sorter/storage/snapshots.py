@@ -1,0 +1,127 @@
+"""Automatic JSON playlist snapshots for 1-click safe rollback (`qmss undo`)."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from datetime import datetime
+from pathlib import Path
+
+from pydantic import BaseModel, Field
+
+
+class SnapshotSongEntry(BaseModel):
+    """Minimal song identity & display info stored inside a playlist snapshot."""
+
+    song_id: int
+    song_type: int
+    song_mid: str = ""
+    title: str = ""
+    singers: list[str] = Field(default_factory=list)
+
+    def as_pair(self) -> tuple[int, int]:
+        return (self.song_id, self.song_type)
+
+
+class PlaylistSnapshot(BaseModel):
+    """Point-in-time backup of a playlist order captured before any write-back."""
+
+    snapshot_id: str
+    dirid: int
+    tid: int
+    playlist_title: str
+    mode: str
+    provider_key: str = ""
+    created_at: str
+    score_before: float = 0.0
+    score_after: float = 0.0
+    before_songs: list[SnapshotSongEntry]
+    after_songs: list[SnapshotSongEntry] = Field(default_factory=list)
+
+
+class SnapshotManager:
+    """Manages local JSON playlist order snapshots inside `snapshots/`."""
+
+    def __init__(self, snapshot_dir: Path) -> None:
+        self.snapshot_dir = snapshot_dir
+        self.snapshot_dir.mkdir(parents=True, exist_ok=True)
+
+    def _path_for(self, snapshot_id: str) -> Path:
+        safe_id = Path(snapshot_id).name
+        if safe_id.endswith(".json"):
+            safe_id = safe_id[:-5]
+        return self.snapshot_dir / f"{safe_id}.json"
+
+    def create_snapshot(
+        self,
+        *,
+        dirid: int,
+        tid: int,
+        playlist_title: str,
+        mode: str,
+        provider_key: str,
+        before_songs: Sequence[SnapshotSongEntry],
+        after_songs: Sequence[SnapshotSongEntry] = (),
+        score_before: float = 0.0,
+        score_after: float = 0.0,
+    ) -> tuple[PlaylistSnapshot, Path]:
+        now = datetime.now()
+        stamp = now.strftime("%Y%m%d-%H%M%S")
+        snapshot_id = f"{dirid}_{stamp}_{mode}"
+        path = self._path_for(snapshot_id)
+
+        # Ensure uniqueness if multiple snapshots occur within the same second
+        suffix = 1
+        while path.exists():
+            snapshot_id = f"{dirid}_{stamp}_{mode}_{suffix}"
+            path = self._path_for(snapshot_id)
+            suffix += 1
+
+        snapshot = PlaylistSnapshot(
+            snapshot_id=snapshot_id,
+            dirid=dirid,
+            tid=tid,
+            playlist_title=playlist_title,
+            mode=mode,
+            provider_key=provider_key,
+            created_at=now.isoformat(timespec="seconds"),
+            score_before=round(score_before, 4),
+            score_after=round(score_after, 4),
+            before_songs=list(before_songs),
+            after_songs=list(after_songs),
+        )
+        path.write_text(snapshot.model_dump_json(indent=2), encoding="utf-8")
+        return snapshot, path
+
+    def load_snapshot(self, snapshot_id: str) -> PlaylistSnapshot:
+        path = self._path_for(snapshot_id)
+        if not path.exists():
+            raise FileNotFoundError(f"Snapshot '{snapshot_id}' not found in {self.snapshot_dir}.")
+        return PlaylistSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
+
+    def list_snapshots(
+        self,
+        *,
+        dirid: int | None = None,
+        limit: int = 20,
+    ) -> list[PlaylistSnapshot]:
+        paths = sorted(
+            self.snapshot_dir.glob("*.json"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        results: list[PlaylistSnapshot] = []
+        for path in paths:
+            try:
+                snap = PlaylistSnapshot.model_validate_json(path.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if dirid is not None and snap.dirid != dirid:
+                continue
+            results.append(snap)
+            if len(results) >= limit:
+                break
+        return results
+
+    def get_latest_snapshot(self, dirid: int) -> PlaylistSnapshot | None:
+        snaps = self.list_snapshots(dirid=dirid, limit=1)
+        return snaps[0] if snaps else None
