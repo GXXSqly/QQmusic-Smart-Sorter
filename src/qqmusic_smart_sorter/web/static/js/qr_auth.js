@@ -163,14 +163,19 @@ async function pollQrStatus(sessionId) {
 
     if (data.status === 'done') {
       setQrStatusUI('done', '登录成功！正在自动同步该账号的云端歌单...', { showRefresh: false });
-      if (state.status && data.auth) {
-        state.status.auth = data.auth;
+      const prevMusicid = state.status && state.status.auth ? state.status.auth.musicid : null;
+      const authPayload = data.auth ? { ...data.auth } : null;
+      if (authPayload && prevMusicid && authPayload.musicid && prevMusicid !== authPayload.musicid) {
+        authPayload.account_changed = true;
       }
-      renderAuthPill(data.auth);
+      if (state.status && authPayload) {
+        state.status.auth = authPayload;
+      }
+      renderAuthPill(authPayload);
       renderAccountSummaryCard();
       setTimeout(() => closeModal('authModal'), 450);
       if (typeof _onAuthChanged === 'function') {
-        await _onAuthChanged(true, data.auth || null);
+        await _onAuthChanged(true, authPayload);
       } else {
         showToast('扫码登录成功！凭证已安全存入系统钥匙串。');
       }

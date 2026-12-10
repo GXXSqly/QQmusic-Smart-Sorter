@@ -117,7 +117,8 @@ function renderPlaylists() {
   const list = document.getElementById('playlistList');
   const filtered = state.playlists.filter(p => !q || p.title.toLowerCase().includes(q));
   if (!filtered.length) {
-    list.innerHTML = '<div style="padding:16px;color:var(--muted);font-size:12.5px;">未匹配到歌单</div>';
+    const emptyMsg = !q && !state.playlists.length ? '当前账号暂无自建歌单' : '未匹配到歌单';
+    list.innerHTML = `<div style="padding:16px;color:var(--muted);font-size:12.5px;">${emptyMsg}</div>`;
     return;
   }
   list.innerHTML = filtered.map(p => {
