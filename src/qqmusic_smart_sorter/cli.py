@@ -238,6 +238,11 @@ def sort(
         "--no-lyric",
         help="Skip fetching lyric snippets when populating native signals.",
     ),
+    loop: bool | None = typer.Option(
+        None,
+        "--loop/--no-loop",
+        help="Optimize cyclic wrap-around seam (#N -> #1) for Repeat-All listening (default: auto by mode).",
+    ),
 ) -> None:
     """Analyze and smart-sort a QQ Music playlist (safe dry-run by default; pass --apply to sync)."""
     settings = get_settings()
@@ -255,6 +260,7 @@ def sort(
                 refresh_native=refresh_native,
                 refresh_ai=refresh_ai,
                 include_lyric=not no_lyric,
+                loop_closure=loop,
                 console=console,
             )
         )
@@ -553,9 +559,9 @@ def ui(
         help="Do not automatically open the Web UI window.",
     ),
     app_window: bool = typer.Option(
-        True,
+        False,
         "--app/--browser",
-        help="Open in a standalone borderless Edge/Chrome app window (fallback to default browser).",
+        help="Open in OS default browser tab (default) or standalone Chromium --app window.",
     ),
     auto_exit: bool = typer.Option(
         False,

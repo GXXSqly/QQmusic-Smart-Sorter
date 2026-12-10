@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from ..qqmusic.client import build_qqmusic_song_url, detect_song_version
+from ..qqmusic.client import detect_song_version
 
 
 @dataclass(frozen=True)
@@ -402,8 +402,6 @@ class SongCacheDB:
             items.append(
                 {
                     "song_id": feat.song_id,
-                    "song_mid": feat.song_mid,
-                    "qqmusic_url": build_qqmusic_song_url(feat.song_mid),
                     "title": feat.title,
                     "subtitle": feat.subtitle,
                     "singers": feat.singers,

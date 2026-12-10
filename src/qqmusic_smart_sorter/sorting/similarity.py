@@ -14,8 +14,6 @@ import math
 from collections.abc import Sequence
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
-from sklearn.metrics.pairwise import cosine_similarity
 
 from ..providers.base import SongMusicProfile, SongNativeFeatures
 from ..qqmusic.client import detect_song_version
@@ -59,6 +57,9 @@ def _semantic_similarity_matrix(
         docs.append(tokens or native.title)
 
     try:
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        from sklearn.metrics.pairwise import cosine_similarity
+
         vec = TfidfVectorizer(analyzer="char_wb", ngram_range=(2, 3), min_df=1)
         tfidf = vec.fit_transform(docs)
         sim = np.clip(cosine_similarity(tfidf), 0.0, 1.0).astype(np.float64)

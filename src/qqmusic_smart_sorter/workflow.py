@@ -201,6 +201,11 @@ def _render_sort_preview(
             f"• 平均相邻流畅度：{result.score_before:.3f} → [bold {delta_color}]{result.score_after:.3f}[/bold {delta_color}] "
             f"([{delta_color}]{delta_avg:+.3f} / {delta_pct:+.1f}%[/{delta_color}])"
             f"  |  最弱接缝：{result.min_seam_before:.3f} → [bold]{result.min_seam_after:.3f}[/bold]"
+            + (
+                f"  |  尾→首循环：{result.loop_seam_before:.3f} → [bold]{result.loop_seam_after:.3f}[/bold]"
+                if result.loop_seam_before is not None and result.loop_seam_after is not None and n >= 3
+                else ""
+            )
         ),
         f"• 能量走势（排序前）：[dim]{_energy_sparkline(before_profiles)}[/dim]",
         f"• 能量走势（排序后）：[bold magenta]{_energy_sparkline(after_profiles)}[/bold magenta]",
@@ -314,6 +319,7 @@ async def sort_playlist_workflow(
     refresh_native: bool = False,
     refresh_ai: bool = False,
     include_lyric: bool = True,
+    loop_closure: bool | None = None,
     console: Console,
 ) -> SortResult:
     """Full sort pipeline backed by shared `services/`: fetch -> cache/enrich -> sort -> dry-run/apply."""
@@ -404,6 +410,7 @@ async def sort_playlist_workflow(
                 new_top_count=new_top_count,
                 shuffle_seed=shuffle_seed,
                 locked_positions=locked_positions,
+                loop_closure=loop_closure,
             )
 
             _render_sort_preview(

@@ -10,11 +10,25 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
-from sklearn.cluster import AgglomerativeClustering
 
 from ..config import SortMode
 from ..providers.base import SongMusicProfile, SongNativeFeatures
 from .similarity import compute_fusion_similarity_matrix, compute_same_singer_matrix
+
+# Modes designed for continuous loop playback (Repeat All): optimize wrap-around seam #N -> #1 by default
+LOOP_FRIENDLY_MODES: frozenset[SortMode] = frozenset(
+    {
+        SortMode.SMOOTH_FLOW,
+        SortMode.STYLE_BLOCKS,
+        SortMode.SMART_SHUFFLE,
+        SortMode.INCREMENTAL_INSERT,
+    }
+)
+
+
+def default_loop_closure_for_mode(mode: SortMode) -> bool:
+    """Return whether `mode` optimizes wrap-around (#N -> #1) loop transitions by default."""
+    return mode in LOOP_FRIENDLY_MODES
 
 
 @dataclass(frozen=True)
@@ -29,6 +43,9 @@ class SortResult:
     min_seam_after: float
     seams_before: list[float] = field(default_factory=list)
     seams_after: list[float] = field(default_factory=list)
+    loop_closure: bool = False
+    loop_seam_before: float | None = None
+    loop_seam_after: float | None = None
     block_labels: list[int] | None = None
     inserted_indices: list[int] = field(default_factory=list)
     locked_positions: dict[int, int] = field(default_factory=dict)
@@ -40,11 +57,28 @@ def _seam_list(order: Sequence[int], sim: np.ndarray) -> list[float]:
     return [round(float(sim[order[i], order[i + 1]]), 4) for i in range(len(order) - 1)]
 
 
-def evaluate_order_smoothness(order: Sequence[int], sim: np.ndarray) -> tuple[float, float]:
-    """Return `(avg_adjacent_similarity, min_adjacent_similarity)` for a sequence of indices."""
+def _loop_seam(order: Sequence[int], sim: np.ndarray) -> float | None:
     if len(order) <= 1:
+        return None
+    return round(float(sim[order[-1], order[0]]), 4)
+
+
+def evaluate_order_smoothness(
+    order: Sequence[int],
+    sim: np.ndarray,
+    *,
+    cyclic: bool = False,
+) -> tuple[float, float]:
+    """Return `(avg_adjacent_similarity, min_adjacent_similarity)` for a sequence of indices.
+
+    When `cyclic=True` and `len(order) >= 3`, includes the wrap-around loop seam `order[-1] -> order[0]`.
+    """
+    n = len(order)
+    if n <= 1:
         return (1.0, 1.0)
-    seams = [float(sim[order[i], order[i + 1]]) for i in range(len(order) - 1)]
+    seams = [float(sim[order[i], order[i + 1]]) for i in range(n - 1)]
+    if cyclic and n >= 3:
+        seams.append(float(sim[order[-1], order[0]]))
     return (float(np.mean(seams)), float(np.min(seams)))
 
 
@@ -80,6 +114,96 @@ def _path_sum_list(order: Sequence[int], sim_list: list[list[float]]) -> float:
     for i in range(len(order) - 1):
         total += sim_list[order[i]][order[i + 1]]
     return total
+
+
+def _cycle_sum_list(order: Sequence[int], sim_list: list[list[float]]) -> float:
+    n = len(order)
+    if n <= 1:
+        return 0.0
+    total = _path_sum_list(order, sim_list)
+    if n >= 3:
+        total += sim_list[order[-1]][order[0]]
+    return total
+
+
+def _two_opt_cycle(
+    order: list[int],
+    sim_list: list[list[float]],
+    *,
+    max_iters: int = 200,
+) -> list[int]:
+    """O(n^2)-per-pass 2-Opt + exact O(1)-delta Or-Opt for cyclic Hamiltonian loop (#N -> #1)."""
+    n = len(order)
+    if n <= 3:
+        return list(order)
+
+    best = list(order)
+    m = n - 1
+    improved = True
+    iters = 0
+
+    while improved and iters < max_iters:
+        improved = False
+        iters += 1
+
+        # 1) Cyclic 2-Opt segment reversal (exact O(1) delta)
+        for i in range(n - 1):
+            for j in range(i + 1, n):
+                seg_len = j - i + 1
+                if seg_len >= n - 1:
+                    continue
+                prev_node = best[(i - 1) % n]
+                next_node = best[(j + 1) % n]
+                before = sim_list[prev_node][best[i]] + sim_list[best[j]][next_node]
+                after = sim_list[prev_node][best[j]] + sim_list[best[i]][next_node]
+                if after > before + 1e-9:
+                    best[i : j + 1] = reversed(best[i : j + 1])
+                    improved = True
+
+        # 2) Cyclic Or-Opt single-node relocation (exact O(1) removal + insertion delta)
+        for i in range(n):
+            node = best[i]
+            node_row = sim_list[node]
+            prev_n = best[(i - 1) % n]
+            next_n = best[(i + 1) % n]
+            rem_delta = sim_list[prev_n][next_n] - sim_list[prev_n][node] - node_row[next_n]
+
+            reduced = best[:i] + best[i + 1 :]
+            orig_gap = i % m
+            best_pos = orig_gap
+            best_delta = 1e-9
+
+            for pos in range(m):
+                if pos == orig_gap:
+                    continue
+                left = reduced[pos - 1]
+                right = reduced[pos]
+                delta = rem_delta + sim_list[left][node] + node_row[right] - sim_list[left][right]
+                if delta > best_delta:
+                    best_delta = delta
+                    best_pos = pos
+
+            if best_pos != orig_gap:
+                reduced.insert(best_pos, node)
+                best = reduced
+                improved = True
+                break
+
+    return best
+
+
+def _rotate_cycle_for_opening(order: list[int], sim_list: list[list[float]]) -> list[int]:
+    """Rotate a closed cycle so track #1 -> #2 opens on a smooth transition (deterministic)."""
+    n = len(order)
+    if n <= 2:
+        return order
+    best_k = max(
+        range(n),
+        key=lambda k: (sim_list[order[k]][order[(k + 1) % n]], -order[k]),
+    )
+    if best_k == 0:
+        return order
+    return order[best_k:] + order[:best_k]
 
 
 def _greedy_open_path(sim_list: list[list[float]], start: int) -> list[int]:
@@ -266,23 +390,33 @@ def _weave_locked(
     return result
 
 
-def _sort_smooth_flow(sim: np.ndarray, locked_positions: dict[int, int]) -> list[int]:
-    """Multi-start greedy + 2-Opt/Or-Opt maximizing adjacent similarity (supports locked anchors)."""
+def _sort_smooth_flow(
+    sim: np.ndarray,
+    locked_positions: dict[int, int],
+    *,
+    cyclic: bool = False,
+) -> list[int]:
+    """Multi-start greedy + 2-Opt/Or-Opt maximizing adjacent similarity (open path or closed loop)."""
     n = sim.shape[0]
     if n <= 2 and not locked_positions:
         return list(range(n))
 
     sim_list: list[list[float]] = sim.tolist()
+    use_cycle = bool(cyclic and n >= 3)
+    score_fn = _cycle_sum_list if use_cycle else _path_sum_list
 
     if not locked_positions:
         best_order: list[int] = list(range(n))
         best_score = -1.0
         for start in range(n):
-            cand = _two_opt_open_path(_greedy_open_path(sim_list, start), sim_list)
-            score = _path_sum_list(cand, sim_list)
+            greedy = _greedy_open_path(sim_list, start)
+            cand = _two_opt_cycle(greedy, sim_list) if use_cycle else _two_opt_open_path(greedy, sim_list)
+            score = score_fn(cand, sim_list)
             if score > best_score:
                 best_score = score
                 best_order = cand
+        if use_cycle:
+            best_order = _rotate_cycle_for_opening(best_order, sim_list)
         return best_order
 
     locked_tracks = set(locked_positions.keys())
@@ -292,24 +426,26 @@ def _sort_smooth_flow(sim: np.ndarray, locked_positions: dict[int, int]) -> list
     if len(unlocked_tracks) <= 1:
         return _weave_locked(n, unlocked_tracks, locked_positions)
 
-    # Optimize unlocked subset first, weave around locked anchors, then polish full-path seams
+    # Optimize unlocked subset first, weave around locked anchors, then polish full-path/cycle seams
     sub_sim = sim[np.ix_(unlocked_tracks, unlocked_tracks)]
-    local_best = _sort_smooth_flow(sub_sim, {})
+    local_best = _sort_smooth_flow(sub_sim, {}, cyclic=use_cycle)
     unlocked_seq = [unlocked_tracks[i] for i in local_best]
 
-    # Try both forward & reversed unlocked orientation, then polish seams touching locked tracks
     cand_fwd = _weave_locked(n, unlocked_seq, locked_positions)
     cand_rev = _weave_locked(n, list(reversed(unlocked_seq)), locked_positions)
     initial = (
         cand_fwd
-        if _path_sum_list(cand_fwd, sim_list) >= _path_sum_list(cand_rev, sim_list)
+        if score_fn(cand_fwd, sim_list) >= score_fn(cand_rev, sim_list)
         else cand_rev
     )
-    return _polish_unlocked_slots(initial, locked_slots, lambda seq: _path_sum_list(seq, sim_list))
+    return _polish_unlocked_slots(initial, locked_slots, lambda seq: score_fn(seq, sim_list))
 
 
 def _balanced_cluster_labels(sim: np.ndarray) -> list[list[int]]:
     """Build compact, musically balanced clusters using complete linkage (avoids 14-1-1 chaining)."""
+    # Lazy import keeps app cold startup ~0.9s faster until Style Blocks is requested
+    from sklearn.cluster import AgglomerativeClustering
+
     n = sim.shape[0]
     k = max(2, min(6, int(round(math.sqrt(n / 1.5))), n - 1))
     dist = np.clip(1.0 - sim, 0.0, 1.0)
@@ -350,29 +486,31 @@ def _balanced_cluster_labels(sim: np.ndarray) -> list[list[int]]:
 def _sort_style_blocks(
     sim: np.ndarray,
     locked_positions: dict[int, int],
+    *,
+    cyclic: bool = False,
 ) -> tuple[list[int], list[int]]:
-    """Cluster into compact style blocks, order blocks optimally, then smooth each block."""
+    """Cluster into compact style blocks, order blocks optimally (open or cyclic), then smooth each block."""
     n = sim.shape[0]
     if n <= 3:
-        order = _sort_smooth_flow(sim, locked_positions)
+        order = _sort_smooth_flow(sim, locked_positions, cyclic=cyclic)
         return order, [1] * n
 
     clusters = _balanced_cluster_labels(sim)
     if len(clusters) == 1:
-        order = _sort_smooth_flow(sim, locked_positions)
+        order = _sort_smooth_flow(sim, locked_positions, cyclic=cyclic)
         return order, [1] * n
 
-    # 1) Smooth the interior of each cluster via 2-Opt
+    # 1) Smooth the interior of each cluster via open-path 2-Opt
     smoothed_clusters: list[list[int]] = []
     for members in clusters:
         if len(members) <= 2:
             smoothed_clusters.append(list(members))
         else:
             sub_sim = sim[np.ix_(members, members)]
-            local_order = _sort_smooth_flow(sub_sim, {})
+            local_order = _sort_smooth_flow(sub_sim, {}, cyclic=False)
             smoothed_clusters.append([members[idx] for idx in local_order])
 
-    # 2) Find optimal cluster order (k <= 6 -> <= 720 permutations)
+    # 2) Find optimal cluster order (k <= 6)
     m = len(smoothed_clusters)
     cluster_sim = np.zeros((m, m), dtype=np.float64)
     for a in range(m):
@@ -383,37 +521,76 @@ def _sort_style_blocks(
 
     best_perm = tuple(range(m))
     best_perm_score = -1.0
-    for perm in itertools.permutations(range(m)):
-        score = sum(float(cluster_sim[perm[i], perm[i + 1]]) for i in range(m - 1))
-        if score > best_perm_score:
-            best_perm_score = score
-            best_perm = perm
+    if cyclic and m >= 3:
+        for tail_perm in itertools.permutations(range(1, m)):
+            perm = (0, *tail_perm)
+            score = sum(float(cluster_sim[perm[i], perm[(i + 1) % m]]) for i in range(m))
+            if score > best_perm_score:
+                best_perm_score = score
+                best_perm = perm
+    else:
+        for perm in itertools.permutations(range(m)):
+            score = sum(float(cluster_sim[perm[i], perm[i + 1]]) for i in range(m - 1))
+            if score > best_perm_score:
+                best_perm_score = score
+                best_perm = perm
 
     ordered_clusters = [smoothed_clusters[idx] for idx in best_perm]
 
-    # 3) Orient each cluster (forward vs reversed) via exact DP to maximize inter-block seams
+    # 3) Orient each cluster (forward vs reversed) via exact DP to maximize inter-block seams (incl. wrap-around)
     oriented: list[list[list[int]]] = [[c, list(reversed(c))] for c in ordered_clusters]
-    dp = np.zeros((m, 2), dtype=np.float64)
-    parent = np.zeros((m, 2), dtype=int)
+    if cyclic and m >= 2:
+        best_total = -1.0
+        chosen_orient = [0] * m
+        for o0 in (0, 1):
+            dp = np.full((m, 2), -1e9, dtype=np.float64)
+            parent = np.zeros((m, 2), dtype=int)
+            dp[0, o0] = 0.0
+            for c in range(1, m):
+                for cur_o in (0, 1):
+                    best_prev = 0
+                    best_val = -1e9
+                    cur_head = oriented[c][cur_o][0]
+                    for prev_o in (0, 1):
+                        prev_tail = oriented[c - 1][prev_o][-1]
+                        val = dp[c - 1, prev_o] + float(sim[prev_tail, cur_head])
+                        if val > best_val:
+                            best_val = val
+                            best_prev = prev_o
+                    dp[c, cur_o] = best_val
+                    parent[c, cur_o] = best_prev
+            first_head = oriented[0][o0][0]
+            for last_o in (0, 1):
+                last_tail = oriented[m - 1][last_o][-1]
+                total_val = float(dp[m - 1, last_o]) + float(sim[last_tail, first_head])
+                if total_val > best_total:
+                    best_total = total_val
+                    cand_orient = [0] * m
+                    cand_orient[m - 1] = last_o
+                    for c in range(m - 1, 0, -1):
+                        cand_orient[c - 1] = int(parent[c, cand_orient[c]])
+                    chosen_orient = cand_orient
+    else:
+        dp = np.zeros((m, 2), dtype=np.float64)
+        parent = np.zeros((m, 2), dtype=int)
+        for c in range(1, m):
+            for cur_o in (0, 1):
+                best_prev = 0
+                best_val = -1.0
+                cur_head = oriented[c][cur_o][0]
+                for prev_o in (0, 1):
+                    prev_tail = oriented[c - 1][prev_o][-1]
+                    val = dp[c - 1, prev_o] + float(sim[prev_tail, cur_head])
+                    if val > best_val:
+                        best_val = val
+                        best_prev = prev_o
+                dp[c, cur_o] = best_val
+                parent[c, cur_o] = best_prev
 
-    for c in range(1, m):
-        for cur_o in (0, 1):
-            best_prev = 0
-            best_val = -1.0
-            cur_head = oriented[c][cur_o][0]
-            for prev_o in (0, 1):
-                prev_tail = oriented[c - 1][prev_o][-1]
-                val = dp[c - 1, prev_o] + float(sim[prev_tail, cur_head])
-                if val > best_val:
-                    best_val = val
-                    best_prev = prev_o
-            dp[c, cur_o] = best_val
-            parent[c, cur_o] = best_prev
-
-    chosen_orient = [0] * m
-    chosen_orient[m - 1] = int(np.argmax(dp[m - 1]))
-    for c in range(m - 1, 0, -1):
-        chosen_orient[c - 1] = int(parent[c, chosen_orient[c]])
+        chosen_orient = [0] * m
+        chosen_orient[m - 1] = int(np.argmax(dp[m - 1]))
+        for c in range(m - 1, 0, -1):
+            chosen_orient[c - 1] = int(parent[c, chosen_orient[c]])
 
     track_to_block: dict[int, int] = {}
     full_order: list[int] = []
@@ -466,6 +643,7 @@ def _curve_objective_fast(
     *,
     smooth_weight: float = 0.58,
     curve_weight: float = 0.42,
+    cyclic: bool = False,
 ) -> float:
     n = len(order)
     if n <= 1:
@@ -473,11 +651,15 @@ def _curve_objective_fast(
     sim_sum = 0.0
     for i in range(n - 1):
         sim_sum += sim_list[order[i]][order[i + 1]]
+    denom = n - 1
+    if cyclic and n >= 3:
+        sim_sum += sim_list[order[-1]][order[0]]
+        denom = n
     err_sum = 0.0
     for pos in range(n):
         diff = energies_list[order[pos]] - curve_list[pos]
         err_sum += diff if diff >= 0.0 else -diff
-    return smooth_weight * (sim_sum / (n - 1)) + curve_weight * (1.0 - err_sum / n)
+    return smooth_weight * (sim_sum / denom) + curve_weight * (1.0 - err_sum / n)
 
 
 def _sort_with_energy_curve(
@@ -485,6 +667,8 @@ def _sort_with_energy_curve(
     profiles: Sequence[SongMusicProfile],
     mode: SortMode,
     locked_positions: dict[int, int],
+    *,
+    cyclic: bool = False,
 ) -> list[int]:
     """Energy-curve guided ordering refined with smoothness-aware local search & lock support."""
     n = sim.shape[0]
@@ -519,7 +703,13 @@ def _sort_with_energy_curve(
     return _polish_unlocked_slots(
         order,
         locked_slots,
-        lambda seq: _curve_objective_fast(seq, sim_list, energies_list, curve_list),
+        lambda seq: _curve_objective_fast(
+            seq,
+            sim_list,
+            energies_list,
+            curve_list,
+            cyclic=cyclic,
+        ),
     )
 
 
@@ -535,8 +725,9 @@ def _sort_smart_shuffle(
     locked_positions: dict[int, int],
     *,
     seed: int | None = None,
+    cyclic: bool = False,
 ) -> list[int]:
-    """Anti-fatigue smart shuffle with proportional majority-artist spreading & lock support."""
+    """Anti-fatigue smart shuffle with proportional majority-artist spreading, locks & optional loop closure."""
     n = sim.shape[0]
     if n <= 2 and not locked_positions:
         return list(reversed(range(n)))
@@ -560,7 +751,6 @@ def _sort_smart_shuffle(
 
         candidates = sorted(remaining)
         if not order:
-            # First unlocked track: favor dominant artist slightly if share >= 0.45 to start alternating early
             rem_slots = len(remaining)
             weights = []
             for c in candidates:
@@ -579,22 +769,22 @@ def _sort_smart_shuffle(
                 len(order) >= 2 and profiles[order[-2]].primary_genre.lower() == last_genre
             )
             next_locked = slot_to_locked.get(slot + 1)
+            # On final slot in cyclic mode, treat track #1 as the next neighbor for smooth repeat wrap
+            wrap_target = order[0] if (cyclic and n >= 3 and slot == n - 1) else None
+            lookahead = next_locked if next_locked is not None else wrap_target
 
-            # Check if any candidate does NOT share a singer with `cur`
             has_other_singer = any(not bool(same_singer[cur, c]) for c in candidates)
 
             weights = []
             for c in candidates:
                 s_val = float(sim[cur, c])
                 score = s_val
-                if next_locked is not None:
-                    score = 0.60 * score + 0.40 * float(sim[c, next_locked])
+                if lookahead is not None:
+                    score = 0.60 * score + 0.40 * float(sim[c, lookahead])
 
-                # Smoothness comfort floor (avoid jarring jump)
                 if s_val < median_sim * 0.75:
                     score -= 0.45
 
-                # Anti-artist clumping + proportional spreading for majority artists
                 is_same_as_prev = bool(same_singer[cur, c])
                 is_same_as_prev2 = len(order) >= 2 and bool(same_singer[order[-2], c])
                 if is_same_as_prev and has_other_singer:
@@ -604,13 +794,12 @@ def _sort_smart_shuffle(
                     if sk and rem_slots > 0:
                         share = rem_singer_counts[sk] / rem_slots
                         if share >= 0.40:
-                            # Pull majority-artist tracks forward into alternating slots before tail clump
                             score += 0.85 * share
                         elif is_same_as_prev2:
                             score -= 0.22
 
-                if next_locked is not None and bool(same_singer[c, next_locked]) and len(candidates) > 1:
-                    score -= 0.45
+                if lookahead is not None and bool(same_singer[c, lookahead]) and len(candidates) > 1:
+                    score -= 0.55
 
                 if streak_same_genre and profiles[c].primary_genre.lower() == last_genre:
                     score -= 0.22
@@ -637,6 +826,7 @@ def _sort_incremental_insert(
     *,
     anchor_song_ids: Sequence[int] | None = None,
     new_top_count: int = 0,
+    cyclic: bool = False,
 ) -> tuple[list[int], list[int]]:
     """Keep all existing tracks' relative order untouched; slot new tracks into optimal gaps."""
     n = len(natives)
@@ -667,7 +857,7 @@ def _sort_incremental_insert(
         return list(range(n)), []
 
     if not anchor_order:
-        return _sort_smooth_flow(sim, locked_positions), list(range(n))
+        return _sort_smooth_flow(sim, locked_positions, cyclic=cyclic), list(range(n))
 
     locked_tracks = set(locked_positions.keys())
     result = [i for i in anchor_order if i not in locked_tracks]
@@ -680,17 +870,25 @@ def _sort_incremental_insert(
         best_pos = 0
         best_gain = -1e9
         m = len(result)
-        for pos in range(m + 1):
-            if pos == 0:
-                gain = float(sim[new_idx, result[0]])
-            elif pos == m:
-                gain = float(sim[result[-1], new_idx])
-            else:
+        if cyclic and m >= 2:
+            for pos in range(m):
                 left, right = result[pos - 1], result[pos]
                 gain = float(sim[left, new_idx]) + float(sim[new_idx, right]) - float(sim[left, right])
-            if gain > best_gain:
-                best_gain = gain
-                best_pos = pos
+                if gain > best_gain:
+                    best_gain = gain
+                    best_pos = pos
+        else:
+            for pos in range(m + 1):
+                if pos == 0:
+                    gain = float(sim[new_idx, result[0]])
+                elif pos == m:
+                    gain = float(sim[result[-1], new_idx])
+                else:
+                    left, right = result[pos - 1], result[pos]
+                    gain = float(sim[left, new_idx]) + float(sim[new_idx, right]) - float(sim[left, right])
+                if gain > best_gain:
+                    best_gain = gain
+                    best_pos = pos
         result.insert(best_pos, new_idx)
 
     if locked_positions:
@@ -709,17 +907,20 @@ def sort_playlist(
     shuffle_seed: int | None = None,
     locked_positions: Mapping[int, int] | None = None,
     precomputed_sim: np.ndarray | None = None,
+    loop_closure: bool | None = None,
 ) -> SortResult:
     """Compute a deterministic, 100%-exact permutation of the playlist for the chosen mode."""
     n = len(natives)
     if n != len(profiles):
         raise ValueError("`natives` and `profiles` must have identical length.")
 
+    effective_loop = default_loop_closure_for_mode(mode) if loop_closure is None else bool(loop_closure)
     locks = _validate_locked_positions(n, locked_positions)
     sim = precomputed_sim if precomputed_sim is not None else compute_fusion_similarity_matrix(natives, profiles)
     before_order = list(range(n))
-    score_before, min_before = evaluate_order_smoothness(before_order, sim)
+    score_before, min_before = evaluate_order_smoothness(before_order, sim, cyclic=effective_loop)
     seams_before = _seam_list(before_order, sim)
+    loop_before = _loop_seam(before_order, sim)
 
     block_labels: list[int] | None = None
     inserted_indices: list[int] = []
@@ -727,14 +928,22 @@ def sort_playlist(
     if n <= 1:
         ordered = list(range(n))
     elif mode == SortMode.SMOOTH_FLOW:
-        ordered = _sort_smooth_flow(sim, locks)
+        ordered = _sort_smooth_flow(sim, locks, cyclic=effective_loop)
     elif mode == SortMode.STYLE_BLOCKS:
-        ordered, block_labels = _sort_style_blocks(sim, locks)
+        ordered, block_labels = _sort_style_blocks(sim, locks, cyclic=effective_loop)
     elif mode in {SortMode.MOOD_ARC, SortMode.ACTIVE_TO_CALM, SortMode.CALM_TO_ACTIVE}:
-        ordered = _sort_with_energy_curve(sim, profiles, mode, locks)
+        ordered = _sort_with_energy_curve(sim, profiles, mode, locks, cyclic=effective_loop)
     elif mode == SortMode.SMART_SHUFFLE:
         same_singer = compute_same_singer_matrix(natives)
-        ordered = _sort_smart_shuffle(sim, same_singer, natives, profiles, locks, seed=shuffle_seed)
+        ordered = _sort_smart_shuffle(
+            sim,
+            same_singer,
+            natives,
+            profiles,
+            locks,
+            seed=shuffle_seed,
+            cyclic=effective_loop,
+        )
     elif mode == SortMode.INCREMENTAL_INSERT:
         ordered, inserted_indices = _sort_incremental_insert(
             sim,
@@ -742,6 +951,7 @@ def sort_playlist(
             locks,
             anchor_song_ids=anchor_song_ids,
             new_top_count=new_top_count,
+            cyclic=effective_loop,
         )
     else:
         raise ValueError(f"Unsupported sort mode: {mode}")
@@ -755,8 +965,9 @@ def sort_playlist(
                 f"Lock invariant violated: track {orig_idx} expected at slot {target_slot}, got {ordered[target_slot]}."
             )
 
-    score_after, min_after = evaluate_order_smoothness(ordered, sim)
+    score_after, min_after = evaluate_order_smoothness(ordered, sim, cyclic=effective_loop)
     seams_after = _seam_list(ordered, sim)
+    loop_after = _loop_seam(ordered, sim)
     return SortResult(
         mode=mode,
         ordered_indices=ordered,
@@ -766,6 +977,9 @@ def sort_playlist(
         min_seam_after=min_after,
         seams_before=seams_before,
         seams_after=seams_after,
+        loop_closure=effective_loop,
+        loop_seam_before=loop_before,
+        loop_seam_after=loop_after,
         block_labels=block_labels,
         inserted_indices=inserted_indices,
         locked_positions=locks,

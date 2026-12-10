@@ -12,7 +12,7 @@ from qqmusic_api.models.user import UserPlaylistSummary
 
 from ..config import SortMode
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from ..sorting import SortResult, sort_playlist
+from ..sorting import SortResult, default_loop_closure_for_mode, sort_playlist
 from ..storage.cache import PlaylistCatalogItem
 
 FULL_COMPARE_MODES: tuple[SortMode, ...] = (
@@ -219,8 +219,12 @@ def get_or_compute_sort(
     locked_positions: dict[int, int] | None = None,
     new_top_count: int = 0,
     shuffle_seed: int | None = None,
+    loop_closure: bool | None = None,
 ) -> SortResult:
     """Memoize deterministic SortResult per playlist & parameters for instant (<1 ms) switching."""
+    effective_loop = (
+        default_loop_closure_for_mode(mode) if loop_closure is None else bool(loop_closure)
+    )
     can_cache = not (mode == SortMode.SMART_SHUFFLE and shuffle_seed is None)
     cache_key: tuple[Any, ...] | None = None
     if can_cache:
@@ -230,7 +234,14 @@ def get_or_compute_sort(
             if (mode == SortMode.INCREMENTAL_INSERT and ctx.anchor_song_ids is not None)
             else None
         )
-        cache_key = (mode.value, locks_key, anchor_key, int(new_top_count), shuffle_seed)
+        cache_key = (
+            mode.value,
+            locks_key,
+            anchor_key,
+            int(new_top_count),
+            shuffle_seed,
+            effective_loop,
+        )
         cached = ctx.sort_cache.get(cache_key)
         if cached is not None:
             return cached
@@ -244,6 +255,7 @@ def get_or_compute_sort(
         shuffle_seed=shuffle_seed,
         locked_positions=locked_positions,
         precomputed_sim=ctx.sim,
+        loop_closure=effective_loop,
     )
     if cache_key is not None:
         if len(ctx.sort_cache) > 64:

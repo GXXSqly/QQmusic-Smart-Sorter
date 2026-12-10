@@ -636,15 +636,36 @@ select.ctrl {
 /* Header AI Settings Chip Gear */
 .chip-gear { font-size: 13px; color: var(--forest); line-height: 1; }
 
-/* Restrained Official QQ Music External Link */
-.qq-ext-link {
-  display: inline-flex; align-items: center; justify-content: center;
-  width: 22px; height: 22px; margin-left: 6px; border-radius: 6px;
-  color: var(--muted-2); background: transparent; border: 1px solid transparent;
-  vertical-align: -2px; text-decoration: none; transition: all 0.14s ease;
+/* Offline Reconnect Banner */
+.offline-banner {
+  background: #78230b; color: #fffaf5; font-size: 12.5px; font-weight: 600;
+  padding: 8px 26px; display: flex; align-items: center; justify-content: center; gap: 8px;
+  flex-shrink: 0; border-bottom: 1px solid #5c1907;
 }
-.qq-ext-link:hover {
-  color: var(--forest); background: var(--emerald-soft); border-color: #b7e6d2;
+
+/* Mode Section Header + Cyclic Loop Closure Toggle */
+.mode-head-row {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; flex-wrap: wrap; margin-bottom: 10px;
+}
+.loop-toggle-chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 5px 12px; border-radius: 999px; font-size: 12px; font-weight: 700;
+  border: 1px solid var(--border-strong); background: var(--surface-pure); color: var(--muted);
+  cursor: pointer; transition: all 0.14s ease; font-family: inherit;
+}
+.loop-toggle-chip:hover { border-color: var(--forest); color: var(--forest); }
+.loop-toggle-chip.active {
+  background: var(--emerald-soft); border-color: #a7dfc6; color: var(--emerald-ink);
+}
+.seam-chip.loop-chip {
+  background: #e1f4ec; border: 1px solid #9fd8be; color: var(--forest);
+}
+.seam-chip.loop-chip.low {
+  background: var(--amber-soft); border: 1px solid #f2cc80; color: var(--amber);
+}
+.seam-chip.loop-muted {
+  background: var(--surface-tint); color: var(--muted); font-weight: 600;
 }
 
 /* Favorites Read-Only Tag & Banner */

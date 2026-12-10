@@ -25,6 +25,10 @@
   </div>
 </header>
 
+<div id="serverOfflineBanner" class="offline-banner" style="display:none;">
+  <span>⚠ 本地「QQ 音乐智能理歌台」后台服务暂未连接，请双击桌面快捷方式启动后本页将自动恢复，无需刷新。</span>
+</div>
+
 <main>
   <aside>
     <div class="nav-tabs">
@@ -101,7 +105,12 @@
         <div id="readOnlyNotice" class="readonly-notice" style="display:none;"></div>
 
         <div class="mode-section">
-          <div class="mode-section-label">听歌风格模式（点击瞬间重排，未点右上角同步前绝不改动云端）</div>
+          <div class="mode-head-row">
+            <div class="mode-section-label" style="margin-bottom:0;">听歌风格模式（点击瞬间重排，未点右上角同步前绝不改动云端）</div>
+            <button id="loopClosureToggle" class="loop-toggle-chip" type="button" onclick="toggleLoopClosure()" aria-pressed="true">
+              🔁 列表循环首尾衔接：已开启
+            </button>
+          </div>
           <div id="modeBar" class="mode-bar"></div>
         </div>
       </div>

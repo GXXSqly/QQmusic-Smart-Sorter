@@ -1,120 +1,158 @@
-/** Browser-tab heartbeat & sleep-wake resilience for independent desktop window auto-exit. */
+/** Persistent WebSocket tab presence & sleep-wake resilience.
+ *
+ * Unlike `setInterval` HTTP heartbeats (which Edge/Chrome throttle to 60s or freeze
+ * in minimized/background tabs after 5 minutes), an open WebSocket on 127.0.0.1 stays
+ * alive indefinitely while the tab is open and disconnects in <5ms when closed.
+ */
 
-const HEARTBEAT_INTERVAL_MS = 4000;
-const WAKE_GAP_THRESHOLD_MS = 15000;
+const WAKE_GAP_THRESHOLD_MS = 20000;
 
-function generateClientId() {
-  if (window.crypto && typeof window.crypto.randomUUID === 'function') {
-    return window.crypto.randomUUID();
-  }
-  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-}
-
-let _clientId = null;
-let _timer = null;
-let _lastTickAt = Date.now();
-let _byeSent = false;
+let _ws = null;
+let _started = false;
+let _closing = false;
+let _reconnectTimer = null;
+let _offlineBannerTimer = null;
+let _reconnectDelayMs = 1000;
+let _lastActiveAt = Date.now();
 let _onWakeCallback = null;
 
-async function sendHeartbeat({ wake = false } = {}) {
-  if (!_clientId) return;
+function setOfflineBannerVisible(visible) {
+  const banner = document.getElementById('serverOfflineBanner');
+  if (!banner) return;
+  banner.style.display = visible ? 'flex' : 'none';
+}
+
+function buildWsUrl() {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/api/lifecycle/ws`;
+}
+
+function scheduleReconnect() {
+  if (_closing || _reconnectTimer) return;
+  if (!_offlineBannerTimer) {
+    _offlineBannerTimer = setTimeout(() => {
+      if (!_ws || _ws.readyState !== WebSocket.OPEN) {
+        setOfflineBannerVisible(true);
+      }
+    }, 3500);
+  }
+  const delay = _reconnectDelayMs;
+  _reconnectDelayMs = Math.min(5000, Math.round(_reconnectDelayMs * 1.6));
+  _reconnectTimer = setTimeout(() => {
+    _reconnectTimer = null;
+    connectWebSocket();
+  }, delay);
+}
+
+function connectWebSocket() {
+  if (_closing) return;
+  if (_ws && (_ws.readyState === WebSocket.OPEN || _ws.readyState === WebSocket.CONNECTING)) {
+    return;
+  }
   try {
-    await fetch('/api/lifecycle/heartbeat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ client_id: _clientId, wake: Boolean(wake) }),
-      keepalive: true,
+    const ws = new WebSocket(buildWsUrl());
+    _ws = ws;
+
+    ws.addEventListener('open', () => {
+      _reconnectDelayMs = 1000;
+      clearTimeout(_offlineBannerTimer);
+      _offlineBannerTimer = null;
+      const wasOffline = document.getElementById('serverOfflineBanner')?.style.display === 'flex';
+      setOfflineBannerVisible(false);
+      if (wasOffline && typeof _onWakeCallback === 'function') {
+        try {
+          _onWakeCallback();
+        } catch (_) {}
+      }
+    });
+
+    ws.addEventListener('close', () => {
+      if (_ws === ws) _ws = null;
+      if (!_closing) {
+        scheduleReconnect();
+      }
+    });
+
+    ws.addEventListener('error', () => {
+      // `close` event will follow and schedule clean reconnect
     });
   } catch (_) {
-    // Ignore transient errors while computer is waking from sleep or server is restarting
+    scheduleReconnect();
   }
 }
 
-function sendByeBeacon() {
-  if (!_clientId || _byeSent) return;
-  _byeSent = true;
-  const payload = JSON.stringify({ client_id: _clientId });
-  try {
-    if (navigator.sendBeacon) {
-      const blob = new Blob([payload], { type: 'application/json' });
-      navigator.sendBeacon('/api/lifecycle/bye', blob);
-      return;
-    }
-  } catch (_) {
-    // Fallback to keepalive fetch below
-  }
-  try {
-    fetch('/api/lifecycle/bye', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: payload,
-      keepalive: true,
-    }).catch(() => {});
-  } catch (_) {}
-}
-
-function checkWakeAndPulse({ forceImmediate = false } = {}) {
+function notifyWakeIfNeeded() {
   const now = Date.now();
-  const gap = now - _lastTickAt;
+  const gap = now - _lastActiveAt;
+  _lastActiveAt = now;
   const wokeUp = gap >= WAKE_GAP_THRESHOLD_MS;
-  _lastTickAt = now;
-  if (wokeUp || forceImmediate) {
-    sendHeartbeat({ wake: wokeUp });
-    if (wokeUp && typeof _onWakeCallback === 'function') {
-      try {
-        _onWakeCallback();
-      } catch (_) {}
-    }
+
+  if (!_ws || _ws.readyState !== WebSocket.OPEN) {
+    connectWebSocket();
+  } else if (wokeUp) {
+    try {
+      _ws.send(JSON.stringify({ type: 'wake' }));
+    } catch (_) {}
+  }
+
+  if (wokeUp && typeof _onWakeCallback === 'function') {
+    try {
+      _onWakeCallback();
+    } catch (_) {}
   }
 }
 
 export function startLifecycleHeartbeat({ onWake = null } = {}) {
-  if (_clientId) return;
-  _clientId = generateClientId();
+  if (_started) return;
+  _started = true;
+  _closing = false;
   _onWakeCallback = onWake;
-  _lastTickAt = Date.now();
-  _byeSent = false;
+  _lastActiveAt = Date.now();
 
-  sendHeartbeat({ wake: false });
-
-  _timer = setInterval(() => {
-    checkWakeAndPulse({ forceImmediate: true });
-  }, HEARTBEAT_INTERVAL_MS);
+  connectWebSocket();
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      _byeSent = false;
-      checkWakeAndPulse({ forceImmediate: true });
+      _closing = false;
+      notifyWakeIfNeeded();
     }
   });
 
   window.addEventListener('focus', () => {
-    _byeSent = false;
-    checkWakeAndPulse({ forceImmediate: true });
+    _closing = false;
+    notifyWakeIfNeeded();
   });
 
   window.addEventListener('online', () => {
-    _byeSent = false;
-    checkWakeAndPulse({ forceImmediate: true });
+    _closing = false;
+    notifyWakeIfNeeded();
   });
 
   window.addEventListener('pageshow', () => {
-    _byeSent = false;
-    sendHeartbeat({ wake: false });
+    _closing = false;
+    connectWebSocket();
   });
 
   window.addEventListener('pagehide', () => {
-    sendByeBeacon();
-  });
-
-  window.addEventListener('beforeunload', () => {
-    sendByeBeacon();
+    _closing = true;
+    clearTimeout(_reconnectTimer);
+    clearTimeout(_offlineBannerTimer);
+    if (_ws && _ws.readyState === WebSocket.OPEN) {
+      try {
+        _ws.close(1000, 'pagehide');
+      } catch (_) {}
+    }
   });
 }
 
 export function stopLifecycleHeartbeat() {
-  if (_timer) {
-    clearInterval(_timer);
-    _timer = null;
+  _closing = true;
+  clearTimeout(_reconnectTimer);
+  clearTimeout(_offlineBannerTimer);
+  if (_ws) {
+    try {
+      _ws.close(1000, 'stop');
+    } catch (_) {}
+    _ws = null;
   }
 }

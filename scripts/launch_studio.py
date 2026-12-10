@@ -22,9 +22,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Launch QQmusic-Smart-Sorter Web Studio")
     parser.add_argument("--port", type=int, default=8799, help="Preferred localhost port (default 8799)")
     parser.add_argument(
-        "--browser",
+        "--app",
         action="store_true",
-        help="Open in normal default browser tab instead of independent --app window",
+        help="Optional: open in a standalone Chromium --app window instead of the OS default browser",
     )
     parser.add_argument(
         "--no-auto-exit",
@@ -69,7 +69,7 @@ def main(argv: list[str] | None = None) -> int:
         print("  QQ 音乐智能理歌台 (QQmusic-Smart-Sorter Studio)")
         print("  • 仅监听 127.0.0.1 本机回环地址，保护账号与密钥安全")
         if grace > 0:
-            print(f"  • 独立应用窗口模式：关闭所有理歌台窗口约 {int(round(grace))} 秒后自动退出")
+            print(f"  • 浏览器自动托管模式：关闭所有理歌台页面约 {int(round(grace))} 秒后自动退出")
         else:
             print("  • 调试控制台模式：按 Ctrl+C 停止服务")
         print("============================================================")
@@ -79,7 +79,7 @@ def main(argv: list[str] | None = None) -> int:
         return run_studio_server(
             port=args.port,
             open_browser=True,
-            prefer_app_window=not args.browser,
+            prefer_app_window=bool(args.app),
             auto_exit_grace_seconds=grace,
             headless=is_headless,
         )

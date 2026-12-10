@@ -17,6 +17,7 @@ from ...services import (
 from ...sorting import (
     SortResult,
     compute_fusion_similarity_matrix,
+    default_loop_closure_for_mode,
     evaluate_order_smoothness,
 )
 from ...storage import SongCacheDB
@@ -46,6 +47,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 new_top_count=req.new_top_count,
                 shuffle_seed=req.shuffle_seed,
                 locked_positions=req.locked_positions,
+                loop_closure=req.loop_closure,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -65,14 +67,21 @@ def build_sort_router(state: StudioState) -> APIRouter:
 
         orig_order = list(range(n))
         custom_order = list(req.ordered_indices)
-        score_before, min_before = evaluate_order_smoothness(orig_order, ctx.sim)
-        score_after, min_after = evaluate_order_smoothness(custom_order, ctx.sim)
+        use_loop = (
+            default_loop_closure_for_mode(req.base_mode)
+            if req.loop_closure is None
+            else bool(req.loop_closure)
+        )
+        score_before, min_before = evaluate_order_smoothness(orig_order, ctx.sim, cyclic=use_loop)
+        score_after, min_after = evaluate_order_smoothness(custom_order, ctx.sim, cyclic=use_loop)
         seams_before = [
             round(float(ctx.sim[orig_order[i], orig_order[i + 1]]), 4) for i in range(n - 1)
         ]
         seams_after = [
             round(float(ctx.sim[custom_order[i], custom_order[i + 1]]), 4) for i in range(n - 1)
         ]
+        loop_before = round(float(ctx.sim[orig_order[-1], orig_order[0]]), 4) if n >= 2 else None
+        loop_after = round(float(ctx.sim[custom_order[-1], custom_order[0]]), 4) if n >= 2 else None
 
         inserted_indices: list[int] = []
         if ctx.anchor_song_ids is not None and ctx.added_since_baseline > 0:
@@ -95,6 +104,9 @@ def build_sort_router(state: StudioState) -> APIRouter:
             min_seam_after=min_after,
             seams_before=seams_before,
             seams_after=seams_after,
+            loop_closure=use_loop,
+            loop_seam_before=loop_before,
+            loop_seam_after=loop_after,
             block_labels=None,
             inserted_indices=inserted_indices,
             locked_positions=cleaned_locks,
@@ -117,6 +129,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 mode=mode,
                 shuffle_seed=req.shuffle_seed if mode == SortMode.SMART_SHUFFLE else None,
                 locked_positions=req.locked_positions,
+                loop_closure=req.loop_closure,
             )
             delta_pct = (
                 ((res.score_after - res.score_before) / res.score_before * 100.0)
@@ -132,6 +145,9 @@ def build_sort_router(state: StudioState) -> APIRouter:
                     "delta_pct": round(delta_pct, 1),
                     "min_seam_before": round(res.min_seam_before, 4),
                     "min_seam_after": round(res.min_seam_after, 4),
+                    "loop_closure": res.loop_closure,
+                    "loop_seam_before": res.loop_seam_before,
+                    "loop_seam_after": res.loop_seam_after,
                     "after_energies": [round(ctx.profiles[i].energy, 2) for i in res.ordered_indices],
                     "head_title": ctx.tracks[res.ordered_indices[0]].title,
                     "mid_title": ctx.tracks[res.ordered_indices[len(ctx.tracks) // 2]].title,

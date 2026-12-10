@@ -1,6 +1,6 @@
 /** Cached Songs SQLite Library Browser & Incremental AI Version Backfill. */
 
-import { api, coverThumbHtml, escapeHtml, qqmusicLinkHtml, showToast, state, versionPillHtml } from './api.js';
+import { api, coverThumbHtml, escapeHtml, showToast, state, versionPillHtml } from './api.js';
 
 export function updateCacheIndicators(cs) {
   if (!cs) return;
@@ -92,7 +92,7 @@ export async function loadCacheLibrary() {
             <div class="song-cell">
               ${coverThumbHtml(s.cover_url)}
               <div style="min-width:0;">
-                <div class="song-title">${escapeHtml(s.title)}${versionPillHtml(s.version_type, s.version_label)}${qqmusicLinkHtml(s.qqmusic_url, s.title)}</div>
+                <div class="song-title">${escapeHtml(s.title)}${versionPillHtml(s.version_type, s.version_label)}</div>
                 <div class="song-meta">${escapeHtml((s.singers || []).join(' / '))}${albumText}</div>
               </div>
             </div>

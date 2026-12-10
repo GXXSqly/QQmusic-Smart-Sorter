@@ -8,7 +8,6 @@ from typing import Any
 from ..qqmusic import (
     FAVORITES_DIRID,
     FAVORITES_READ_ONLY_REASON,
-    build_qqmusic_song_url,
     detect_song_version,
 )
 from ..services import MODE_LABELS, LoadedPlaylistContext
@@ -68,15 +67,12 @@ def serialize_preview(
             ai_detected_version=prof.detected_version,
         )
         cover = track.cover_url or native.cover_url
-        song_mid = track.song_mid or native.song_mid
         ordered_tracks.append(
             {
                 "new_pos": new_pos + 1,
                 "orig_index": orig_idx,
                 "orig_pos": orig_idx + 1,
                 "song_id": track.song_id,
-                "song_mid": song_mid,
-                "qqmusic_url": build_qqmusic_song_url(song_mid),
                 "song_type": track.song_type,
                 "title": track.title,
                 "subtitle": track.subtitle or native.subtitle,
@@ -144,6 +140,9 @@ def serialize_preview(
         "score_after": round(result.score_after, 4),
         "min_seam_before": round(result.min_seam_before, 4),
         "min_seam_after": round(result.min_seam_after, 4),
+        "loop_closure": result.loop_closure,
+        "loop_seam_before": result.loop_seam_before,
+        "loop_seam_after": result.loop_seam_after,
         "seams_before": result.seams_before,
         "seams_after": result.seams_after,
         "before_energies": before_energies,

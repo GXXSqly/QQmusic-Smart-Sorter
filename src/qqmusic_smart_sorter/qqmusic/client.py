@@ -57,15 +57,6 @@ FAVORITES_READ_ONLY_REASON = (
     "为保护你的核心红心曲库，已优雅设为只读模式（可预览与歌单体检；"
     "如需智能排序写回，建议先在 QQ 音乐 App 中将歌曲复制到普通自建歌单）。"
 )
-_SONG_MID_SAFE_RE = re.compile(r"^[A-Za-z0-9_-]{6,32}$")
-
-
-def build_qqmusic_song_url(song_mid: str | None) -> str:
-    """Build the official public QQ Music web song detail URL (NEVER an audio stream link)."""
-    mid = (song_mid or "").strip()
-    if not mid or not _SONG_MID_SAFE_RE.match(mid):
-        return ""
-    return f"https://y.qq.com/n/ryqq/songDetail/{mid}"
 
 _LABEL_NOISE_PATTERNS = (
     re.compile(r"^\d+$"),

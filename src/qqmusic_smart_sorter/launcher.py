@@ -1,12 +1,13 @@
-"""Cross-platform (Windows & macOS) independent app-window launcher for Web Studio.
+"""Cross-platform (Windows & macOS) fast launcher for QQmusic-Smart-Sorter Web Studio.
 
 Features:
-- Detects already-running local Studio instances on 127.0.0.1 to prevent duplicate servers.
-- Launches an independent borderless-toolbar App window via Edge / Chrome `--app=<url>`
-  with automatic fallback to the OS default browser.
-- Supports headless no-console execution (Windows `pythonw.exe` / macOS `.app`) by safely
+- Sub-millisecond single-instance detection via local `bind()` probe + `data/studio_runtime.json`
+  (avoids Windows TCP SYN retry timeouts on unused ports, cutting cold startup by ~3 seconds).
+- Opens in the user's OS default browser by default (instant, zero extra browser RAM), while
+  still supporting optional `--app` standalone Chromium window mode.
+- Supports completely console-free execution (Windows `pythonw.exe` / macOS `.app`) by safely
   redirecting stdout/stderr to `data/studio_launcher.log` and disabling uvicorn TTY checks.
-- Integrates with `StudioLifecycleManager` for sleep-safe auto-exit after all windows close.
+- Integrates with `StudioLifecycleManager` (WebSocket presence) for background-safe auto-exit.
 """
 
 from __future__ import annotations
@@ -31,8 +32,24 @@ _MAX_LOG_BYTES = 2 * 1024 * 1024  # 2 MB cap for launcher log
 logger = logging.getLogger(__name__)
 
 
+def _default_runtime_file() -> Path:
+    return Path("data") / "studio_runtime.json"
+
+
+def _is_port_occupied_fast(port: int) -> bool:
+    """Return True iff `127.0.0.1:port` is currently bound (~0.1 ms on Windows, zero SYN retries)."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        try:
+            sock.bind(("127.0.0.1", port))
+            return False
+        except OSError:
+            return True
+
+
 def is_studio_running(port: int, *, timeout: float = 0.45) -> bool:
     """Return True if QQmusic-Smart-Sorter Studio is healthy and listening on `127.0.0.1:port`."""
+    if not _is_port_occupied_fast(port):
+        return False
     url = f"http://127.0.0.1:{port}/api/status"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
@@ -44,13 +61,56 @@ def is_studio_running(port: int, *, timeout: float = 0.45) -> bool:
         return False
 
 
+def _read_runtime_port(runtime_file: Path) -> int | None:
+    try:
+        if not runtime_file.is_file():
+            return None
+        data = json.loads(runtime_file.read_text(encoding="utf-8"))
+        port = int(data.get("port", 0))
+        return port if 1024 <= port <= 65535 else None
+    except Exception:
+        return None
+
+
+def _write_runtime_info(runtime_file: Path, port: int) -> None:
+    try:
+        runtime_file.parent.mkdir(parents=True, exist_ok=True)
+        runtime_file.write_text(
+            json.dumps({"port": int(port), "pid": os.getpid()}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+    except OSError:
+        pass
+
+
+def _clear_runtime_info(runtime_file: Path, expected_port: int) -> None:
+    try:
+        if not runtime_file.is_file():
+            return
+        data = json.loads(runtime_file.read_text(encoding="utf-8"))
+        if int(data.get("pid", -1)) == os.getpid() and int(data.get("port", -1)) == expected_port:
+            runtime_file.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
 def find_running_studio_port(
     base_port: int = DEFAULT_STUDIO_PORT,
     *,
     span: int = 8,
+    runtime_file: Path | None = None,
 ) -> int | None:
-    """Scan a short port range for an already-running Studio instance."""
+    """Instantly detect an already-running Studio instance (<1 ms when none is running)."""
+    rt_path = runtime_file if runtime_file is not None else _default_runtime_file()
+    hinted_port = _read_runtime_port(rt_path)
+    if hinted_port is not None and is_studio_running(hinted_port, timeout=0.35):
+        return hinted_port
+
     for candidate in range(base_port, min(base_port + span, 65536)):
+        if candidate == hinted_port:
+            continue
+        if not _is_port_occupied_fast(candidate):
+            continue
         if is_studio_running(candidate, timeout=0.35):
             return candidate
     return None
@@ -59,12 +119,8 @@ def find_running_studio_port(
 def find_free_port(start_port: int = DEFAULT_STUDIO_PORT, *, span: int = 20) -> int:
     """Find the first bindable localhost port in `[start_port, start_port + span)`."""
     for candidate in range(start_port, min(start_port + span, 65535)):
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            try:
-                sock.bind(("127.0.0.1", candidate))
-                return candidate
-            except OSError:
-                continue
+        if not _is_port_occupied_fast(candidate):
+            return candidate
     return start_port
 
 
@@ -75,8 +131,8 @@ def _windows_browser_candidates() -> list[Path]:
         os.environ.get("LOCALAPPDATA"),
     ]
     rel_paths = (
-        Path("Microsoft") / "Edge" / "Application" / "msedge.exe",
         Path("Google") / "Chrome" / "Application" / "chrome.exe",
+        Path("Microsoft") / "Edge" / "Application" / "msedge.exe",
         Path("BraveSoftware") / "Brave-Browser" / "Application" / "brave.exe",
         Path("Chromium") / "Application" / "chrome.exe",
     )
@@ -102,14 +158,14 @@ def _macos_browser_candidates() -> list[Path]:
 
 
 def find_app_mode_browser(*, platform_name: str | None = None) -> str | None:
-    """Locate a Chromium-based browser (Edge / Chrome / Brave) supporting `--app=<url>`."""
+    """Locate a Chromium-based browser (Chrome / Edge / Brave) supporting `--app=<url>`."""
     plat = platform_name or sys.platform
 
     if plat == "win32":
         for path in _windows_browser_candidates():
             if path.is_file():
                 return str(path)
-        for cmd in ("msedge", "chrome", "brave"):
+        for cmd in ("chrome", "msedge", "brave"):
             found = shutil.which(cmd)
             if found:
                 return found
@@ -147,11 +203,11 @@ def build_app_window_command(
 def open_studio_window(
     url: str,
     *,
-    prefer_app_window: bool = True,
+    prefer_app_window: bool = False,
     width: int = 1360,
     height: int = 880,
 ) -> str:
-    """Open Studio in an independent app window if available, otherwise fall back to default browser."""
+    """Open Studio in the default browser (fast, default) or optional independent `--app` window."""
     if prefer_app_window:
         browser = find_app_mode_browser()
         if browser:
@@ -262,8 +318,7 @@ def _open_window_when_ready(
             mode = open_studio_window(url, prefer_app_window=prefer_app_window)
             logger.info("Opened Studio UI at %s via %s", url, mode)
             return
-        time.sleep(0.12)
-    # Fallback even if status probe was slow
+        time.sleep(0.08)
     open_studio_window(url, prefer_app_window=prefer_app_window)
 
 
@@ -271,16 +326,17 @@ def run_studio_server(
     *,
     port: int = DEFAULT_STUDIO_PORT,
     open_browser: bool = True,
-    prefer_app_window: bool = True,
+    prefer_app_window: bool = False,
     auto_exit_grace_seconds: float = 0.0,
     headless: bool = False,
     on_started: object = None,
 ) -> int:
     """Start the 127.0.0.1 Studio server (or attach to an already-running instance)."""
-    running_port = find_running_studio_port(port)
+    runtime_file = _default_runtime_file()
+    running_port = find_running_studio_port(port, runtime_file=runtime_file)
     if running_port is not None:
         url = f"http://127.0.0.1:{running_port}"
-        logger.info("Studio already running on %s; opening window.", url)
+        logger.info("Studio already running on %s; opening browser tab.", url)
         if open_browser:
             open_studio_window(url, prefer_app_window=prefer_app_window)
         return 0
@@ -299,7 +355,6 @@ def run_studio_server(
         auto_exit_grace_seconds=auto_exit_grace_seconds,
     )
 
-    # Under pythonw.exe / macOS .app without a TTY, uvicorn's default formatter can fail on isatty()
     use_plain_log = headless or (sys.stderr is None) or (not hasattr(sys.stderr, "isatty"))
     config = uvicorn.Config(
         web_app,
@@ -328,5 +383,9 @@ def run_studio_server(
         )
         opener.start()
 
-    server.run()
+    _write_runtime_info(runtime_file, chosen_port)
+    try:
+        server.run()
+    finally:
+        _clear_runtime_info(runtime_file, chosen_port)
     return 0

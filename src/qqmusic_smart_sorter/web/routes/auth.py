@@ -9,6 +9,7 @@ from fastapi import APIRouter, HTTPException
 from ... import __version__
 from ...config import SortMode
 from ...services import MODE_LABELS, format_provider_chip_text
+from ...sorting import default_loop_closure_for_mode
 from ...storage import SongCacheDB
 from ..schemas import StartQRLoginRequest
 from ..state import StudioState
@@ -37,7 +38,14 @@ def build_auth_router(state: StudioState) -> APIRouter:
             "has_openai_endpoint": bool(cfg.openai_base_url and cfg.openai_model),
             "auto_exit_enabled": state.lifecycle.enabled,
             "cache_stats": cache_stats,
-            "modes": [{"id": m.value, "label": MODE_LABELS[m]} for m in SortMode],
+            "modes": [
+                {
+                    "id": m.value,
+                    "label": MODE_LABELS[m],
+                    "default_loop_closure": default_loop_closure_for_mode(m),
+                }
+                for m in SortMode
+            ],
         }
 
     @router.post("/api/auth/qr/start")

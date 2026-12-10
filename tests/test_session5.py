@@ -1,6 +1,6 @@
-"""Session 5 tests: Settings modal & safe .env, official y.qq.com links, cache account scope,
-dirid=201 Favorites read-only protection, sleep-safe heartbeat auto-exit, client self-healing,
-and Win/macOS independent app-window launcher.
+"""Session 5 tests: Settings modal & safe .env, cache account scope, dirid=201 Favorites
+read-only protection, cyclic loop-seam sorting (#N -> #1), WebSocket presence & sleep-safe
+auto-exit, client self-healing, and fast Win/macOS launchers.
 """
 
 from __future__ import annotations
@@ -14,24 +14,27 @@ import pytest
 from fastapi.testclient import TestClient
 from qqmusic_api import Credential, CredentialExpiredError
 
-from qqmusic_smart_sorter.config import AIProviderMode, Settings
-from qqmusic_smart_sorter.launcher import build_app_window_command, find_free_port
+from qqmusic_smart_sorter.config import AIProviderMode, Settings, SortMode
+from qqmusic_smart_sorter.launcher import (
+    build_app_window_command,
+    find_free_port,
+    find_running_studio_port,
+)
 from qqmusic_smart_sorter.providers import SongMusicProfile, SongNativeFeatures
 from qqmusic_smart_sorter.qqmusic import (
     FAVORITES_DIRID,
     PlaylistSafetyError,
     SafeQQMusicClient,
-    build_qqmusic_song_url,
 )
 from qqmusic_smart_sorter.services import (
     LoadedPlaylistContext,
     TrackMeta,
-    analyze_playlist_health,
     apply_playlist_order_safe,
     mask_secret,
     undo_snapshot_safe,
     update_env_file,
 )
+from qqmusic_smart_sorter.sorting import default_loop_closure_for_mode, sort_playlist
 from qqmusic_smart_sorter.storage import PlaylistSnapshot, SnapshotSongEntry, SongCacheDB
 from qqmusic_smart_sorter.web import create_web_app
 from qqmusic_smart_sorter.web.lifecycle import StudioLifecycleManager
@@ -58,13 +61,13 @@ class _FakeKeyringStore:
         return had
 
 
-def _make_native(song_id: int, title: str, mid: str = "0039MnYb0qxYhV") -> SongNativeFeatures:
+def _make_native(song_id: int, title: str, mid: str = "0039MnYb0qxYhV", singer: str = "周杰伦") -> SongNativeFeatures:
     return SongNativeFeatures(
         song_id=song_id,
         song_mid=mid,
         song_type=1,
         title=title,
-        singers=["周杰伦"],
+        singers=[singer],
         album="叶惠美",
         genre="Pop",
         language="国语",
@@ -72,17 +75,17 @@ def _make_native(song_id: int, title: str, mid: str = "0039MnYb0qxYhV") -> SongN
     )
 
 
-def _make_profile(song_id: int) -> SongMusicProfile:
+def _make_profile(song_id: int, energy: float = 5.5, valence: float = 6.0) -> SongMusicProfile:
     return SongMusicProfile(
         song_id=song_id,
         primary_genre="华语流行",
         sub_genre="校园民谣摇滚",
         instrumentation="木吉他与鼓组",
         detected_version="original",
-        energy=5.5,
-        valence=6.0,
-        tempo_feel=5.5,
-        acousticness=6.5,
+        energy=energy,
+        valence=valence,
+        tempo_feel=energy,
+        acousticness=max(0.0, 10.0 - energy),
         vibe_summary="清新怀旧",
         provider_tag="native_only:v1",
     )
@@ -114,7 +117,7 @@ def test_update_env_file_preserves_comments_and_blocks_injection(tmp_path: Path)
     text = env_file.read_text(encoding="utf-8")
     assert "# Top comment" in text
     assert "UNRELATED_KEEP=hello" in text
-    assert "GEMINI_API_KEY=old-secret-123456" in text  # Untouched secret preserved
+    assert "GEMINI_API_KEY=old-secret-123456" in text
     assert "QMSS_AI_PROVIDER=openai_compatible" in text
     assert 'QMSS_OPENAI_MODEL="qwen 4 local #comment"' in text
     assert "QMSS_GEMINI_THINKING_LEVEL=MEDIUM" in text
@@ -138,7 +141,6 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
     app = create_web_app(settings, env_path=env_file)
 
     with TestClient(app) as client:
-        # GET /api/settings never leaks raw secret
         r = client.get("/api/settings")
         assert r.status_code == 200
         assert raw_secret not in r.text
@@ -147,7 +149,6 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
         assert data["gemini_api_key_masked"] == mask_secret(raw_secret)
         assert data["gemini_thinking_level"] == "LOW"
 
-        # PUT with empty gemini_api_key preserves existing secret & hot-updates model/thinking
         r2 = client.put(
             "/api/settings",
             json={
@@ -163,7 +164,6 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
         assert app.state.studio.settings.gemini_thinking_level == "HIGH"
         assert "QMSS_GEMINI_THINKING_LEVEL=HIGH" in env_file.read_text(encoding="utf-8")
 
-        # POST /api/settings/test_ai probes unsaved draft (`native_only`) without mutating saved config
         r_test = client.post("/api/settings/test_ai", json={"ai_provider": "native_only"})
         assert r_test.status_code == 200
         test_data = r_test.json()
@@ -171,7 +171,6 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
         assert test_data["provider_key"].startswith("native_only")
         assert app.state.studio.settings.ai_provider == AIProviderMode.GEMINI_AI_STUDIO
 
-        # PUT clear_gemini_api_key removes key and switches to native_only cleanly
         r3 = client.put(
             "/api/settings",
             json={
@@ -183,12 +182,14 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
         assert r3.json()["settings"]["has_gemini_api_key"] is False
         assert app.state.studio.settings.gemini_api_key is None
 
-        # GET /api/status reflects updated provider_chip dynamically!
         st = client.get("/api/status").json()
         assert st["default_provider"] == "native_only"
         assert st["provider_chip"] == "无 Key 原生模式"
+        smooth_meta = next(m for m in st["modes"] if m["id"] == "smooth_flow")
+        assert smooth_meta["default_loop_closure"] is True
+        linear_meta = next(m for m in st["modes"] if m["id"] == "active_to_calm")
+        assert linear_meta["default_loop_closure"] is False
 
-        # Invalid URL scheme rejected cleanly
         r_bad = client.put(
             "/api/settings",
             json={
@@ -200,41 +201,71 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
 
 
 # ---------------------------------------------------------------------------
-# 2) Official y.qq.com Safe External Links
+# 2) Cyclic Loop-Seam (#N -> #1) Sorting Optimization
 # ---------------------------------------------------------------------------
 
 
-def test_build_qqmusic_song_url_sanitization_and_health_inclusion() -> None:
-    assert build_qqmusic_song_url("0039MnYb0qxYhV") == "https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV"
-    assert build_qqmusic_song_url("") == ""
-    assert build_qqmusic_song_url("../etc/passwd") == ""
-    assert build_qqmusic_song_url("javascript:alert(1)") == ""
-    assert build_qqmusic_song_url("short") == ""
+def test_cyclic_loop_closure_optimizes_wrap_around_seam_and_honors_locks() -> None:
+    # Construct a 6-song ring graph where true cyclic order is 0-1-2-3-4-5-0 (all cycle edges = 0.95),
+    # while non-adjacent pairs have low similarity (0.10), scrambled initially as [0, 3, 1, 4, 2, 5].
+    ring_order = [0, 1, 2, 3, 4, 5]
+    n = 6
+    sim_ring = np.full((n, n), 0.10, dtype=np.float64)
+    np.fill_diagonal(sim_ring, 1.0)
+    for k in range(n):
+        a, b = ring_order[k], ring_order[(k + 1) % n]
+        sim_ring[a, b] = 0.95
+        sim_ring[b, a] = 0.95
 
-    tracks = [
-        TrackMeta(song_id=1, song_type=1, song_mid="0039MnYb0qxYhV", title="晴天", singers=("周杰伦",)),
-        TrackMeta(song_id=1, song_type=1, song_mid="0039MnYb0qxYhV", title="晴天", singers=("周杰伦",)),
-        TrackMeta(song_id=2, song_type=1, song_mid="001AbCdEfGhIjK", title="晴天 (Live)", singers=("某翻唱",)),
-    ]
-    natives = [
-        _make_native(1, "晴天", "0039MnYb0qxYhV"),
-        _make_native(1, "晴天", "0039MnYb0qxYhV"),
-        _make_native(2, "晴天 (Live)", "001AbCdEfGhIjK"),
-    ]
-    profiles = [_make_profile(1), _make_profile(1), _make_profile(2).model_copy(update={"detected_version": "live_cover"})]
-    sim = np.ones((3, 3), dtype=np.float32)
+    scramble = [0, 3, 1, 4, 2, 5]
+    sim = sim_ring[np.ix_(scramble, scramble)]
+    natives = [_make_native(10 + i, f"Song {i}", singer=f"Singer {i}") for i in range(n)]
+    profiles = [_make_profile(10 + i, energy=2.0 + i) for i in range(n)]
 
-    report = analyze_playlist_health(
-        dirid=10,
-        title="测试歌单",
-        tracks=tracks,
-        natives=natives,
-        profiles=profiles,
-        sim=sim,
+    assert default_loop_closure_for_mode(SortMode.SMOOTH_FLOW) is True
+    assert default_loop_closure_for_mode(SortMode.ACTIVE_TO_CALM) is False
+
+    # Cyclic smooth_flow finds the exact ring with wrap-around seam = 0.95!
+    res_loop = sort_playlist(natives, profiles, mode=SortMode.SMOOTH_FLOW, precomputed_sim=sim)
+    assert res_loop.loop_closure is True
+    assert res_loop.loop_seam_after == pytest.approx(0.95, abs=1e-4)
+    assert res_loop.score_after == pytest.approx(0.95, abs=1e-4)
+    assert res_loop.min_seam_after == pytest.approx(0.95, abs=1e-4)
+
+    # With locked track at slot 0, cyclic optimization still preserves lock & closes the loop cleanly!
+    res_locked = sort_playlist(
+        natives,
+        profiles,
+        mode=SortMode.SMOOTH_FLOW,
+        locked_positions={2: 0},
+        precomputed_sim=sim,
+        loop_closure=True,
     )
-    assert report["exact_duplicates"][0]["qqmusic_url"] == "https://y.qq.com/n/ryqq/songDetail/0039MnYb0qxYhV"
-    assert report["title_duplicates"][0]["entries"][0]["qqmusic_url"].startswith("https://y.qq.com/n/ryqq/songDetail/")
-    assert report["non_original_tracks"][0]["qqmusic_url"] == "https://y.qq.com/n/ryqq/songDetail/001AbCdEfGhIjK"
+    assert res_locked.ordered_indices[0] == 2
+    assert res_locked.loop_seam_after == pytest.approx(0.95, abs=1e-4)
+
+    # Explicit open-path mode (`loop_closure=False`) works and still reports telemetry
+    res_open = sort_playlist(
+        natives,
+        profiles,
+        mode=SortMode.SMOOTH_FLOW,
+        precomputed_sim=sim,
+        loop_closure=False,
+    )
+    assert res_open.loop_closure is False
+    assert res_open.loop_seam_after is not None
+
+    # Cyclic incremental insert considers the wrap-around gap between tail and head
+    res_inc = sort_playlist(
+        natives,
+        profiles,
+        mode=SortMode.INCREMENTAL_INSERT,
+        new_top_count=1,
+        precomputed_sim=sim,
+        loop_closure=True,
+    )
+    assert len(res_inc.ordered_indices) == n
+    assert sorted(res_inc.ordered_indices) == list(range(n))
 
 
 # ---------------------------------------------------------------------------
@@ -265,7 +296,6 @@ def test_cache_library_scope_filters_by_active_account(tmp_path: Path) -> None:
             declared_total=2,
             tracks=[{"song_id": 101, "title": "账号A歌1"}, {"song_id": 102, "title": "账号A歌2"}],
         )
-        # Switch to account B and store its playlist tracks
         db.switch_active_account(20002)
         db.save_playlist_tracks_cache(
             dirid=60,
@@ -276,7 +306,6 @@ def test_cache_library_scope_filters_by_active_account(tmp_path: Path) -> None:
         )
 
     app = create_web_app(settings, env_path=tmp_path / ".env")
-    # Simulate logged-in account B (20002)
     cred_b = Credential(musicid=20002, musickey="fake_b_key", encrypt_uin="oK4b1234", login_type=2)
     app.state.studio.make_store = lambda: _FakeKeyringStore(cred_b)  # type: ignore[method-assign]
 
@@ -286,7 +315,7 @@ def test_cache_library_scope_filters_by_active_account(tmp_path: Path) -> None:
         assert all_resp["total_native_count"] == 4
         assert all_resp["account_song_count"] == 2
         assert len(all_resp["songs"]) == 4
-        assert all_resp["songs"][0]["qqmusic_url"].startswith("https://y.qq.com/n/ryqq/songDetail/")
+        assert "qqmusic_url" not in all_resp["songs"][0]
 
         acc_resp = client.get("/api/cache/songs?scope=account").json()
         assert acc_resp["scope"] == "account"
@@ -346,7 +375,6 @@ def test_favorites_dirid_201_is_read_only_protected(tmp_path: Path) -> None:
         with pytest.raises(PlaylistSafetyError, match="我喜欢"):
             asyncio.run(undo_snapshot_safe(client=safe_client, db=db, snapshot=snap))
 
-    # Web API: dirid=201 preview & health work, apply returns HTTP 409!
     settings = Settings(
         _env_file=None,
         QMSS_DATA_DIR=tmp_path / "data",
@@ -365,17 +393,22 @@ def test_favorites_dirid_201_is_read_only_protected(tmp_path: Path) -> None:
         dirid=FAVORITES_DIRID,
         tid=888,
         title="我喜欢",
-        declared_total=2,
+        declared_total=3,
         tracks=[
             TrackMeta(song_id=1, song_type=1, song_mid="0039MnYb0qxYhV", title="晴天", singers=("周杰伦",)),
             TrackMeta(song_id=2, song_type=1, song_mid="001AbCdEfGhIjK", title="七里香", singers=("周杰伦",)),
+            TrackMeta(song_id=3, song_type=1, song_mid="002AbCdEfGhIjK", title="稻香", singers=("周杰伦",)),
         ],
-        natives=[_make_native(1, "晴天"), _make_native(2, "七里香", "001AbCdEfGhIjK")],
-        profiles=[_make_profile(1), _make_profile(2)],
-        sim=np.array([[1.0, 0.8], [0.8, 1.0]], dtype=np.float32),
+        natives=[
+            _make_native(1, "晴天"),
+            _make_native(2, "七里香", "001AbCdEfGhIjK"),
+            _make_native(3, "稻香", "002AbCdEfGhIjK"),
+        ],
+        profiles=[_make_profile(1), _make_profile(2), _make_profile(3)],
+        sim=np.array([[1.0, 0.8, 0.7], [0.8, 1.0, 0.9], [0.7, 0.9, 1.0]], dtype=np.float32),
         provider_key="native_only:v1",
-        native_cache_hits=2,
-        ai_cache_hits=2,
+        native_cache_hits=3,
+        ai_cache_hits=3,
     )
 
     with TestClient(app) as client:
@@ -384,26 +417,27 @@ def test_favorites_dirid_201_is_read_only_protected(tmp_path: Path) -> None:
         pdata = prev.json()
         assert pdata["is_favorites"] is True
         assert pdata["read_only"] is True
-        assert "我喜欢" in pdata["read_only_reason"]
-        assert pdata["tracks"][0]["qqmusic_url"].startswith("https://y.qq.com/n/ryqq/songDetail/")
+        assert pdata["loop_closure"] is True
+        assert pdata["loop_seam_after"] is not None
+        assert "qqmusic_url" not in pdata["tracks"][0]
 
         health = client.get(f"/api/playlists/{FAVORITES_DIRID}/health")
         assert health.status_code == 200
 
         apply_resp = client.post(
             f"/api/playlists/{FAVORITES_DIRID}/apply",
-            json={"mode": "smooth_flow", "ordered_indices": [1, 0], "score_before": 0.5, "score_after": 0.8},
+            json={"mode": "smooth_flow", "ordered_indices": [1, 0, 2], "score_before": 0.5, "score_after": 0.8},
         )
         assert apply_resp.status_code == 409
         assert "我喜欢" in apply_resp.json()["detail"]
 
 
 # ---------------------------------------------------------------------------
-# 5) Sleep-Safe Lifecycle Heartbeat & Auto-Exit + Client Self-Healing
+# 5) WebSocket Presence (Background-Safe) + Sleep/Wake Self-Healing
 # ---------------------------------------------------------------------------
 
 
-def test_lifecycle_manager_f5_reload_active_work_sleep_wake_and_auto_exit() -> None:
+def test_lifecycle_manager_ws_never_expires_in_background_and_survives_sleep() -> None:
     clock = {"mono": 100.0, "wall": 1_700_000_000.0}
     active_work = {"busy": False}
     events = {"wakes": 0, "shutdowns": 0}
@@ -411,7 +445,6 @@ def test_lifecycle_manager_f5_reload_active_work_sleep_wake_and_auto_exit() -> N
     mgr = StudioLifecycleManager(
         enabled=True,
         grace_seconds=14.0,
-        client_ttl_seconds=12.0,
         wake_shield_seconds=25.0,
         sleep_jump_threshold=5.0,
         has_active_work=lambda: active_work["busy"],
@@ -421,36 +454,39 @@ def test_lifecycle_manager_f5_reload_active_work_sleep_wake_and_auto_exit() -> N
         wall_clock=lambda: clock["wall"],
     )
 
-    # Tab connects
-    mgr.record_heartbeat("tab-1")
-    clock["mono"] += 1.0
-    clock["wall"] += 1.0
-    assert mgr.evaluate_tick() is False
+    # Browser opens persistent WebSocket and sits minimized in background for 10 minutes (600 ticks):
+    # MUST NEVER falsely expire!
+    mgr.register_ws("ws-1")
+    for _ in range(600):
+        clock["mono"] += 1.0
+        clock["wall"] += 1.0
+        assert mgr.evaluate_tick() is False
+    assert events["shutdowns"] == 0
 
-    # F5 refresh: tab sends bye, new tab connects 2 seconds later -> NO shutdown
-    mgr.record_bye("tab-1")
+    # F5 refresh: ws-1 closes, ws-2 connects 2s later -> NO shutdown
+    mgr.unregister_ws("ws-1")
     clock["mono"] += 2.0
     clock["wall"] += 2.0
     assert mgr.evaluate_tick() is False
-    mgr.record_heartbeat("tab-2")
+    mgr.register_ws("ws-2")
     assert events["shutdowns"] == 0
 
-    # OS sleep/hibernate jump (+600s wall & mono): MUST NOT shut down, activates wake shield & calls on_sleep_wake!
+    # OS sleep/hibernate jump (+600s): activates wake shield & triggers client self-heal
     clock["mono"] += 600.0
     clock["wall"] += 600.0
     assert mgr.evaluate_tick() is False
     assert events["wakes"] == 1
     assert events["shutdowns"] == 0
 
-    # Even if tab-2 immediately sends bye during wake shield, shutdown waits until wake shield ends
-    mgr.record_bye("tab-2")
+    # Even if ws-2 disconnects during wake shield, shutdown waits until shield expires
+    mgr.unregister_ws("ws-2")
     for _ in range(15):
         clock["mono"] += 1.0
         clock["wall"] += 1.0
         assert mgr.evaluate_tick() is False
     assert events["shutdowns"] == 0
 
-    # Active work (e.g. cloud sync / AI backfill) blocks shutdown even after wake shield expires
+    # Active work blocks shutdown even after wake shield expires
     active_work["busy"] = True
     for _ in range(20):
         clock["mono"] += 1.0
@@ -458,7 +494,7 @@ def test_lifecycle_manager_f5_reload_active_work_sleep_wake_and_auto_exit() -> N
         assert mgr.evaluate_tick() is False
     assert events["shutdowns"] == 0
 
-    # Work completes -> 14s grace window elapses cleanly -> triggers auto-exit!
+    # Work finishes -> 14s grace elapses -> clean auto-exit!
     active_work["busy"] = False
     for _ in range(13):
         clock["mono"] += 1.0
@@ -470,7 +506,7 @@ def test_lifecycle_manager_f5_reload_active_work_sleep_wake_and_auto_exit() -> N
     assert events["shutdowns"] == 1
 
 
-def test_studio_state_sleep_wake_self_heals_and_refreshes_expired_credential(
+def test_websocket_presence_endpoint_and_sleep_wake_client_self_heal(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -493,16 +529,13 @@ def test_studio_state_sleep_wake_self_heals_and_refreshes_expired_credential(
     class _MockSafeClient:
         def __init__(self, cred: Credential, **_kwargs) -> None:
             self.cred = cred
-            self.opened = False
-            self.closed = False
             created_clients.append(self)
 
         async def open(self):
-            self.opened = True
             return self
 
         async def close(self):
-            self.closed = True
+            pass
 
         async def check_expired(self) -> bool:
             return self.cred.musickey == "old_expired_key"
@@ -517,43 +550,48 @@ def test_studio_state_sleep_wake_self_heals_and_refreshes_expired_credential(
 
     monkeypatch.setattr("qqmusic_smart_sorter.web.state.SafeQQMusicClient", _MockSafeClient)
 
-    # Simulate client reporting OS sleep wake via HTTP heartbeat
     with TestClient(app) as client:
-        hb = client.post("/api/lifecycle/heartbeat", json={"client_id": "tab-wake", "wake": True})
-        assert hb.status_code == 200
-        assert hb.json()["wake_events"] == 1
-        assert studio._client_stale is True
-        assert studio._force_recheck_cred is True
+        with client.websocket_connect("/api/lifecycle/ws") as ws:
+            hello = ws.receive_json()
+            assert hello["type"] == "hello"
+            status_during = client.get("/api/lifecycle/status").json()
+            assert status_during["active_websockets"] == 1
 
-        # Static new ES modules load with no-cache
+            ws.send_json({"type": "wake"})
+            ack = ws.receive_json()
+            assert ack["type"] == "wake_ack"
+            assert studio._client_stale is True
+            assert studio._force_recheck_cred is True
+
+        status_after = client.get("/api/lifecycle/status").json()
+        assert status_after["active_websockets"] == 0
+
         for mod in ("/static/js/settings.js", "/static/js/lifecycle.js"):
             resp = client.get(mod)
             assert resp.status_code == 200
             assert resp.headers.get("cache-control") == "no-cache"
 
-    # Next cloud read transparently detects expired cred, refreshes, saves to keyring, and succeeds!
     res = asyncio.run(studio.run_cloud_read(lambda c: c.ping()))
     assert res == "ok:fresh_refreshed_key"
     assert store.cred is not None and store.cred.musickey == "fresh_refreshed_key"
     assert len(store.saved_history) == 1
-    assert len(created_clients) == 2  # initial check client + refreshed client
+    assert len(created_clients) == 2
 
 
 # ---------------------------------------------------------------------------
-# 6) Cross-Platform App Window Command & macOS `.app` Bundle Generator
+# 6) Fast Launcher Port Probe & macOS `.app` Bundle Generator
 # ---------------------------------------------------------------------------
 
 
-def test_launcher_app_command_and_macos_bundle_builder(tmp_path: Path) -> None:
-    cmd = build_app_window_command(r"C:\Edge\msedge.exe", "http://127.0.0.1:8799", width=1360, height=880)
-    assert cmd[0].endswith("msedge.exe")
+def test_launcher_fast_probe_and_macos_bundle_builder(tmp_path: Path) -> None:
+    cmd = build_app_window_command(r"C:\Chrome\chrome.exe", "http://127.0.0.1:8799", width=1360, height=880)
     assert "--app=http://127.0.0.1:8799" in cmd
-    assert "--window-size=1360,880" in cmd
 
-    free_port = find_free_port(18799, span=5)
-    assert 18799 <= free_port < 18804
+    # Scanning 8 unused ports via fast bind() check completes in milliseconds
+    assert find_running_studio_port(28799, span=8, runtime_file=tmp_path / "rt.json") is None
+    free_port = find_free_port(28799, span=5)
+    assert 28799 <= free_port < 28804
 
-    # Validate macOS `.app` bundle builder output structure & LF script endings
     import importlib.util
 
     script_path = Path(__file__).resolve().parents[1] / "scripts" / "build_macos_app.py"

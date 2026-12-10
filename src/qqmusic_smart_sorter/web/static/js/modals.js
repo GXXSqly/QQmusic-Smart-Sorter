@@ -1,6 +1,6 @@
 /** Modals: Health Check, Compare 6 Modes, Apply Confirmation, and Snapshots / Undo. */
 
-import { api, closeModal, coverThumbHtml, escapeHtml, qqmusicLinkHtml, showToast, state, versionPillHtml } from './api.js';
+import { api, closeModal, coverThumbHtml, escapeHtml, showToast, state, versionPillHtml } from './api.js';
 import { openAuthModal } from './qr_auth.js';
 
 let _callbacks = {
@@ -29,7 +29,7 @@ export async function openHealthModal() {
             <div class="song-cell">
               ${coverThumbHtml(d.cover_url)}
               <div>
-                <div class="song-title">${escapeHtml(d.title)}${qqmusicLinkHtml(d.qqmusic_url, d.title)}</div>
+                <div class="song-title">${escapeHtml(d.title)}</div>
                 <div class="song-meta">${escapeHtml(d.singers.join(' / '))}</div>
               </div>
             </div>
@@ -46,7 +46,7 @@ export async function openHealthModal() {
                 <div class="song-cell">
                   ${coverThumbHtml(e.cover_url)}
                   <div>
-                    <div class="song-title">#${e.pos} ${escapeHtml(e.title)}${versionPillHtml(e.version_type, e.version_label)}${qqmusicLinkHtml(e.qqmusic_url, e.title)}</div>
+                    <div class="song-title">#${e.pos} ${escapeHtml(e.title)}${versionPillHtml(e.version_type, e.version_label)}</div>
                     <div class="song-meta">${escapeHtml(e.singers.join(' / '))}${e.album ? ' · 《' + escapeHtml(e.album) + '》' : ''}</div>
                   </div>
                 </div>
@@ -60,7 +60,7 @@ export async function openHealthModal() {
             <div class="song-cell">
               ${coverThumbHtml(t.cover_url)}
               <div>
-                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}${qqmusicLinkHtml(t.qqmusic_url, t.title)}</div>
+                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}</div>
                 <div class="song-meta">${escapeHtml(t.singers.join(' / '))}${t.album ? ' · 《' + escapeHtml(t.album) + '》' : ''}</div>
               </div>
             </div>
@@ -73,7 +73,7 @@ export async function openHealthModal() {
             <div class="song-cell" style="flex:1;min-width:220px;">
               ${coverThumbHtml(t.cover_url)}
               <div>
-                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}${qqmusicLinkHtml(t.qqmusic_url, t.title)}</div>
+                <div class="song-title">#${t.pos} ${escapeHtml(t.title)}</div>
                 <div class="song-meta">${escapeHtml(t.singers.join(' / '))} · ${escapeHtml(t.sub_genre || t.primary_genre)}</div>
                 <div style="font-size:12px;color:#78230b;margin-top:4px;">${escapeHtml(t.reason)}</div>
               </div>
@@ -144,14 +144,15 @@ export async function openCompareModal() {
     document.getElementById('compareBody').innerHTML = `
       <table class="tracks">
         <thead>
-          <tr><th>模式</th><th>顺滑度 (排前→排后)</th><th>最弱接缝</th><th>曲序骨架（首 / 中 / 尾）</th><th></th></tr>
+          <tr><th>模式</th><th>顺滑度 (排前→排后)</th><th>最弱接缝</th><th>尾→首循环</th><th>曲序骨架（首 / 中 / 尾）</th><th></th></tr>
         </thead>
         <tbody>
           ${data.comparisons.map(c => `
             <tr>
-              <td><div style="font-weight:700;color:var(--ink);">${escapeHtml(c.label)}</div><div class="genre-sub">${c.mode}${c.block_count ? ` · ${c.block_count} 个区块` : ''}</div></td>
+              <td><div style="font-weight:700;color:var(--ink);">${escapeHtml(c.label)}</div><div class="genre-sub">${c.mode}${c.block_count ? ` · ${c.block_count} 个区块` : ''}${c.loop_closure ? ' · 🔁 闭环' : ''}</div></td>
               <td>${c.score_before.toFixed(3)} → <strong>${c.score_after.toFixed(3)}</strong> <span class="kpi-delta-pill ${c.delta_pct >= 0 ? 'pos' : 'neg'}" style="font-size:11px;padding:1px 7px;">${c.delta_pct >= 0 ? '+' : ''}${c.delta_pct}%</span></td>
               <td>${c.min_seam_before.toFixed(3)} → <strong>${c.min_seam_after.toFixed(3)}</strong></td>
+              <td>${c.loop_seam_after !== null && c.loop_seam_after !== undefined ? `<strong>${c.loop_seam_after.toFixed(3)}</strong>` : '—'}</td>
               <td style="font-size:12px;color:var(--ink-2);line-height:1.55;">1. ${escapeHtml(c.head_title)}<br/>… ${escapeHtml(c.mid_title)}<br/>尾. ${escapeHtml(c.tail_title)}</td>
               <td><button class="btn sm soft-emerald" onclick="closeModal('compareModal'); switchMode('${c.mode}')">采用</button></td>
             </tr>

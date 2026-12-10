@@ -6,7 +6,6 @@ import {
   closeModal,
   coverThumbHtml,
   escapeHtml,
-  qqmusicLinkHtml,
   showToast,
   state,
   versionPillHtml,
@@ -408,6 +407,7 @@ async function reloadCurrentPlaylist(forceCloud = false) {
       body: JSON.stringify({ provider, force_cloud: Boolean(forceCloud) }),
     });
     state.currentMode = data.mode;
+    state.loopClosure = Boolean(data.loop_closure);
     state.preview = data;
     stopProgressPolling();
     renderEditor();
@@ -426,6 +426,15 @@ async function reloadCurrentPlaylist(forceCloud = false) {
 
 async function switchMode(mode) {
   state.currentMode = mode;
+  // Reset loopClosure to the mode's natural default (ON for loop-friendly modes, OFF for linear curves)
+  const modeMeta = ((state.status && state.status.modes) || []).find(m => m.id === mode);
+  state.loopClosure = modeMeta ? Boolean(modeMeta.default_loop_closure) : null;
+  await refreshPreview();
+}
+
+async function toggleLoopClosure() {
+  const cur = state.preview ? Boolean(state.preview.loop_closure) : Boolean(state.loopClosure);
+  state.loopClosure = !cur;
   await refreshPreview();
 }
 
@@ -443,8 +452,10 @@ async function refreshPreview() {
         mode: state.currentMode,
         locked_positions: state.lockedPositions,
         shuffle_seed: state.currentMode === 'smart_shuffle' ? state.shuffleSeed : null,
+        loop_closure: state.loopClosure,
       }),
     });
+    state.loopClosure = Boolean(data.loop_closure);
     state.preview = data;
     renderEditor();
   } catch (err) {
@@ -537,14 +548,30 @@ function renderEditor() {
   document.getElementById('clearLocksBtn').style.display = lockCount > 0 ? 'inline-flex' : 'none';
   document.getElementById('kpiLocks').textContent = String(lockCount);
 
+  const loopBtn = document.getElementById('loopClosureToggle');
+  if (loopBtn) {
+    const isOn = Boolean(p.loop_closure);
+    loopBtn.classList.toggle('active', isOn);
+    loopBtn.setAttribute('aria-pressed', isOn ? 'true' : 'false');
+    loopBtn.innerHTML = isOn
+      ? '🔁 列表循环首尾衔接：已开启'
+      : '🔁 列表循环首尾衔接：未开启';
+    loopBtn.title = isOn
+      ? '当前已把「最后一首 → 第 1 首」纳入闭环顺滑优化，单歌单循环听感不断档（点击可切换关闭）'
+      : '当前为首尾开路模式；若你习惯单歌单循环收听，点击即可把「尾曲 → 首曲」一并平滑衔接';
+  }
+
   const delta = p.score_after - p.score_before;
   const pct = p.score_before > 1e-6 ? (delta / p.score_before * 100) : 0;
   document.getElementById('kpiScore').textContent = `${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}`;
   const deltaEl = document.getElementById('kpiDelta');
   deltaEl.textContent = `${pct >= 0 ? '+' : ''}${pct.toFixed(1)}%`;
   deltaEl.className = 'kpi-delta-pill ' + (delta >= 0 ? 'pos' : 'neg');
+  const loopNote = (p.count >= 3 && p.loop_seam_before !== null && p.loop_seam_after !== null)
+    ? ` · 🔁 尾→首循环：<strong>${p.loop_seam_before.toFixed(3)} → ${p.loop_seam_after.toFixed(3)}</strong>`
+    : '';
   document.getElementById('kpiSeamFoot').innerHTML =
-    `最弱接缝（听感底线）：<strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>`;
+    `最弱接缝（听感底线）：<strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>${loopNote}`;
 
   const verByCode = {};
   const labelByCode = {};
@@ -599,9 +626,19 @@ function renderTrackTable(p) {
          </select>`
       : '';
     const newBadge = t.is_inserted ? '<span class="badge new-tag" style="margin-right:6px;">新歌</span>' : '';
-    const seamHtml = t.seam_to_next === null
-      ? '<span style="color:var(--muted-2);">—</span>'
-      : `<span class="seam-chip${t.seam_to_next < 0.25 ? ' low' : ''}">${t.seam_to_next.toFixed(3)}</span>`;
+    let seamHtml;
+    if (t.seam_to_next !== null) {
+      seamHtml = `<span class="seam-chip${t.seam_to_next < 0.25 ? ' low' : ''}">${t.seam_to_next.toFixed(3)}</span>`;
+    } else if (n >= 3 && p.loop_seam_after !== null && p.loop_seam_after !== undefined) {
+      const firstTitle = p.tracks[0] ? p.tracks[0].title : '第 1 首';
+      const cls = p.loop_closure
+        ? (p.loop_seam_after < 0.25 ? 'seam-chip loop-chip low' : 'seam-chip loop-chip')
+        : 'seam-chip loop-muted';
+      const tip = `列表循环尾→首衔接：播完本曲自动回到第 1 首《${firstTitle}》的顺滑度`;
+      seamHtml = `<span class="${cls}" title="${escapeHtml(tip)}">🔁 ${p.loop_seam_after.toFixed(3)}</span>`;
+    } else {
+      seamHtml = '<span style="color:var(--muted-2);">—</span>';
+    }
     const albumText = t.album ? ` · 《${escapeHtml(t.album)}》` : '';
 
     const rowCls = ['track-row', t.is_locked ? 'locked-row' : (t.is_inserted ? 'inserted-row' : '')].filter(Boolean).join(' ');
@@ -632,7 +669,7 @@ function renderTrackTable(p) {
           <div class="song-cell">
             ${coverThumbHtml(t.cover_url)}
             <div style="min-width:0;">
-              <div class="song-title">${newBadge}${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}${qqmusicLinkHtml(t.qqmusic_url, t.title)}</div>
+              <div class="song-title">${newBadge}${escapeHtml(t.title)}${versionPillHtml(t.version_type, t.version_label)}</div>
               <div class="song-meta">${escapeHtml(t.singers.join(' / '))}${albumText}</div>
             </div>
           </div>
@@ -668,7 +705,7 @@ function clearAllDragIndicators() {
 }
 
 function onRowDragStart(evt, idx) {
-  if (evt.target && evt.target.closest('button, select, option, a')) {
+  if (evt.target && evt.target.closest('button, select, option')) {
     evt.preventDefault();
     return;
   }
@@ -727,6 +764,7 @@ async function onRowDrop(evt, targetIdx) {
         ordered_indices: order,
         base_mode: state.currentMode,
         locked_positions: state.lockedPositions,
+        loop_closure: state.loopClosure,
       }),
     });
     state.preview = data;
@@ -799,6 +837,7 @@ Object.assign(window, {
   selectPlaylist,
   reloadCurrentPlaylist,
   switchMode,
+  toggleLoopClosure,
   setChartMode,
   showPointTip,
   hidePointTip,

@@ -24,11 +24,13 @@ class PreviewSortRequest(BaseModel):
     locked_positions: dict[int, int] = Field(default_factory=dict)
     new_top_count: int = Field(default=0, ge=0)
     shuffle_seed: int | None = None
+    loop_closure: bool | None = None
 
 
 class CompareModesRequest(BaseModel):
     locked_positions: dict[int, int] = Field(default_factory=dict)
     shuffle_seed: int = 42
+    loop_closure: bool | None = None
 
 
 class ApplySortRequest(BaseModel):
@@ -54,6 +56,7 @@ class EvaluateCustomOrderRequest(BaseModel):
     ordered_indices: list[int]
     base_mode: SortMode = SortMode.SMOOTH_FLOW
     locked_positions: dict[int, int] = Field(default_factory=dict)
+    loop_closure: bool | None = None
 
 
 class UpdateSettingsRequest(BaseModel):
