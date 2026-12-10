@@ -255,6 +255,47 @@ def test_web_serves_modular_static_assets_with_no_cache(tmp_path: Path) -> None:
             assert r.headers.get("cache-control") == "no-cache"
 
 
+def test_multi_account_switch_archives_and_restores_playlists_preserving_global_song_cache(
+    tmp_path: Path,
+) -> None:
+    from qqmusic_smart_sorter.providers import SongNativeFeatures
+    from qqmusic_smart_sorter.storage import SongCacheDB
+
+    db_path = tmp_path / "songs_profile.db"
+    with SongCacheDB(db_path) as db:
+        # Global song cache shared across all accounts
+        db.upsert_native([SongNativeFeatures(song_id=1001, title="晴天", singers=["周杰伦"])])
+
+        # Account A (WeChat, musicid=11111)
+        assert db.switch_active_account(11111) is False
+        db.save_playlist_catalog([(53, 9001, "微信歌单37", 16, 1700001000)])
+        db.save_playlist_state(dirid=53, tid=9001, title="微信歌单37", song_ids=[1001])
+
+        # Switch to Account B (QQ, musicid=22222) -> archives A, clears active playlist tables
+        assert db.switch_active_account(22222) is True
+        assert db.load_playlist_catalog() == []
+        assert db.list_playlist_states() == {}
+        # Global song cache is preserved!
+        assert 1001 in db.get_native_map([1001])
+
+        db.save_playlist_catalog([(10, 8001, "QQ歌单A", 5, 1700002000)])
+        db.save_playlist_state(dirid=10, tid=8001, title="QQ歌单A", song_ids=[1001])
+
+        # Switch BACK to Account A (11111) -> restores A's catalog & baseline losslessly!
+        assert db.switch_active_account(11111) is True
+        cat_a = db.load_playlist_catalog()
+        assert len(cat_a) == 1 and cat_a[0].title == "微信歌单37"
+        st_a = db.get_playlist_state(53)
+        assert st_a is not None and st_a.song_ids == [1001]
+        assert db.get_playlist_state(10) is None
+
+        # Switch BACK to Account B (22222) -> restores B's catalog & baseline too!
+        assert db.switch_active_account(22222) is True
+        cat_b = db.load_playlist_catalog()
+        assert len(cat_b) == 1 and cat_b[0].title == "QQ歌单A"
+        assert db.get_playlist_state(10) is not None
+
+
 def test_cli_exposes_health_and_cache_backfill_commands() -> None:
     runner = CliRunner()
     r_health = runner.invoke(cli_app, ["health", "--help"])

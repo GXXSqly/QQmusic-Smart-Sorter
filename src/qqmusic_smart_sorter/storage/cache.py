@@ -111,6 +111,19 @@ class SongCacheDB:
                 updated_at TEXT NOT NULL,
                 cloud_update_time INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS account_playlist_archive (
+                account_id INTEGER PRIMARY KEY,
+                catalog_json TEXT NOT NULL,
+                tracks_cache_json TEXT NOT NULL,
+                last_state_json TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
             """
         )
         # Safe in-place migration for existing local databases created before cloud_update_time
@@ -574,3 +587,144 @@ class SongCacheDB:
     def invalidate_playlist_tracks_cache(self, dirid: int) -> None:
         self._conn.execute("DELETE FROM playlist_tracks_cache WHERE dirid = ?", (int(dirid),))
         self._conn.commit()
+
+    # --- Multi-account playlist isolation (lossless archive & restore per musicid) ---
+
+    def get_active_account_id(self) -> int | None:
+        row = self._conn.execute(
+            "SELECT value FROM app_meta WHERE key = 'active_account_id'"
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            val = int(row[0])
+            return val if val > 0 else None
+        except (TypeError, ValueError):
+            return None
+
+    def set_active_account_id(self, account_id: int) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO app_meta (key, value)
+            VALUES ('active_account_id', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (str(int(account_id)),),
+        )
+        self._conn.commit()
+
+    def switch_active_account(
+        self,
+        new_account_id: int,
+        *,
+        previous_account_id: int | None = None,
+    ) -> bool:
+        """Archive outgoing account's playlist tables and restore `new_account_id`'s archive if any.
+
+        Global song tables (`songs_native`, `songs_profile`) remain shared across accounts.
+        Returns True when an actual account switch occurred.
+        """
+        new_id = int(new_account_id)
+        if new_id <= 0:
+            return False
+
+        current_id = self.get_active_account_id()
+        if current_id is None:
+            if previous_account_id is not None and int(previous_account_id) > 0 and int(previous_account_id) != new_id:
+                current_id = int(previous_account_id)
+            else:
+                self.set_active_account_id(new_id)
+                return False
+
+        if current_id == new_id:
+            return False
+
+        now = _utc_now_iso()
+        # 1) Archive outgoing account's per-account playlist tables
+        catalog_rows = self._conn.execute(
+            "SELECT dirid, tid, title, songnum, sort_order, updated_at, cloud_update_time "
+            "FROM playlist_catalog ORDER BY sort_order ASC"
+        ).fetchall()
+        tracks_rows = self._conn.execute(
+            "SELECT dirid, tid, title, declared_total, tracks_json, updated_at, cloud_update_time "
+            "FROM playlist_tracks_cache"
+        ).fetchall()
+        state_rows = self._conn.execute(
+            "SELECT dirid, tid, title, song_ids_json, updated_at FROM playlist_last_state"
+        ).fetchall()
+
+        self._conn.execute(
+            """
+            INSERT INTO account_playlist_archive (
+                account_id, catalog_json, tracks_cache_json, last_state_json, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(account_id) DO UPDATE SET
+                catalog_json = excluded.catalog_json,
+                tracks_cache_json = excluded.tracks_cache_json,
+                last_state_json = excluded.last_state_json,
+                updated_at = excluded.updated_at
+            """,
+            (
+                current_id,
+                json.dumps([list(r) for r in catalog_rows], ensure_ascii=False),
+                json.dumps([list(r) for r in tracks_rows], ensure_ascii=False),
+                json.dumps([list(r) for r in state_rows], ensure_ascii=False),
+                now,
+            ),
+        )
+
+        # 2) Clear active per-account tables
+        self._conn.execute("DELETE FROM playlist_catalog")
+        self._conn.execute("DELETE FROM playlist_tracks_cache")
+        self._conn.execute("DELETE FROM playlist_last_state")
+
+        # 3) Restore incoming account's archived playlist tables if previously seen
+        archived = self._conn.execute(
+            "SELECT catalog_json, tracks_cache_json, last_state_json "
+            "FROM account_playlist_archive WHERE account_id = ?",
+            (new_id,),
+        ).fetchone()
+        if archived is not None:
+            restored_cat = json.loads(archived[0])
+            restored_tracks = json.loads(archived[1])
+            restored_state = json.loads(archived[2])
+            if restored_cat:
+                self._conn.executemany(
+                    """
+                    INSERT INTO playlist_catalog (
+                        dirid, tid, title, songnum, sort_order, updated_at, cloud_update_time
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [tuple(r) for r in restored_cat],
+                )
+            if restored_tracks:
+                self._conn.executemany(
+                    """
+                    INSERT INTO playlist_tracks_cache (
+                        dirid, tid, title, declared_total, tracks_json, updated_at, cloud_update_time
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    [tuple(r) for r in restored_tracks],
+                )
+            if restored_state:
+                self._conn.executemany(
+                    """
+                    INSERT INTO playlist_last_state (
+                        dirid, tid, title, song_ids_json, updated_at
+                    ) VALUES (?, ?, ?, ?, ?)
+                    """,
+                    [tuple(r) for r in restored_state],
+                )
+
+        # 4) Record newly active account
+        self._conn.execute(
+            """
+            INSERT INTO app_meta (key, value)
+            VALUES ('active_account_id', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (str(new_id),),
+        )
+        self._conn.commit()
+        return True

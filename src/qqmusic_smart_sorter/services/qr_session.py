@@ -89,7 +89,7 @@ class WebQRAuthManager:
         method: str = "wx",
         *,
         timeout_seconds: float = 180.0,
-        on_authenticated: Callable[[Credential], Awaitable[None]] | None = None,
+        on_authenticated: Callable[[Credential], Awaitable[bool | None]] | None = None,
     ) -> dict[str, Any]:
         """Request a fresh QR PNG from QQ Music and launch a background polling task."""
         login_type = parse_login_type(method)
@@ -149,7 +149,7 @@ class WebQRAuthManager:
         login_type: QRLoginType,
         session: QRLoginSession,
         timeout_seconds: float,
-        on_authenticated: Callable[[Credential], Awaitable[None]] | None,
+        on_authenticated: Callable[[Credential], Awaitable[bool | None]] | None,
     ) -> None:
         try:
             credential = await self._wait_for_confirmation(
@@ -168,8 +168,9 @@ class WebQRAuthManager:
 
             store = self._store_factory()
             store.save(credential)
+            account_changed = False
             if on_authenticated is not None:
-                await on_authenticated(credential)
+                account_changed = bool(await on_authenticated(credential))
 
             summary = summarize_credential(credential)
             session.auth = {
@@ -178,6 +179,7 @@ class WebQRAuthManager:
                 "encrypt_uin_masked": summary.encrypt_uin_masked,
                 "login_type_label": summary.login_type_label,
                 "keyring_backend": store.backend_description(),
+                "account_changed": account_changed,
             }
             session.status = "done"
             session.message = f"登录成功！凭证已加密保存至本机钥匙串（{store.backend_description()}）。"

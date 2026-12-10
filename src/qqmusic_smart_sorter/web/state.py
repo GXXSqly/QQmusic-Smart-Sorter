@@ -16,7 +16,7 @@ from ..auth import KeyringCredentialStore, summarize_credential
 from ..config import Settings
 from ..qqmusic import SafeQQMusicClient
 from ..services import LoadedPlaylistContext, WebQRAuthManager
-from ..storage import PlaylistCatalogItem
+from ..storage import PlaylistCatalogItem, SongCacheDB
 
 _T = TypeVar("_T")
 
@@ -63,6 +63,7 @@ class StudioState:
         self._keyring_cred: Credential | None = None
         self._keyring_loaded_at: float = 0.0
         self._cred_checked_at: float = 0.0
+        self._last_musicid: int | None = None
         self._client: SafeQQMusicClient | None = None
         self.catalog_by_dirid: dict[int, PlaylistCatalogItem] = {}
         self.qr_auth = WebQRAuthManager(
@@ -96,6 +97,8 @@ class StudioState:
         if cred is not None and cred.is_valid():
             self._keyring_cred = cred
             self._keyring_loaded_at = now
+            if self._last_musicid is None and cred.musicid > 0:
+                self._last_musicid = cred.musicid
             return cred, backend
 
         self._keyring_cred = None
@@ -121,22 +124,42 @@ class StudioState:
             )
         return auth_info
 
-    async def on_login_authenticated(self, credential: Credential) -> None:
-        """Apply freshly scanned credential and reset any stale persistent QQ Music connection."""
+    def ensure_active_account(self, musicid: int) -> bool:
+        """Archive/restore per-account playlist tables if the active `musicid` changed."""
+        if musicid <= 0:
+            return False
+        prev_id = self._last_musicid
+        with SongCacheDB(self.db_path) as db:
+            changed = db.switch_active_account(musicid, previous_account_id=prev_id)
+        self._last_musicid = musicid
+        if changed:
+            self.loaded.clear()
+            self.catalog_by_dirid.clear()
+            self.progress.clear()
+        return changed
+
+    async def on_login_authenticated(self, credential: Credential) -> bool:
+        """Apply freshly scanned credential, switch per-account caches if needed, and reset client."""
         async with self.io_lock:
             await self.close_client()
             now = time.monotonic()
+            changed = self.ensure_active_account(credential.musicid)
             self._keyring_cred = credential
             self._keyring_loaded_at = now
             self._cred_checked_at = now
+            return changed
 
     async def logout(self) -> bool:
         """Delete local keyring credential and close active QQ Music client."""
         async with self.io_lock:
             await self.close_client()
+            if self._keyring_cred is not None and self._keyring_cred.musicid > 0:
+                self._last_musicid = self._keyring_cred.musicid
             self._keyring_cred = None
             self._keyring_loaded_at = 0.0
             self._cred_checked_at = 0.0
+            self.loaded.clear()
+            self.catalog_by_dirid.clear()
             return self.make_store().delete()
 
     async def get_client(self) -> SafeQQMusicClient:

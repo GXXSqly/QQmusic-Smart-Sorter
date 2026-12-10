@@ -140,10 +140,10 @@ function renderPlaylists() {
   }).join('');
 }
 
-async function runDiffPatrol() {
+async function runDiffPatrol({ fromLogin = false } = {}) {
   const btn = document.getElementById('diffBtn');
   btn.disabled = true;
-  btn.textContent = '正在同步云端并检查新歌...';
+  btn.textContent = fromLogin ? '登录成功，正在同步新账号歌单...' : '正在同步云端并检查新歌...';
   try {
     const data = await api('/api/diff', {
       method: 'POST',
@@ -172,7 +172,10 @@ async function runDiffPatrol() {
     const skipHint = (data.skipped_count || 0) > 0
       ? `（指纹跳过 ${data.skipped_count} 个未改动歌单）`
       : '';
-    if (data.active_changed && changedCount === 0) {
+    if (fromLogin) {
+      const diffNote = changedCount > 0 ? `，其中 ${changedCount} 个已整理歌单有新变动` : '';
+      showToast(`登录成功！已自动同步最新云端歌单（共 ${state.playlists.length} 个${diffNote}）`);
+    } else if (data.active_changed && changedCount === 0) {
       showToast(`已同步最新云端改动并刷新当前歌单${skipHint}！`);
     } else if (!(data.diffs || []).length) {
       showToast(`已同步全部 ${state.playlists.length} 个歌单目录${skipHint}；整理同步任意歌单后会自动开启新歌巡检！`);
@@ -181,9 +184,10 @@ async function runDiffPatrol() {
     } else {
       showToast(`已同步云端${skipHint}，发现 ${changedCount} 个歌单有变动，已在左侧标出！`);
     }
+    api('/api/status').then(st => updateCacheIndicators(st.cache_stats)).catch(() => {});
   } catch (err) {
     showToast(err.message, true);
-    if (err.status === 401) {
+    if (err.status === 401 && !fromLogin) {
       openAuthModal({ autoStartQr: true });
     }
   } finally {
@@ -566,10 +570,29 @@ configureModalCallbacks({
   reloadCurrentPlaylist,
 });
 
-setAuthChangedHandler(async loggedIn => {
-  if (loggedIn) {
-    await loadPlaylists({ forceCloud: state.playlists.length === 0 });
+setAuthChangedHandler(async (loggedIn, auth) => {
+  if (!loggedIn) {
+    state.currentDirid = null;
+    state.preview = null;
+    state.diffsByDirid = {};
+    state.lockedPositions = {};
+    if (state.activeTab === 'playlists') {
+      document.getElementById('editorView').style.display = 'none';
+      document.getElementById('emptyState').style.display = 'block';
+    }
+    return;
   }
+
+  if (auth && auth.account_changed) {
+    state.currentDirid = null;
+    state.preview = null;
+    state.diffsByDirid = {};
+    state.lockedPositions = {};
+    switchWorkspaceTab('playlists');
+    document.getElementById('playlistList').innerHTML =
+      '<div style="padding:18px;color:var(--muted);font-size:13px;">已切换账号，正在自动同步新账号的云端歌单...</div>';
+  }
+  await runDiffPatrol({ fromLogin: true });
 });
 
 // Expose interactive handlers for inline HTML attributes

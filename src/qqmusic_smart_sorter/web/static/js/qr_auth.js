@@ -162,17 +162,18 @@ async function pollQrStatus(sessionId) {
     state.qrSessionId = null;
 
     if (data.status === 'done') {
-      setQrStatusUI('done', data.message || '登录成功！', { showRefresh: false });
+      setQrStatusUI('done', '登录成功！正在自动同步该账号的云端歌单...', { showRefresh: false });
       if (state.status && data.auth) {
         state.status.auth = data.auth;
       }
       renderAuthPill(data.auth);
       renderAccountSummaryCard();
-      showToast('扫码登录成功！凭证已安全存入系统钥匙串。');
+      setTimeout(() => closeModal('authModal'), 450);
       if (typeof _onAuthChanged === 'function') {
-        await _onAuthChanged(true);
+        await _onAuthChanged(true, data.auth || null);
+      } else {
+        showToast('扫码登录成功！凭证已安全存入系统钥匙串。');
       }
-      setTimeout(() => closeModal('authModal'), 1000);
       return;
     }
 
@@ -203,7 +204,7 @@ export async function logoutAccount() {
     renderAccountSummaryCard();
     showToast(res.message || '已退出登录');
     if (typeof _onAuthChanged === 'function') {
-      await _onAuthChanged(false);
+      await _onAuthChanged(false, res.auth || null);
     }
     // Smoothly offer fresh QR login right inside the modal
     await startQrLogin(state.qrMethod || 'wx');

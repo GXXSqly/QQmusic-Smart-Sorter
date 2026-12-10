@@ -33,7 +33,12 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
     @router.get("/api/playlists")
     async def list_playlists(force_cloud: bool = Query(default=False)) -> dict[str, Any]:
-        if not force_cloud:
+        cred, _ = state.load_keyring_credential()
+        account_switched = False
+        if cred is not None and cred.is_valid():
+            account_switched = state.ensure_active_account(cred.musicid)
+
+        if not force_cloud and not account_switched:
             with SongCacheDB(db_path) as db:
                 cached_catalog = db.load_playlist_catalog()
                 if cached_catalog:
