@@ -46,7 +46,12 @@ def _is_port_occupied_fast(port: int) -> bool:
             return True
 
 
-def is_studio_running(port: int, *, timeout: float = 0.45) -> bool:
+def is_studio_running(
+    port: int,
+    *,
+    timeout: float = 0.45,
+    demo_mode: bool | None = None,
+) -> bool:
     """Return True if QQmusic-Smart-Sorter Studio is healthy and listening on `127.0.0.1:port`."""
     if not _is_port_occupied_fast(port):
         return False
@@ -56,7 +61,11 @@ def is_studio_running(port: int, *, timeout: float = 0.45) -> bool:
             if resp.status != 200:
                 return False
             data = json.loads(resp.read().decode("utf-8"))
-            return isinstance(data, dict) and "modes" in data and "auth" in data
+            if not (isinstance(data, dict) and "modes" in data and "auth" in data):
+                return False
+            if demo_mode is not None and bool(data.get("demo_mode", False)) != bool(demo_mode):
+                return False
+            return True
     except Exception:
         return False
 
@@ -99,11 +108,14 @@ def find_running_studio_port(
     *,
     span: int = 8,
     runtime_file: Path | None = None,
+    demo_mode: bool = False,
 ) -> int | None:
     """Instantly detect an already-running Studio instance (<1 ms when none is running)."""
     rt_path = runtime_file if runtime_file is not None else _default_runtime_file()
-    hinted_port = _read_runtime_port(rt_path)
-    if hinted_port is not None and is_studio_running(hinted_port, timeout=0.35):
+    hinted_port = None if demo_mode else _read_runtime_port(rt_path)
+    if hinted_port is not None and is_studio_running(
+        hinted_port, timeout=0.35, demo_mode=demo_mode
+    ):
         return hinted_port
 
     for candidate in range(base_port, min(base_port + span, 65536)):
@@ -111,7 +123,7 @@ def find_running_studio_port(
             continue
         if not _is_port_occupied_fast(candidate):
             continue
-        if is_studio_running(candidate, timeout=0.35):
+        if is_studio_running(candidate, timeout=0.35, demo_mode=demo_mode):
             return candidate
     return None
 
@@ -329,11 +341,14 @@ def run_studio_server(
     prefer_app_window: bool = False,
     auto_exit_grace_seconds: float = 0.0,
     headless: bool = False,
+    demo: bool = False,
     on_started: object = None,
 ) -> int:
     """Start the 127.0.0.1 Studio server (or attach to an already-running instance)."""
     runtime_file = _default_runtime_file()
-    running_port = find_running_studio_port(port, runtime_file=runtime_file)
+    running_port = find_running_studio_port(
+        port, runtime_file=runtime_file, demo_mode=demo
+    )
     if running_port is not None:
         url = f"http://127.0.0.1:{running_port}"
         logger.info("Studio already running on %s; opening browser tab.", url)
@@ -346,14 +361,21 @@ def run_studio_server(
 
     import uvicorn
 
-    from .config import get_settings
-    from .web import create_web_app
+    if demo:
+        from .web import create_demo_web_app
 
-    settings = get_settings()
-    web_app = create_web_app(
-        settings,
-        auto_exit_grace_seconds=auto_exit_grace_seconds,
-    )
+        web_app = create_demo_web_app(
+            auto_exit_grace_seconds=auto_exit_grace_seconds,
+        )
+    else:
+        from .config import get_settings
+        from .web import create_web_app
+
+        settings = get_settings()
+        web_app = create_web_app(
+            settings,
+            auto_exit_grace_seconds=auto_exit_grace_seconds,
+        )
 
     use_plain_log = headless or (sys.stderr is None) or (not hasattr(sys.stderr, "isatty"))
     config = uvicorn.Config(
@@ -383,9 +405,11 @@ def run_studio_server(
         )
         opener.start()
 
-    _write_runtime_info(runtime_file, chosen_port)
+    if not demo:
+        _write_runtime_info(runtime_file, chosen_port)
     try:
         server.run()
     finally:
-        _clear_runtime_info(runtime_file, chosen_port)
+        if not demo:
+            _clear_runtime_info(runtime_file, chosen_port)
     return 0

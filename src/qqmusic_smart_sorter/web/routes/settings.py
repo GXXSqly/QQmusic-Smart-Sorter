@@ -6,6 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
+from ...config import AIProviderMode
 from ...services import (
     build_settings_view,
     merge_settings_patch,
@@ -27,9 +28,13 @@ def build_settings_router(state: StudioState) -> APIRouter:
             size_kb = round(db.db_size_bytes() / 1024.0, 1)
             resolved_db_path = str(db.db_path.resolve())
         view = build_settings_view(state.settings, env_path=state.env_path)
+        if state.demo_mode:
+            view["env_path"] = "演示沙盒隔离配置（不读写本机 .env）"
+            resolved_db_path = "隔离演示沙盒 SQLite（退出自动清理）"
         view["cache_stats"] = stats
         view["db_path"] = resolved_db_path
         view["db_size_kb"] = size_kb
+        view["demo_mode"] = state.demo_mode
         return view
 
     @router.put("/api/settings")
@@ -51,7 +56,8 @@ def build_settings_router(state: StudioState) -> APIRouter:
                 openai_model=req.openai_model,
                 openai_embedding_model=req.openai_embedding_model,
             )
-            update_env_file(state.env_path, env_updates)
+            if not state.demo_mode:
+                update_env_file(state.env_path, env_updates)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except OSError as exc:
@@ -59,9 +65,16 @@ def build_settings_router(state: StudioState) -> APIRouter:
 
         state.apply_updated_settings(new_settings)
         view = build_settings_view(state.settings, env_path=state.env_path)
+        if state.demo_mode:
+            view["env_path"] = "演示沙盒隔离配置（不读写本机 .env）"
+            view["demo_mode"] = True
         return {
             "ok": True,
-            "message": "设置已安全保存至本地 .env 并即时生效！",
+            "message": (
+                "（沙盒演练）设置已在当前演示会话即时生效，未修改本机真实 .env 文件！"
+                if state.demo_mode
+                else "设置已安全保存至本地 .env 并即时生效！"
+            ),
             "settings": view,
         }
 
@@ -87,6 +100,24 @@ def build_settings_router(state: StudioState) -> APIRouter:
                 )
             else:
                 candidate = state.settings
+            if state.demo_mode and candidate.ai_provider != AIProviderMode.NATIVE_ONLY:
+                return {
+                    "ok": True,
+                    "provider": candidate.ai_provider.value,
+                    "message": "体验沙盒离线示例响应（正式使用时运行 `qmss ui` 并填入自己的 API Key 即可实时探测）",
+                    "primary_genre": "华语流行",
+                    "sub_genre": "校园民谣摇滚",
+                    "energy": 5.8,
+                    "valence": 5.4,
+                    "tempo_feel": 5.6,
+                    "acousticness": 6.4,
+                    "embedding_dim": 768,
+                    "embedding_model": candidate.gemini_embedding_model
+                    if candidate.ai_provider
+                    in {AIProviderMode.GEMINI_AI_STUDIO, AIProviderMode.GEMINI_VERTEX}
+                    else (candidate.openai_embedding_model or "TF-IDF"),
+                    "vibe_summary": "清亮木吉他扫弦与校园青春律动，情绪温暖怀旧。",
+                }
             return await test_ai_provider_connectivity(candidate)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

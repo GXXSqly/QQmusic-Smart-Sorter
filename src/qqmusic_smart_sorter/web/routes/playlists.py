@@ -7,11 +7,13 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from qqmusic_api.models.base import Song
 
-from ...config import SortMode
+from ...config import AIProviderMode, SortMode
 from ...providers import SongNativeFeatures, create_provider
 from ...qqmusic import SafeQQMusicClient
 from ...services import (
+    DEMO_PROVIDER_KEY,
     LoadedPlaylistContext,
+    PlaylistDiffItem,
     TrackMeta,
     compute_baseline_diff,
     enrich_playlist_tracks,
@@ -31,6 +33,22 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
     @router.get("/api/playlists")
     async def list_playlists(force_cloud: bool = Query(default=False)) -> dict[str, Any]:
+        if state.demo_mode:
+            with SongCacheDB(db_path) as db:
+                cached_catalog = db.load_playlist_catalog()
+                tracked_map = db.list_playlist_states()
+                cache_stats = db.stats()
+            state.catalog_by_dirid = {pl.dirid: pl for pl in cached_catalog}
+            items = serialize_catalog_items(
+                cached_catalog, tracked_map, set(state.loaded.keys())
+            )
+            return {
+                "playlists": items,
+                "cache_stats": cache_stats,
+                "from_cache": True,
+                "catalog_updated_at": cached_catalog[0].updated_at if cached_catalog else "",
+            }
+
         cred, _ = state.load_keyring_credential()
         account_switched = False
         if cred is not None and cred.is_valid():
@@ -76,6 +94,46 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     @router.post("/api/diff")
     async def patrol_diff(req: DiffPatrolRequest | None = None) -> dict[str, Any]:
         active_dirid = req.active_dirid if req is not None else None
+        if state.demo_mode:
+            with SongCacheDB(db_path) as db:
+                saved_catalog = db.load_playlist_catalog()
+                tracked_map = db.list_playlist_states()
+                diffs: list[PlaylistDiffItem] = []
+                for dirid, saved in tracked_map.items():
+                    cached_pl = db.load_playlist_tracks_cache(dirid)
+                    if cached_pl is None:
+                        continue
+                    live_tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
+                    live_ids = [t.song_id for t in live_tracks]
+                    added_cnt, removed_cnt = compute_baseline_diff(live_ids, saved.song_ids)
+                    old_set = set(saved.song_ids)
+                    added_titles = [t.title for t in live_tracks if t.song_id not in old_set]
+                    order_drifted = (added_cnt == 0 and removed_cnt == 0 and live_ids != saved.song_ids)
+                    diffs.append(
+                        PlaylistDiffItem(
+                            dirid=dirid,
+                            title=cached_pl.title,
+                            tid=cached_pl.tid,
+                            total=len(live_ids),
+                            added_count=added_cnt,
+                            added_titles=added_titles[:5],
+                            removed_count=removed_cnt,
+                            order_drifted=order_drifted,
+                        )
+                    )
+            state.catalog_by_dirid = {pl.dirid: pl for pl in saved_catalog}
+            refreshed_playlists = serialize_catalog_items(
+                saved_catalog, tracked_map, set(state.loaded.keys())
+            )
+            return {
+                "diffs": [d.to_dict() for d in diffs],
+                "playlists": refreshed_playlists,
+                "from_cache": True,
+                "active_changed": False,
+                "fetched_count": len(diffs),
+                "skipped_count": max(0, len(saved_catalog) - len(diffs)),
+            }
+
         loaded_ids = {
             dirid: [t.song_id for t in ctx.tracks]
             for dirid, ctx in state.loaded.items()
@@ -123,14 +181,23 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     @router.post("/api/playlists/{dirid}/load")
     async def load_playlist(dirid: int, req: LoadPlaylistRequest) -> dict[str, Any]:
         cfg = state.settings
-        try:
-            provider = create_provider(cfg, override_mode=req.provider)
-        except Exception as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
-        provider_key = provider.cache_key
+        if state.demo_mode:
+            selected_mode = req.provider or cfg.ai_provider
+            provider_key = (
+                "native_only"
+                if selected_mode == AIProviderMode.NATIVE_ONLY
+                else DEMO_PROVIDER_KEY
+            )
+            provider = None
+        else:
+            try:
+                provider = create_provider(cfg, override_mode=req.provider)
+            except Exception as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            provider_key = provider.cache_key
 
         # Fast Path 1: In-memory session cache (<5 ms, 0 network calls)
-        if not req.force_cloud and not req.refresh_native and not req.refresh_ai:
+        if state.demo_mode or (not req.force_cloud and not req.refresh_native and not req.refresh_ai):
             existing_ctx = state.loaded.get(dirid)
             if existing_ctx is not None and existing_ctx.provider_key == provider_key:
                 with SongCacheDB(db_path) as db:
@@ -150,7 +217,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 return serialize_preview(existing_ctx, res, load_source="memory")
 
         # Fast Path 2: Persistent SQLite track + native (+ AI) cache (<35 ms across F5 & restarts!)
-        if not req.force_cloud and not req.refresh_native:
+        if state.demo_mode or (not req.force_cloud and not req.refresh_native):
             with SongCacheDB(db_path) as db:
                 cached_pl = db.load_playlist_tracks_cache(dirid)
                 if cached_pl is not None and cached_pl.tracks:
@@ -173,7 +240,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                             db.upsert_native(cover_updates)
 
                         profile_map = (
-                            {} if req.refresh_ai else db.get_profile_map(song_ids, provider_key)
+                            {}
+                            if (req.refresh_ai and not state.demo_mode)
+                            else db.get_profile_map(song_ids, provider_key)
                         )
                         missing_ai = [
                             native_map[sid]
@@ -183,6 +252,11 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         ai_hits = len(tracks) - len(missing_ai)
 
                         if missing_ai:
+                            if provider is None:
+                                raise HTTPException(
+                                    status_code=500,
+                                    detail="演示沙盒曲目画像缺失，请重启 `qmss ui --demo`。",
+                                )
                             prog = LoadProgressState(
                                 stage="analyzing_ai",
                                 current=0,
@@ -227,6 +301,11 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         )
                         res = get_or_compute_sort(ctx, mode=default_mode)
                         return serialize_preview(ctx, res, load_source="sqlite")
+
+        if state.demo_mode:
+            raise HTTPException(status_code=404, detail=f"演示沙盒中不存在 dirid={dirid} 的示例歌单。")
+
+        assert provider is not None
 
         # Cloud Fetch Path
         prog = LoadProgressState(stage="reading_playlist", message="正在从 QQ 音乐云端读取歌单曲目...")

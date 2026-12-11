@@ -450,14 +450,19 @@ export async function openCompareModal() {
 export function openApplyModal() {
   const p = state.preview;
   if (!p) return;
+  const isDemo = Boolean(state.status && state.status.demo_mode);
   const favNote = p.is_favorites
     ? '<br/>• ♥ 当前目标为系统红心歌单「我喜欢」，写回同样享受全量校验 + 自动快照保护，放心操作。'
+    : '';
+  const demoNote = isDemo
+    ? '<div class="demo-modal-note">✨ <strong>体验沙盒演练提示：</strong>点击下方确认后，将在临时隔离沙盒中真实演练 4 道安全锁写回并生成历史快照，绝不触碰任何真实 QQ 音乐账号；你可紧接着点右上角「历史快照 / 还原」亲自体验一键无损还原。</div>'
     : '';
   document.getElementById('applySummary').innerHTML = `
     即将把歌单 <strong>「${escapeHtml(p.title)}」</strong>（共 ${p.count} 首）按 <strong>${escapeHtml(p.mode_label)}</strong> 原地同步到 QQ 音乐云端：<br/>
     • 顺滑度变化：<strong>${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}</strong>（最弱接缝 <strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>）<br/>
-    • 写回前会自动把原顺序备份到 <code>snapshots/</code>，并强制核对云端曲目全量一致；<br/>
-    • 写回后自动回读校验，随时可在右上角「历史快照 / 还原」一键无损恢复。${favNote}
+    • ① 写回前强制实时重拉云端，断言曲目总数与多重集 100% 严格一致；<br/>
+    • ② 写回前自动在 <code>snapshots/</code> 落盘完整原顺序 JSON 快照；<br/>
+    • ③ 写回后延迟回读云端逐首校验，随时可在右上角「历史快照 / 还原」一键无损恢复。${favNote}${demoNote}
   `;
   document.getElementById('applyModal').style.display = 'flex';
 }

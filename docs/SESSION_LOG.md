@@ -59,4 +59,22 @@
   - 落盘 3 张 100% 零隐私高清演示截图（`docs/images/studio-{overview,chart-table,sort-proof}.png`）；
   - 全面重写 `README.md`（水晶磁带 Logo、高清界面展板、离线基准数据、Windows/macOS 3 分钟双路径极速上手、`8799` 默认端口与全套 CLI 速查、GPL-3.0 与四道安全锁）；
   - 新增 `CONTRIBUTING.md`、Windows + macOS 双平台 CI（`.github/workflows/ci.yml`）与全仓自动隐私泄露审计脚本 `scripts/audit_privacy.py`。
-- **交付验证**：新增 `tests/test_session6.py`，全量 `pytest` **49/49 全绿**、`ruff check src tests scripts` **0 告警**、`scripts/audit_privacy.py` **0 泄露**；随后应用户真机反馈将「排序实证对比」6 项卡片与邻接标签全面口语化并补齐 `?` 悬停解释、重拍新版无隐私截图，清洗历史提交中的个人邮箱为 GitHub `noreply` 隐私邮箱，创建私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（Private）并永久刻入“用户亲测确认后再 `git push`”铁律（`ADR-022`）。
+- **交付验证与 CI 收官（2026-12-10 ~ 12-11）**：
+  - 新增 `tests/test_session6.py`，随后应用户真机反馈将「排序实证对比」6 项卡片与邻接标签全面改写为大白话并补齐 `?` 悬停解释、重拍新版无隐私截图；
+  - 清洗全部历史提交的个人 QQ 邮箱为 GitHub `noreply` 隐私邮箱，创建私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（**Private**），并将“用户亲测确认后再 `git push`”永久刻入 `AGENTS.md` 与 `ADR-022`；
+  - 实测首轮云端 CI 后逐一解决 3 个跨平台环境真问题：① 修复 `tests/test_phase28.py` 在 Rich 彩色终端下的 ANSI 转义断言脆弱性；② 将 `macos-latest` 拆分为独立 `macos-ci.yml`（发版 Tag + 手动触发）避免免费 ARM64 排队误报，主 `ci.yml` 改为 `windows-latest (3.11/3.12)` + `ubuntu-latest (3.12)`；③ 借 `ubuntu-latest` 发现并修复了 `web/state.py` 在 OS 钥匙串不可用/锁定时 500 崩溃的隐患并补齐 `NoKeyringError` 单测；
+  - 最终交付：**`pytest` 50/50 全绿**、`ruff` 0 告警、`scripts/audit_privacy.py` 0 泄露、GitHub Actions CI run `#48604622865`（`36d3b01`）**3/3 全绿**，并规划好 Session 7 开源展示画廊、演示动图与 `qmss ui --demo` 零账号试玩沙盒蓝图。
+
+### Session 7（2026-12-11）— 零账号体验沙盒 `qmss ui --demo`、纯国语爆剧真实 OST 实证、`gemini-embedding-2` 批向量修复与高信任开源展示升级
+- **内置零账号 / 零 API Key 离线沙盒（`qmss ui --demo`）**：
+  - 新建 `services/demo_sandbox.py`、`services/demo_ost_real_data.json` 与 `web/app.py:create_demo_web_app()`，启动时创建临时隔离目录承载 SQLite 与快照、退出自动清理，严格隔离真实 `data/`、`snapshots/`、`.env` 与 OS 钥匙串（单测中捕获并修复了 Pydantic `Settings` 字段别名 `QMSS_DATA_DIR` / `QMSS_SNAPSHOT_DIR` 忽略问题）；
+  - 全链路接入 `web/state.py`、`web/routes/{auth,playlists,sort,cache,settings}.py`、`launcher.py`（按 `demo_mode` 隔离单实例检测）、`cli.py`（`--demo` 选项）及前端横幅/自动加载/沙盒写回与还原体验；
+  - 应用户反馈果断弃用初版跨 4 语种合成 OST 样本，升级为 **100% 真实纯国语近几年大爆剧 OST**（《长相思》《去有风的地方》《难哄》《庆余年》各 3 首共 12 首，实采 QQ 音乐公开曲库原生信号与 `gemini-4-neon` + 768 维 `gemini-embedding-2` 真实推理落盘，剥离版权歌词，绝不编造数据）；另含「深夜自驾 · 华语欧美混搭」（8 类版本展示）、「周末微醺 · 华语精选」（`+2 新歌` 增量插空与连处理队列）与「我喜欢」（`dirid=201`）。
+- **定位并修复 `gemini-embedding-2` 批向量折叠生产 Bug（`ADR-024`）**：
+  - 在为真实纯国语 OST 拉取 768 维语义向量时捕获严重上游兼容隐患：`gemini-embedding-2` 将裸 `list[str]` 整批折叠成 1 条综合向量导致静默丢弃；修复 `providers/gemini.py` 改用显式 `[types.Content(...)]` 列表并加入防折叠单条兜底与单元测试回归护栏。
+- **闭环开篇防拆簇算法优化（`ADR-023`）**：
+  - 优化 `_rotate_cycle_for_opening()` 为优先在真实跨簇局部极小边界开篇并取最顺滑跨簇桥作循环接缝；12 首纯国语真实 OST 在零分剧规则、零语种捷径、零专辑名捷径（《庆余年》3 独立单曲跨 5 年）、零歌手名捷径（郁可唯两曲分归《长相思》与《去有风的地方》）下自然汇聚为 **3+3+3+3 完整成环**（顺滑度 `0.564 → 0.662 / +17.5%`、动静骤变 `2 → 0` 次、官方 BPM 跨度 `15.7 → 10.2`、官方大数据认证顺耳切歌 `4 → 7` 对、年代差 `2.2 → 0.7` 年、排前最跳戏 Top 3 拆开 `3/3`）。
+- **重拍全场景零隐私截图、首屏动图与“透明扫码安全原理”版 `README.md`**：
+  - 通过无头 Edge CDP 直接从新版纯国语 `qmss ui --demo` 重拍全套 9 张高清无裁切截图（含完整未截断版 `studio-sort-proof.png` 长图与 12 首真实 OST 曲表 `studio-ost-table.png`）与 18.4 秒 / 3.06 MB 首屏高清演示动图 `docs/images/studio-demo.gif`，全部人工检视通过；
+  - 重构 `README.md`：首屏 18 秒演示动图 + `qmss ui --demo` 试玩引导 + 新增直白的 **「🔐 为什么在本机扫码登录是安全的？（原理全公开）」** 架构流向图与 4 条可源码自查保证 + 12 首纯国语真实 OST 涌现聚类实证表 + 完整展开版实证对比长图 + 3×2 全流程场景画廊；
+  - 最终本地自检：**`pytest` 53/53 全绿**、`ruff check` 0 告警、`scripts/audit_privacy.py` 0 泄露；经用户亲测确认后完成本地提交并推送至私有仓库 `GXXSqly/QQmusic-Smart-Sorter`。

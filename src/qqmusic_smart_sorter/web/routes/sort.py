@@ -21,7 +21,7 @@ from ...sorting import (
     default_loop_closure_for_mode,
     evaluate_order_smoothness,
 )
-from ...storage import SongCacheDB
+from ...storage import SnapshotManager, SnapshotSongEntry, SongCacheDB
 from ..schemas import (
     ApplySortRequest,
     CompareModesRequest,
@@ -219,6 +219,79 @@ def build_sort_router(state: StudioState) -> APIRouter:
             raise HTTPException(status_code=400, detail="提交的曲目索引不是合法全排列，已拒绝写回。")
 
         reordered_tracks = [ctx.tracks[i] for i in req.ordered_indices]
+        if state.demo_mode:
+            if req.ordered_indices == list(range(n)):
+                return {
+                    "ok": True,
+                    "changed": False,
+                    "cloud_update_time": 0,
+                    "message": "（沙盒演练）当前曲序与目标顺序完全一致，无需重复写回。",
+                }
+            snap_mgr = SnapshotManager(state.settings.snapshot_dir)
+            before_entries = [
+                SnapshotSongEntry(
+                    song_id=t.song_id,
+                    song_type=t.song_type,
+                    song_mid=t.song_mid,
+                    title=t.title,
+                    singers=list(t.singers),
+                )
+                for t in ctx.tracks
+            ]
+            after_entries = [
+                SnapshotSongEntry(
+                    song_id=t.song_id,
+                    song_type=t.song_type,
+                    song_mid=t.song_mid,
+                    title=t.title,
+                    singers=list(t.singers),
+                )
+                for t in reordered_tracks
+            ]
+            snap, _ = snap_mgr.create_snapshot(
+                dirid=ctx.dirid,
+                tid=ctx.tid,
+                playlist_title=ctx.title,
+                mode=req.mode.value,
+                provider_key=ctx.provider_key,
+                before_songs=before_entries,
+                after_songs=after_entries,
+                score_before=req.score_before,
+                score_after=req.score_after,
+            )
+            with SongCacheDB(db_path) as db:
+                db.save_playlist_tracks_cache(
+                    dirid=ctx.dirid,
+                    tid=ctx.tid,
+                    title=ctx.title,
+                    declared_total=n,
+                    tracks=[t.to_dict() for t in reordered_tracks],
+                    cloud_update_time=0,
+                )
+                db.save_playlist_state(
+                    dirid=ctx.dirid,
+                    tid=ctx.tid,
+                    title=ctx.title,
+                    song_ids=[t.song_id for t in reordered_tracks],
+                )
+            ctx.tracks = list(reordered_tracks)
+            ctx.natives = [ctx.natives[i] for i in req.ordered_indices]
+            ctx.profiles = [ctx.profiles[i] for i in req.ordered_indices]
+            ctx.sim = compute_fusion_similarity_matrix(ctx.natives, ctx.profiles)
+            ctx.anchor_song_ids = [t.song_id for t in ctx.tracks]
+            ctx.added_since_baseline = 0
+            ctx.removed_since_baseline = 0
+            ctx.sort_cache.clear()
+            return {
+                "ok": True,
+                "changed": True,
+                "cloud_update_time": 0,
+                "snapshot_id": snap.snapshot_id,
+                "verified_count": n,
+                "total": n,
+                "message": "（沙盒演练）已通过 4 道安全锁模拟写回并自动生成快照！可点右上角「历史快照 / 还原」体验一键无损恢复。",
+            }
+
         known_ut = 0
         cat_item = state.catalog_by_dirid.get(ctx.dirid)
         if cat_item is not None and cat_item.cloud_update_time > 0:

@@ -161,22 +161,46 @@ class GeminiProvider(FeatureProvider):
 
         vectors: list[list[float]] = []
         chunk_size = 64
+        embed_cfg = types.EmbedContentConfig(
+            task_type="SEMANTIC_SIMILARITY",
+            output_dimensionality=self._embedding_dim,
+        )
         for start in range(0, len(texts), chunk_size):
             batch_texts = list(texts[start : start + chunk_size])
+            # Wrap each string as an explicit `types.Content` so multimodal models like
+            # `gemini-embedding-2` return 1 embedding per track instead of collapsing `list[str]`
+            # into a single multi-part content.
+            batch_contents = [
+                types.Content(parts=[types.Part.from_text(text=t)]) for t in batch_texts
+            ]
             resp = await async_retry_with_backoff(
-                lambda bt=batch_texts: self._client.aio.models.embed_content(
+                lambda bc=batch_contents: self._client.aio.models.embed_content(
                     model=self._embedding_model,
-                    contents=bt,
-                    config=types.EmbedContentConfig(
-                        task_type="SEMANTIC_SIMILARITY",
-                        output_dimensionality=self._embedding_dim,
-                    ),
+                    contents=bc,
+                    config=embed_cfg,
                 ),
                 max_retries=self._max_retries,
                 base_delay=self._retry_base_delay,
                 op_name=f"gemini.embed_content({self._embedding_model})",
             )
-            for emb in resp.embeddings or []:
-                vectors.append(list(emb.values or []))
+            batch_vecs = [list(emb.values or []) for emb in (resp.embeddings or [])]
+            if len(batch_vecs) == len(batch_texts):
+                vectors.extend(batch_vecs)
+                continue
+
+            # Defensive fallback if an endpoint collapses batch responses
+            for single_text in batch_texts:
+                single_resp = await async_retry_with_backoff(
+                    lambda st=single_text: self._client.aio.models.embed_content(
+                        model=self._embedding_model,
+                        contents=st,
+                        config=embed_cfg,
+                    ),
+                    max_retries=self._max_retries,
+                    base_delay=self._retry_base_delay,
+                    op_name=f"gemini.embed_content.single({self._embedding_model})",
+                )
+                first = (single_resp.embeddings or [None])[0]
+                vectors.append(list(first.values or []) if first is not None else [])
 
         return vectors

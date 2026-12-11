@@ -59,6 +59,7 @@ description: QQmusic-Smart-Sorter 项目跨会话持久化记忆中枢、架构�
 5. **时间戳指纹秒筛**：`list_created_playlists()` 单次请求自带精确到秒的 `update_time` 与 `songnum`，巡检时优先对比 `(songnum, update_time)` 跳过未改动歌单。
 6. **数字歌单名防歧义**：用户存在纯数字命名的歌单（如 `37`、`38`），CLI 选择器必须保留 `dir:<dirid>` 精确语法与冲突拦截。
 7. **排序算法性能**：`smooth_flow` 与曲线优化必须使用纯 Python 列表索引与 $O(1)$ 增量边界差计算，禁止在局部搜索内层全表重算或逐元素索引 NumPy 数组。
+8. **`gemini-embedding-2` 批向量折叠**：多模态 `gemini-embedding-2` 传裸 `list[str]` 会整批折叠为 1 条向量导致被丢弃，批处理必须显式封装为 `[types.Content(parts=[types.Part.from_text(text=t)]) ...]` 并保留单条降级兜底。
 
 ---
 

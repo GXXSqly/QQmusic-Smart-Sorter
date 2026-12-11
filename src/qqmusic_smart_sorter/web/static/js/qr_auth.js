@@ -13,7 +13,11 @@ export function setAuthChangedHandler(fn) {
 export function renderAuthPill(auth) {
   const authEl = document.getElementById('authPill');
   if (!authEl) return;
-  if (auth && auth.logged_in) {
+  if (auth && auth.demo_mode) {
+    authEl.className = 'status-chip ok';
+    authEl.title = '当前为零账号体验沙盒，点击预览网页端三通道扫码登录界面';
+    authEl.innerHTML = '<i class="status-dot"></i>体验沙盒 · 零账号';
+  } else if (auth && auth.logged_in) {
     authEl.className = 'status-chip ok';
     authEl.title = '点击查看本机加密登录态、切换账号或重新扫码';
     authEl.innerHTML = `<i class="status-dot"></i>已登录 · ${escapeHtml(auth.login_type_label || 'QQ 音乐')}`;
@@ -28,7 +32,20 @@ function renderAccountSummaryCard() {
   const box = document.getElementById('authAccountCard');
   const auth = state.status && state.status.auth;
   if (!box) return;
-  if (auth && auth.logged_in) {
+  if (auth && auth.demo_mode) {
+    box.style.display = 'flex';
+    box.innerHTML = `
+      <div>
+        <div style="font-size:14px;font-weight:800;color:var(--forest);">
+          ● 零账号离线体验沙盒（预览模式）
+        </div>
+        <div style="font-size:12px;color:var(--muted);margin-top:4px;">
+          账号标识：Demo-Sandbox · 密钥存储：${escapeHtml(auth.keyring_backend || '隔离演示沙盒')}
+        </div>
+      </div>
+      <span class="badge tracked">零隐私</span>
+    `;
+  } else if (auth && auth.logged_in) {
     box.style.display = 'flex';
     box.innerHTML = `
       <div>
@@ -100,8 +117,9 @@ export async function cancelActiveQrSession({ bumpSeq = true } = {}) {
 export async function openAuthModal({ autoStartQr = null } = {}) {
   document.getElementById('authModal').style.display = 'flex';
   renderAccountSummaryCard();
+  const isDemo = Boolean(state.status && state.status.demo_mode);
   const isLoggedIn = Boolean(state.status && state.status.auth && state.status.auth.logged_in);
-  const shouldStart = autoStartQr !== null ? autoStartQr : !isLoggedIn;
+  const shouldStart = autoStartQr !== null ? autoStartQr : (isDemo || !isLoggedIn);
 
   const qrStage = document.getElementById('qrStage');
   const loggedInPrompt = document.getElementById('qrLoggedInHint');

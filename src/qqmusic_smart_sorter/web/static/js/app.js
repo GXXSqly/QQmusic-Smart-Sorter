@@ -102,11 +102,22 @@ async function init() {
   try {
     state.status = await api('/api/status');
     document.getElementById('versionTag').textContent = 'v' + state.status.version;
+    const demoBanner = document.getElementById('demoSandboxBanner');
+    if (demoBanner) {
+      demoBanner.style.display = state.status.demo_mode ? 'flex' : 'none';
+    }
     renderAuthPill(state.status.auth);
     renderAiPill(state.status);
     updateCacheIndicators(state.status.cache_stats);
     document.getElementById('providerSelect').value = state.status.default_provider;
     await loadPlaylists();
+    if (state.status.demo_mode) {
+      const targetDirid = state.status.demo_default_dirid
+        || (state.playlists[0] ? state.playlists[0].dirid : null);
+      if (targetDirid !== null) {
+        await selectPlaylist(targetDirid);
+      }
+    }
   } catch (err) {
     showToast(err.message, true);
   }
@@ -497,9 +508,12 @@ function renderEditor() {
   renderMosaic(p.mosaic_covers);
   document.getElementById('plHeading').textContent = p.title;
   document.getElementById('plMetaBadge').textContent = `共 ${p.count} 首`;
-  const sourceLabel = p.load_source === 'cloud'
-    ? '已同步 QQ 音乐云端最新曲序'
-    : '本地缓存秒开（手机端改动后点左侧「同步云端 & 检查新歌」）';
+  const isDemo = Boolean(state.status && state.status.demo_mode);
+  const sourceLabel = isDemo
+    ? '离线体验沙盒 · 真实四路融合与确定性排序引擎'
+    : (p.load_source === 'cloud'
+      ? '已同步 QQ 音乐云端最新曲序'
+      : '本地缓存秒开（手机端改动后点左侧「同步云端 & 检查新歌」）');
   document.getElementById('providerNote').textContent = `特征引擎：${p.provider_key} · ${sourceLabel}`;
 
   const diffBadge = document.getElementById('diffBannerBadge');

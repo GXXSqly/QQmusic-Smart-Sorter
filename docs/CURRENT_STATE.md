@@ -1,6 +1,6 @@
 # 当前项目状态快照（Rolling State）
 
-> 最后更新：2026-12-10（Session 6：完成方向 B 非循环「排序实证对比」+ 离线四路权重敏感度验证 + 阶段 C 开源发布全套准备）  
+> 最后更新：2026-12-11（Session 7 已完成并经用户亲测确认推送：内置零账号试玩沙盒 `qmss ui --demo` + 100% 真实纯国语爆剧 OST 实证 + 修复 `gemini-embedding-2` 批向量折叠生产 Bug + 闭环簇界旋转优化 + 零隐私全场景画廊与动图 + 透明扫码安全原理解析版 README）  
 > **维护规则**：每次新会话完成重要改动或准备切换新会话时，必须更新本文件。
 
 ---
@@ -46,27 +46,30 @@
   - 全面重写 `README.md`（水晶磁带 Logo、高清界面展示、核心能力与离线基准、Windows/macOS 3 分钟双路径上手、最新 `8799` 端口与 `qmss proof` 速查、GPL-3.0 与四道安全锁架构）；
   - 新增 `CONTRIBUTING.md`（开源红线、开发搭建、模块地图与提交流水线）；
   - 新增 `.github/workflows/ci.yml`（`windows-latest` Python 3.11/3.12 + `ubuntu-latest` Python 3.12 每次 push 自动跑 `ruff` + `pytest` + `scripts/audit_privacy.py`）与 `.github/workflows/macos-ci.yml`（发版 Tag `v*` 与一键手动触发，避免免费 ARM64 排队误报）；
-  - 新增全仓自动化隐私与密钥审计脚本 `scripts/audit_privacy.py`（实测 0 泄露）并纳入单元测试守卫。
+  - 新增全仓自动化隐私与密钥审计脚本 `scripts/audit_privacy.py`（实测 0 泄露，含个人 QQ 邮箱拦截）并纳入单元测试守卫；
+  - 清洗本地历史提交作者邮箱为 GitHub `noreply` 隐私邮箱，创建私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（**Private**），并借 `ubuntu-latest` CI 发现并修复了系统钥匙串未解锁/不可用时 `load_keyring_credential()` 触发 500 崩溃的跨平台健壮性隐患（`web/state.py` 优雅降级为未登录态，同步补齐单测）；CI run `#48604622865` 三任务全部绿灯通过。
+
+- [x] **Phase 3.5（Session 7：零账号体验沙盒 + 100% 真实纯国语 OST 实证 + `gemini-embedding-2` 批向量修复 + 透明扫码安全 README）**：
+  - **内置零账号 / 零 API Key 离线体验沙盒（`qmss ui --demo`）**：新增 `services/demo_sandbox.py`、`services/demo_ost_real_data.json` 与 `create_demo_web_app()`，启动时在临时隔离目录生成独立 SQLite、快照与离线 SVG 专辑封面（绝不触碰真实 `data/`、`snapshots/`、`.env` 或系统钥匙串，退出自动清理），内置 4 个公开零隐私示例歌单——主打 **「国语爆剧金曲 · 经典 OST 混搭」**（《长相思》《去有风的地方》《难哄》《庆余年》近几年 4 部国民纯国语爆剧各 3 首共 12 首，100% 实采 QQ 音乐公开曲库原生信号 + `gemini-4-neon` 与 768 维 `gemini-embedding-2` 真实推理结果、剥离版权歌词、零数据捏造），另含「深夜自驾 · 华语欧美混搭」（多版本展示）、「周末微醺 · 华语精选」（含 `+2 新歌` 增量插空与连处理队列）与「我喜欢」；网页全套功能全部可交互运行；
+  - **顺手定位并根治 `gemini-embedding-2` 生产 Bug**：实跑多曲批量向量时发现多模态模型 `gemini-embedding-2` 对裸 `list[str]` 会整批折叠为 1 条综合向量导致被静默丢弃；在 `providers/gemini.py` 中升级为显式 `[types.Content(parts=[types.Part.from_text(text=t)]) for t in batch_texts]` 并加装单曲降级兜底与单测回归守卫；
+  - **算法体验顺手优化（闭环开篇不拆簇）**：修复 `_rotate_cycle_for_opening()` 原按“最强单边”旋转导致闭环歌单最紧密风格簇被拦腰切到 `#N → #1` 首尾两端的隐患，改为优先落于真实跨簇边界并选取最顺滑的跨簇桥作为 `#N → #1` 闭环接缝（数学等价，实测 12 首纯国语真实 OST 在零分剧规则、零语种/专辑/歌手捷径下自然收敛为 3+3+3+3 完整成环，顺滑度 `0.564 → 0.662 / +17.5%`，能量硬切 `2 → 0`，官方 BPM 跨度 `15.7 → 10.2`，官方大数据认证顺耳切歌 `4 → 7` 对）；
+  - **零隐私全场景高清资产与首屏演示动图**：通过无头 Edge CDP 直接从 `qmss ui --demo` 实拍 **9 张高清无裁切截图**（主工作台、12 首纯国语 OST 完整曲目表、完整未截断版「排序前后实证对比」长图、对比 6 模式、增量新歌插空、网页扫码登录、AI 引擎可视化设置、四道安全锁写回确认、历史快照一键还原）与 **18.4 秒 / 3.06 MB 首屏高清演示动图** `docs/images/studio-demo.gif`；
+  - **高转化 + 高信任 `README.md` 全面重构**：首屏直放 18 秒演示动图 + `qmss ui --demo` 试玩引导、新增直白的 **「🔐 为什么在本机扫码登录是安全的？（原理全公开）」** 通信流向图与 4 项可查源码保证、12 首纯国语真实 OST 排前乱序 vs 排后自然 3+3+3+3 汇聚对照表（强调零语种/零专辑/零歌手作弊且绝不编造数据）、直接展开不折叠的完整版实证对比长图、Mermaid 架构图与 3×2 全流程场景画廊。
 
 ---
 
-## 2. 当前代码健康度（2026-12-10 实测）
+## 2. 当前代码健康度（2026-12-11 实测）
 
-- **单元测试**：`pytest` **49/49 全部通过**（涵盖 `test_smoke` + `test_phase1` + `test_phase2` + `test_phase26` + `test_phase28` + `test_session5` + `test_session6`）。
+- **单元测试**：`pytest` **53/53 全部通过**（`tests/test_session7.py` 覆盖 12 首纯国语 768 维真实 OST 3+3+3+3 汇聚与无歌词剥离校验、全接口沙盒隔离与临时目录自动清理、`qmss ui --demo` 参数校验及 `GeminiProvider.embed_texts` 批向量折叠防回归守卫）。
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
-- **全仓隐私审计**：`python scripts/audit_privacy.py` **0 密钥、0 禁入文件、0 私人路径泄露**。
-- **浏览器只读冒烟**：`http://127.0.0.1:8809`（离线演示沙盒）1440×900 实测 **0 Console 错误、0 网络失败请求**，验证主编辑区、「排序前后实证对比」6 项外部指标、Top 3 案例前后对比、0 存在感 vs 条件显隐跨专辑同名中性提醒全部一次通过。
-- **版本控制**：本地 `main` 分支已关联 GitHub 私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（当前 **Private**，使用 GitHub `noreply` 隐私邮箱提交；**铁律：后续任何更新须等用户亲自测试确认后再 `git push`**）。
-- **模块结构**：`services/sort_proof.py` 取代 `services/health.py`，新增 `scripts/audit_privacy.py`、`.github/workflows/ci.yml`、`CONTRIBUTING.md` 与 `docs/images/*.png`，继续坚持零 npm / 零构建与 <100MB 轻量内存。
+- **全仓隐私审计**：`python scripts/audit_privacy.py` **0 密钥、0 禁入文件、0 私人路径与邮箱泄露**。
+- **沙盒实机采图验收**：无头 Edge CDP 全链路运行 `qmss ui --demo`，9 张高清 PNG + 18.4s 演示 GIF 全部零截断逐张人工检视通过。
+- **版本控制**：Session 7 改动已经用户亲测确认，提交并推送至私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（保持 Private 与 GitHub `noreply` 隐私邮箱）。
+- **模块结构**：新增 `services/demo_sandbox.py`、`services/demo_ost_real_data.json`、`tests/test_session7.py` 与 `docs/images/{studio-demo.gif,studio-ost-table.png,studio-compare-modes.png,studio-incremental-new.png,studio-qr-auth.png,studio-settings.png,studio-apply-lock.png,studio-snapshots-undo.png}`（移除旧 `studio-chart-table.png`），继续坚持零 npm / 零构建与 <100MB 轻量内存。
 
 ---
 
-## 3. 下一阶段可选演进（随时按需开启）
+## 3. 下一阶段优先待办
 
-1. **用户审核后开放 Public 与发布 `v0.1.0`**：
-   - 用户在 GitHub 私有仓库核对页面展示、CI 绿灯与隐私无误后，按需切换为 Public 并发布首个 Release；
-   - **重要**：之后任何新增改动一律先留在本地让用户实测确认，确认无误后再推送远程。
-2. **阶段 D（按需选修进阶 · 绝不过度工程化）**：
-   - 无头 Google Colab 声学分析（针对纯音乐 / 电音 / 冷门曲提取真实 BPM、调性与声学向量融入相似度矩阵）；
-   - 基于已解耦的 `services/` 封装极轻可选 MCP Server；
-   - UI 排序四路权重微调滑块或自定义情绪曲线锚点。
+1. **macOS 真机终审与开放 Public**：在用户本机 Apple Silicon MacBook 上实机验证 `pytest`、`qmss ui --demo`、`启动歌单整理.command`、原生 `.app` 生成器与 macOS Keychain 扫码，全部确认满意后再由用户将仓库切换为 Public 并打 `v0.1.0` Release。
+2. **阶段 D（按需选修进阶）**：无头 Google Colab 声学特征补充（纯音乐/电音真实 BPM 与调性）、可选轻量 MCP Server、UI 四路权重微调滑块。

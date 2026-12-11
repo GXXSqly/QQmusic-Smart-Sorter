@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
 from ..config import Settings, get_settings
+from ..services import create_demo_sandbox_workspace
 from .routes import (
     build_auth_router,
     build_cache_router,
@@ -40,6 +41,8 @@ def create_web_app(
     env_path: Path | None = None,
     auto_exit_grace_seconds: float = 0.0,
     shutdown_callback: Callable[[], None] | None = None,
+    demo_mode: bool = False,
+    demo_cleanup: Callable[[], None] | None = None,
 ) -> FastAPI:
     """Build and configure the modular localhost FastAPI app."""
     cfg = settings or get_settings()
@@ -48,6 +51,8 @@ def create_web_app(
         env_path=env_path,
         auto_exit_grace_seconds=auto_exit_grace_seconds,
         shutdown_callback=shutdown_callback,
+        demo_mode=demo_mode,
+        demo_cleanup=demo_cleanup,
     )
 
     @asynccontextmanager
@@ -102,3 +107,20 @@ def create_web_app(
     app.include_router(build_cache_router(state))
 
     return app
+
+
+def create_demo_web_app(
+    *,
+    auto_exit_grace_seconds: float = 0.0,
+    shutdown_callback: Callable[[], None] | None = None,
+) -> FastAPI:
+    """Build a fully isolated, zero-account, zero-API-key interactive demo Studio app."""
+    ws = create_demo_sandbox_workspace()
+    return create_web_app(
+        ws.settings,
+        env_path=ws.env_path,
+        auto_exit_grace_seconds=auto_exit_grace_seconds,
+        shutdown_callback=shutdown_callback,
+        demo_mode=True,
+        demo_cleanup=ws.cleanup,
+    )

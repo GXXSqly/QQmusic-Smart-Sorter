@@ -1,5 +1,15 @@
 """Shared domain services unifying CLI (`workflow.py`) and Web Studio (`web/`)."""
 
+from .demo_sandbox import (
+    DEMO_FAVORITES_DIRID,
+    DEMO_HERO_DIRID,
+    DEMO_MIX_DIRID,
+    DEMO_NEW_SONGS_DIRID,
+    DEMO_PROVIDER_KEY,
+    DemoSandboxWorkspace,
+    create_demo_sandbox_workspace,
+    make_demo_qr_data_url,
+)
 from .models import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
@@ -44,6 +54,12 @@ from .sort_proof import (
 
 __all__ = [
     "ApplySortOutcome",
+    "DEMO_FAVORITES_DIRID",
+    "DEMO_HERO_DIRID",
+    "DEMO_MIX_DIRID",
+    "DEMO_NEW_SONGS_DIRID",
+    "DEMO_PROVIDER_KEY",
+    "DemoSandboxWorkspace",
     "DiffPatrolResult",
     "ENERGY_HARD_JUMP_THRESHOLD",
     "FULL_COMPARE_MODES",
@@ -63,10 +79,12 @@ __all__ = [
     "build_sort_proof_report",
     "compute_baseline_diff",
     "compute_undo_restore_pairs",
+    "create_demo_sandbox_workspace",
     "enrich_playlist_tracks",
     "format_provider_chip_text",
     "get_or_compute_sort",
     "latch_cloud_update_time",
+    "make_demo_qr_data_url",
     "mask_secret",
     "merge_settings_patch",
     "normalize_title_for_dup",

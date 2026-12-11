@@ -2,13 +2,20 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
 from ...providers import create_provider
 from ...qqmusic import PlaylistSafetyError
-from ...services import refresh_missing_version_profiles, undo_snapshot_safe
+from ...services import (
+    DEMO_PROVIDER_KEY,
+    TrackMeta,
+    compute_undo_restore_pairs,
+    refresh_missing_version_profiles,
+    undo_snapshot_safe,
+)
 from ...storage import SnapshotManager, SongCacheDB
 from ..schemas import RefreshVersionsRequest, UndoSnapshotRequest
 from ..state import StudioState
@@ -33,10 +40,13 @@ def build_cache_router(state: StudioState) -> APIRouter:
         auth_info = state.get_auth_summary()
 
         default_provider_key: str | None = None
-        try:
-            default_provider_key = create_provider(cfg).cache_key
-        except Exception:
-            default_provider_key = None
+        if state.demo_mode:
+            default_provider_key = DEMO_PROVIDER_KEY
+        else:
+            try:
+                default_provider_key = create_provider(cfg).cache_key
+            except Exception:
+                default_provider_key = None
 
         with SongCacheDB(db_path) as db:
             account_song_ids = db.get_active_account_song_ids()
@@ -49,7 +59,11 @@ def build_cache_router(state: StudioState) -> APIRouter:
             )
             stats = db.stats()
             size_bytes = db.db_size_bytes()
-            resolved_db_path = str(db.db_path.resolve())
+            resolved_db_path = (
+                "隔离演示沙盒临时 SQLite（退出自动清理，不触碰真实数据）"
+                if state.demo_mode
+                else str(db.db_path.resolve())
+            )
             missing_ver_count = db.count_profiles_missing_version(default_provider_key)
         return {
             "songs": songs,
@@ -184,6 +198,50 @@ def build_cache_router(state: StudioState) -> APIRouter:
             snapshot = mgr.load_snapshot(snapshot_id)
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+        if state.demo_mode:
+            with SongCacheDB(db_path) as db:
+                cached_pl = db.load_playlist_tracks_cache(snapshot.dirid)
+                if cached_pl is None:
+                    raise HTTPException(status_code=404, detail="沙盒中未找到该快照对应的歌单。")
+                live_tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
+                live_song_stubs = [
+                    SimpleNamespace(id=t.song_id, type=t.song_type) for t in live_tracks
+                ]
+                try:
+                    target_pairs, _note = compute_undo_restore_pairs(
+                        live_song_stubs,  # type: ignore[arg-type]
+                        snapshot,
+                        allow_diff=req.allow_diff,
+                    )
+                except PlaylistSafetyError as exc:
+                    raise HTTPException(status_code=409, detail=str(exc)) from exc
+                buckets: dict[tuple[int, int], list[TrackMeta]] = {}
+                for t in live_tracks:
+                    buckets.setdefault((t.song_id, t.song_type), []).append(t)
+                restored_tracks = [buckets[pair].pop(0) for pair in target_pairs]
+                db.save_playlist_tracks_cache(
+                    dirid=snapshot.dirid,
+                    tid=snapshot.tid,
+                    title=snapshot.playlist_title,
+                    declared_total=len(restored_tracks),
+                    tracks=[t.to_dict() for t in restored_tracks],
+                    cloud_update_time=0,
+                )
+                db.save_playlist_state(
+                    dirid=snapshot.dirid,
+                    tid=snapshot.tid,
+                    title=snapshot.playlist_title,
+                    song_ids=[t.song_id for t in restored_tracks],
+                )
+            state.loaded.pop(snapshot.dirid, None)
+            return {
+                "ok": True,
+                "snapshot_id": snapshot.snapshot_id,
+                "playlist_title": snapshot.playlist_title,
+                "cloud_update_time": 0,
+                "message": f"（沙盒演练）已将「{snapshot.playlist_title}」一键无损还原到快照前顺序！",
+            }
 
         async with state.io_lock:
             client = await state.ensure_healthy_client_for_write()

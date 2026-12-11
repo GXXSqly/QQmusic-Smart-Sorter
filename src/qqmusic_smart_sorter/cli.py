@@ -604,21 +604,28 @@ def ui(
         max=120.0,
         help="Grace period in seconds after the last window closes before auto-exit (default 14s).",
     ),
+    demo: bool = typer.Option(
+        False,
+        "--demo",
+        help="Launch zero-account, zero-API-key offline interactive demo sandbox with classic OST & mixed playlists.",
+    ),
 ) -> None:
     """Launch the lightweight localhost-only Web UI studio (<100 MB RAM)."""
     from .launcher import find_free_port, find_running_studio_port, run_studio_server
 
-    running_port = find_running_studio_port(port)
+    running_port = find_running_studio_port(port, demo_mode=demo)
     if running_port is not None:
+        label = "零账号体验沙盒" if demo else "QQ 音乐智能理歌台"
         console.print(
-            f"[bold green]检测到 QQ 音乐智能理歌台已在运行：[/bold green]http://127.0.0.1:{running_port}"
-            + ("（正在打开独立窗口...）" if not no_open else "")
+            f"[bold green]检测到 {label} 已在运行：[/bold green]http://127.0.0.1:{running_port}"
+            + ("（正在打开窗口...）" if not no_open else "")
         )
         run_studio_server(
             port=port,
             open_browser=not no_open,
             prefer_app_window=app_window,
             auto_exit_grace_seconds=0.0,
+            demo=demo,
         )
         return
 
@@ -632,16 +639,25 @@ def ui(
             if auto_exit
             else "按 Ctrl+C 停止"
         )
-        console.print(
-            f"[bold green]正在启动 QQmusic-Smart-Sorter 本地 Web UI：[/bold green][link={url}]{url}[/link] "
-            f"[dim]（仅监听 127.0.0.1 本机回环，{exit_hint}）[/dim]"
-        )
+        if demo:
+            console.print(
+                f"[bold green]正在启动 QQ 音乐智能理歌台【零账号离线体验沙盒】：[/bold green]"
+                f"[link={url}]{url}[/link]\n"
+                f"[dim]✨ 无需登录 QQ 音乐、无需任何 API Key · 内置「影视金曲 · 经典 OST 混搭」等 4 个公开示例歌单，"
+                f"所有写回与快照还原均在临时隔离沙盒中运行（{exit_hint}）[/dim]"
+            )
+        else:
+            console.print(
+                f"[bold green]正在启动 QQmusic-Smart-Sorter 本地 Web UI：[/bold green][link={url}]{url}[/link] "
+                f"[dim]（仅监听 127.0.0.1 本机回环，{exit_hint}）[/dim]"
+            )
 
     run_studio_server(
         port=chosen_port,
         open_browser=not no_open,
         prefer_app_window=app_window,
         auto_exit_grace_seconds=auto_exit_grace if auto_exit else 0.0,
+        demo=demo,
         on_started=_announce,
     )
 

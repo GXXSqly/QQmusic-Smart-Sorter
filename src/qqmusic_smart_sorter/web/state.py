@@ -83,8 +83,13 @@ class StudioState:
         env_path: Path | None = None,
         auto_exit_grace_seconds: float = 0.0,
         shutdown_callback: Callable[[], None] | None = None,
+        demo_mode: bool = False,
+        demo_cleanup: Callable[[], None] | None = None,
     ) -> None:
         self.settings = settings
+        self.demo_mode: bool = bool(demo_mode)
+        self._demo_cleanup: Callable[[], None] | None = demo_cleanup
+        self.demo_qr_sessions: dict[str, dict[str, Any]] = {}
         self.env_path: Path = env_path if env_path is not None else Path(".env")
         self.settings.ensure_local_dirs()
         self.db_path: Path = self.settings.data_dir / "songs_profile.db"
@@ -171,6 +176,8 @@ class StudioState:
         force_reload: bool = False,
     ) -> tuple[Credential | None, str]:
         """Read credential from OS keyring with a 60s in-memory TTL for valid logins."""
+        if self.demo_mode:
+            return None, "隔离体验沙盒（不读取本机钥匙串）"
         store = self.make_store()
         backend = store.backend_description()
         now = time.monotonic()
@@ -202,6 +209,15 @@ class StudioState:
 
     def get_auth_summary(self, *, force_reload: bool = False) -> dict[str, Any]:
         """Return safe masked auth summary (NEVER raw cookies or musickey)."""
+        if self.demo_mode:
+            return {
+                "logged_in": True,
+                "demo_mode": True,
+                "musicid": 0,
+                "encrypt_uin_masked": "Demo-Sandbox",
+                "login_type_label": "体验沙盒",
+                "keyring_backend": "隔离演示沙盒（零真实凭证）",
+            }
         cred, backend = self.load_keyring_credential(force_reload=force_reload)
         auth_info: dict[str, Any] = {
             "logged_in": False,
@@ -221,7 +237,7 @@ class StudioState:
 
     def ensure_active_account(self, musicid: int) -> bool:
         """Archive/restore per-account playlist tables if the active `musicid` changed."""
-        if musicid <= 0:
+        if self.demo_mode or musicid <= 0:
             return False
         prev_id = self._last_musicid
         with SongCacheDB(self.db_path) as db:
@@ -352,6 +368,10 @@ class StudioState:
         await self.lifecycle.stop()
         await self.qr_auth.close_all()
         await self.close_client()
+        if self._demo_cleanup is not None:
+            cleanup = self._demo_cleanup
+            self._demo_cleanup = None
+            cleanup()
 
     async def run_cloud_read(
         self,

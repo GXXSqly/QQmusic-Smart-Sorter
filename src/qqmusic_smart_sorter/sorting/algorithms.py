@@ -193,14 +193,50 @@ def _two_opt_cycle(
 
 
 def _rotate_cycle_for_opening(order: list[int], sim_list: list[list[float]]) -> list[int]:
-    """Rotate a closed cycle so track #1 -> #2 opens on a smooth transition (deterministic)."""
+    """Rotate a closed cycle to open at a natural chapter boundary without splitting tight clusters.
+
+    All cyclic rotations share the exact same cyclic smoothness and min-seam; choosing a true
+    inter-cluster boundary (preferring the smoothest wrap-around `#N -> #1` bridge among genuine
+    boundaries) keeps every cohesive style cluster intact from top to bottom while ensuring both
+    track `#1 -> #2` and wrap-around `#N -> #1` feel smooth.
+    """
     n = len(order)
     if n <= 2:
         return order
-    best_k = max(
-        range(n),
-        key=lambda k: (sim_list[order[k]][order[(k + 1) % n]], -order[k]),
-    )
+
+    # incoming_edge[k] is the wrap-around seam (#N -> #1) if order[k] is placed at #1
+    incoming = [sim_list[order[(k - 1) % n]][order[k]] for k in range(n)]
+    e_min = min(incoming)
+    e_max = max(incoming)
+
+    best_k: int | None = None
+    if n >= 4 and (e_max - e_min) >= 0.08:
+        upper_cap = e_min + 0.65 * (e_max - e_min)
+        boundaries = [
+            k
+            for k in range(n)
+            if incoming[k] <= upper_cap
+            and incoming[k] + 0.08 <= min(incoming[(k - 1) % n], incoming[(k + 1) % n])
+        ]
+        if not boundaries:
+            boundaries = [
+                k
+                for k in range(n)
+                if incoming[k] <= upper_cap
+                and incoming[k] + 1e-6 < incoming[(k - 1) % n]
+                and incoming[k] + 1e-6 < incoming[(k + 1) % n]
+            ]
+        if boundaries:
+            best_k = max(
+                boundaries,
+                key=lambda k: (incoming[k], incoming[(k + 1) % n], -order[k]),
+            )
+
+    if best_k is None:
+        best_k = max(
+            range(n),
+            key=lambda k: (incoming[(k + 1) % n], -order[k]),
+        )
     if best_k == 0:
         return order
     return order[best_k:] + order[:best_k]
