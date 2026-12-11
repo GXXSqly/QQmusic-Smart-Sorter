@@ -28,6 +28,7 @@ from ..storage import PlaylistCatalogItem, PlaylistSnapshot, SnapshotManager, Sn
 from .models import (
     ApplySortOutcome,
     DiffPatrolResult,
+    EmbeddingBackfillOutcome,
     PlaylistDiffItem,
     TrackMeta,
     UndoSnapshotOutcome,
@@ -690,4 +691,100 @@ async def refresh_missing_version_profiles(
         message=summary_msg,
         changes=changes,
         version_breakdown=version_breakdown,
+    )
+
+
+async def refresh_missing_embeddings(
+    settings: Settings,
+    db: SongCacheDB,
+    *,
+    override_mode: AIProviderMode | None = None,
+    provider: FeatureProvider | None = None,
+    batch_size: int = 12,
+    on_progress: Callable[[int, int, str], None] | None = None,
+) -> EmbeddingBackfillOutcome:
+    """Fill missing semantic embedding vectors for cached AI profiles WITHOUT re-running LLM tagging."""
+    ai_provider = provider or create_provider(settings, override_mode=override_mode)
+    provider_key = ai_provider.cache_key
+    emb_model = ai_provider.embedding_model_name
+    if provider_key.startswith("native_only") or not emb_model:
+        raise ValueError("当前引擎未配置语义向量模型（无 API Key 原生模式或未设置 Embedding 模型），无法补全语义向量。")
+
+    targets = db.list_profiles_missing_embedding(provider_key)
+    total = len(targets)
+    if total == 0:
+        return EmbeddingBackfillOutcome(
+            ok=True,
+            provider_key=provider_key,
+            embedding_model=emb_model,
+            updated_count=0,
+            updated_song_ids=set(),
+            remaining_missing=0,
+            embedding_dim=0,
+            message="当前引擎下的已缓存曲目均已包含语义向量，无需补全。",
+        )
+
+    chunk_size = max(1, int(batch_size))
+    updated_ids: set[int] = set()
+    emb_dim = 0
+    processed = 0
+
+    for start in range(0, total, chunk_size):
+        chunk = targets[start : start + chunk_size]
+        end = start + len(chunk)
+        if on_progress is not None:
+            on_progress(
+                processed,
+                total,
+                f"正在为第 {start + 1}~{end} / {total} 首缓存曲目补全语义向量（不重跑大模型打标）...",
+            )
+        texts = [prof.embedding_input_text(nat) for prof, nat in chunk]
+        vectors = await ai_provider.embed_texts(texts)
+        if len(vectors) != len(chunk):
+            raise RuntimeError(
+                f"向量接口返回数量异常（期望 {len(chunk)} 条，实际 {len(vectors)} 条），已中止以避免残缺落盘。"
+            )
+
+        patched_profiles = []
+        for (prof, _nat), vec in zip(chunk, vectors, strict=True):
+            if not vec:
+                continue
+            emb_dim = len(vec)
+            patched_profiles.append(
+                prof.model_copy(
+                    update={
+                        "embedding": list(vec),
+                        "embedding_model": emb_model,
+                    }
+                )
+            )
+            updated_ids.add(prof.song_id)
+
+        if patched_profiles:
+            db.upsert_profiles(patched_profiles, provider_key)
+
+        processed = end
+        if on_progress is not None:
+            on_progress(
+                processed,
+                total,
+                f"已完成 {processed}/{total} 首（已实时保存至本地 SQLite）",
+            )
+
+    remaining = db.count_profiles_missing_embedding(provider_key)
+    dim_label = f"{emb_dim} 维" if emb_dim > 0 else ""
+    summary_msg = (
+        f"已成功为 {len(updated_ids)} 首曲目补全 {dim_label}语义向量（{emb_model}），下次打开歌单即刻生效！"
+        if updated_ids
+        else "向量接口未返回有效向量，请检查 API 额度或网络连通性。"
+    )
+    return EmbeddingBackfillOutcome(
+        ok=len(updated_ids) > 0 and remaining == 0,
+        provider_key=provider_key,
+        embedding_model=emb_model,
+        updated_count=len(updated_ids),
+        updated_song_ids=updated_ids,
+        remaining_missing=remaining,
+        embedding_dim=emb_dim,
+        message=summary_msg,
     )

@@ -158,6 +158,15 @@
 - **决策**：在 `src/qqmusic_smart_sorter/providers/gemini.py` 的 `embed_texts()` 中，对多文本批处理统一使用 `[types.Content(parts=[types.Part.from_text(text=t)]) for t in batch_texts]` 替代裸 `list[str]` 传参；若响应向量条数仍不等于批大小（发生意外折叠），自动降级逐条补全并记日志，纳入 `tests/test_session7.py` 回归护栏。
 - **依据**：实测多模态向量模型 `gemini-embedding-2` 接收裸 `list[str]` 时会将其视为单条多段输入并折叠为 1 条综合向量，进而导致上层因长度不匹配静默丢弃整批 768 维语义向量（回退为纯文本 TF-IDF）；显式包装 `types.Content` 后稳定返回逐首独立的 768 维真实向量。
 
+### ADR-025：Windows / macOS 免装 Python 一键包采用 PyInstaller `--onedir --windowed` + 分平台可写路径 + 首次零 Key 兜底
+- **日期 / 会话**：2026-12-11 / Session 8
+- **决策**：
+  1. 放弃 `--onefile`（每次冷启动解压 ~100MB 至 `%TEMP%` 耗时 5~12 秒且易触发杀软误报），统一采用 PyInstaller `--onedir --windowed`，内部构建名使用纯 ASCII `QQMusicSmartSorter`（规避 GitHub Actions 英文 Windows CP1252 编码问题），外层成品与图标重命名为中文 `QQ音乐智能理歌台.exe` / `QQ 音乐智能理歌台.app`，Release 压缩包保持 ASCII 命名（`QQMusicSmartSorter-v<ver>-Windows-x64.zip` / `macOS-arm64.dmg` + `.sha256`）避免 GitHub 下载链接丢失中文名；
+  2. 显式传入 `--copy-metadata keyring` 及分平台 `keyring.backends.{Windows,macOS}`，确保冻结态 `importlib.metadata.entry_points()` 完整发现系统钥匙串后端；
+  3. 通过 `runtime_paths.py` 分平台治理可写运行目录：macOS `.app` 强制落盘 `~/Library/Application Support/QQmusic-Smart-Sorter`（防 `/Applications` 只读崩溃且升级保留数据）；Windows 便携目录可写时就地保存、只读目录退回 `%LOCALAPPDATA%\QQmusic-Smart-Sorter`；源码模式维持 `Path.cwd()` 零破坏兼容；
+  4. 冻结态首次启动若无 `.env` 且未设任何 API Key 环境变量，自动默认进入 `native_only`（无 Key 原生模式），保证小白下载双击扫码即可直接排歌，随时可在网页右上角无缝切入 Gemini / OpenAI 兼容模型；同时提供仅补向量不重跑大模型打标的 `refresh_missing_embeddings`（CLI `--backfill-embeddings` + 网页一键按钮）。
+- **被否决方案**：① PyInstaller `--onefile` 单文件解压模式；② 在冻结 macOS `.app` 内直接写当前工作目录或 `.app/Contents/MacOS`（会触发只读权限崩溃）。
+
 ---
 
-*（后续新会话请按 `ADR-025`、`ADR-026`… 顺序在此追加新决策。）*
+*（后续新会话请按 `ADR-026`、`ADR-027`… 顺序在此追加新决策。）*

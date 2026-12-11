@@ -11,6 +11,7 @@ import {
   versionPillHtml,
 } from './api.js';
 import {
+  backfillMissingEmbeddings,
   backfillMissingVersions,
   debouncedLoadCache,
   deleteCachedSong,
@@ -856,6 +857,7 @@ Object.assign(window, {
   loadCacheLibrary,
   deleteCachedSong,
   backfillMissingVersions,
+  backfillMissingEmbeddings,
   openAuthModal,
   closeAuthModal,
   startQrLogin,

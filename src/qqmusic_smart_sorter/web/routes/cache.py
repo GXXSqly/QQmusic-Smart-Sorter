@@ -13,6 +13,7 @@ from ...services import (
     DEMO_PROVIDER_KEY,
     TrackMeta,
     compute_undo_restore_pairs,
+    refresh_missing_embeddings,
     refresh_missing_version_profiles,
     undo_snapshot_safe,
 )
@@ -65,6 +66,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 else str(db.db_path.resolve())
             )
             missing_ver_count = db.count_profiles_missing_version(default_provider_key)
+            missing_emb_count = db.count_profiles_missing_embedding(default_provider_key)
         return {
             "songs": songs,
             "stats": stats,
@@ -80,6 +82,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
             "db_path": resolved_db_path,
             "db_size_kb": round(size_bytes / 1024.0, 1),
             "missing_version_count": missing_ver_count,
+            "missing_embedding_count": missing_emb_count,
             "default_provider_key": default_provider_key or "",
         }
 
@@ -155,6 +158,77 @@ def build_cache_router(state: StudioState) -> APIRouter:
             "changed_count": len(outcome.changes),
             "changes": outcome.changes,
             "version_breakdown": outcome.version_breakdown,
+            "message": outcome.message,
+        }
+
+    @router.post("/api/cache/refresh_embeddings")
+    async def refresh_missing_cache_embeddings(
+        req: RefreshVersionsRequest | None = None,
+    ) -> dict[str, Any]:
+        if state.demo_mode:
+            return {
+                "ok": True,
+                "updated_count": 0,
+                "provider_key": DEMO_PROVIDER_KEY,
+                "remaining_missing": 0,
+                "embedding_dim": 768,
+                "message": "体验沙盒内置曲库已完整包含 768 维真实语义向量，无需补全。",
+            }
+        if state.version_backfill_lock.locked():
+            raise HTTPException(
+                status_code=409,
+                detail="已有缓存补全任务正在进行中，请等待当前进度完成。",
+            )
+
+        override_mode = req.provider if req is not None else None
+        prog = state.version_backfill_progress
+
+        def _on_progress(current: int, total: int, message: str) -> None:
+            prog.stage = "running"
+            prog.current = current
+            prog.total = total
+            prog.message = message
+
+        async with state.version_backfill_lock:
+            prog.running = True
+            prog.stage = "starting"
+            prog.current = 0
+            prog.total = 0
+            prog.message = "正在扫描缺少语义向量的缓存曲目..."
+            try:
+                with SongCacheDB(db_path) as db:
+                    outcome = await refresh_missing_embeddings(
+                        state.settings,
+                        db,
+                        override_mode=override_mode,
+                        on_progress=_on_progress,
+                    )
+                prog.stage = "done"
+                prog.current = outcome.updated_count
+                prog.total = outcome.updated_count
+                prog.message = outcome.message
+            except ValueError as exc:
+                prog.stage = "error"
+                prog.message = str(exc)
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            except Exception as exc:
+                prog.stage = "error"
+                prog.message = str(exc)
+                raise HTTPException(status_code=500, detail=str(exc)) from exc
+            finally:
+                prog.running = False
+
+        for dirid in list(state.loaded.keys()):
+            if any(t.song_id in outcome.updated_song_ids for t in state.loaded[dirid].tracks):
+                state.loaded.pop(dirid, None)
+
+        return {
+            "ok": outcome.ok,
+            "updated_count": outcome.updated_count,
+            "provider_key": outcome.provider_key,
+            "embedding_model": outcome.embedding_model,
+            "embedding_dim": outcome.embedding_dim,
+            "remaining_missing": outcome.remaining_missing,
             "message": outcome.message,
         }
 

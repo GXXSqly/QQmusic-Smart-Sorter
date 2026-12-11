@@ -19,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
 from ..config import Settings, get_settings
+from ..runtime_paths import get_asset_path, get_static_dir
 from ..services import create_demo_sandbox_workspace
 from .routes import (
     build_auth_router,
@@ -30,9 +31,9 @@ from .routes import (
 )
 from .state import StudioState
 
-STATIC_DIR = Path(__file__).parent / "static"
+STATIC_DIR = get_static_dir()
 STATIC_INDEX_PATH = STATIC_DIR / "index.html"
-APP_ICON_PATH = Path(__file__).resolve().parents[3] / "assets" / "app_icon.ico"
+APP_ICON_PATH = get_asset_path("assets", "app_icon.ico")
 
 
 def create_web_app(

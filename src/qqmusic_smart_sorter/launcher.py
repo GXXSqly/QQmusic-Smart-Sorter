@@ -33,7 +33,9 @@ logger = logging.getLogger(__name__)
 
 
 def _default_runtime_file() -> Path:
-    return Path("data") / "studio_runtime.json"
+    from .runtime_paths import default_data_dir
+
+    return default_data_dir() / "studio_runtime.json"
 
 
 def _is_port_occupied_fast(port: int) -> bool:

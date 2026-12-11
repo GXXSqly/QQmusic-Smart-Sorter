@@ -24,6 +24,7 @@ from qqmusic_api import (
 from ..auth import KeyringCredentialStore, summarize_credential
 from ..config import Settings
 from ..qqmusic import SafeQQMusicClient
+from ..runtime_paths import get_env_file_path
 from ..services import LoadedPlaylistContext, WebQRAuthManager
 from ..storage import PlaylistCatalogItem, SongCacheDB
 from .lifecycle import StudioLifecycleManager
@@ -90,7 +91,7 @@ class StudioState:
         self.demo_mode: bool = bool(demo_mode)
         self._demo_cleanup: Callable[[], None] | None = demo_cleanup
         self.demo_qr_sessions: dict[str, dict[str, Any]] = {}
-        self.env_path: Path = env_path if env_path is not None else Path(".env")
+        self.env_path: Path = env_path if env_path is not None else get_env_file_path()
         self.settings.ensure_local_dirs()
         self.db_path: Path = self.settings.data_dir / "songs_profile.db"
         self.loaded: dict[int, LoadedPlaylistContext] = {}

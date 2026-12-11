@@ -263,6 +263,24 @@
             </div>
           </div>
         </div>
+
+        <div id="cacheEmbBanner" class="cache-upgrade-banner" style="margin-top:8px;">
+          <div class="cache-upgrade-row">
+            <div id="cacheEmbText">检测到部分缓存曲目缺少语义向量。</div>
+            <button id="cacheEmbBtn" class="btn sm soft-gold" type="button" onclick="backfillMissingEmbeddings()">
+              ✨ 一键补全 768 维向量
+            </button>
+          </div>
+          <div id="cacheEmbProgressWrap" class="cache-progress-wrap">
+            <div class="cache-progress-meta">
+              <span id="cacheEmbProgressText">准备开始...</span>
+              <span id="cacheEmbPercent">0%</span>
+            </div>
+            <div class="cache-progress-track">
+              <div id="cacheEmbBarFill" class="cache-progress-fill"></div>
+            </div>
+          </div>
+        </div>
       </div>
 
       <div class="card table-card">

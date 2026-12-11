@@ -464,6 +464,50 @@ class SongCacheDB:
                 count += 1
         return count
 
+    def list_profiles_missing_embedding(
+        self, provider_key: str
+    ) -> list[tuple[SongMusicProfile, SongNativeFeatures | None]]:
+        """Return cached AI profiles under `provider_key` that lack semantic embedding vectors."""
+        if provider_key.startswith("native_only"):
+            return []
+        rows = self._conn.execute(
+            """
+            SELECT p.payload_json, n.payload_json
+            FROM songs_profile AS p
+            LEFT JOIN songs_native AS n ON n.song_id = p.song_id
+            WHERE p.provider_key = ?
+            ORDER BY p.updated_at ASC
+            """,
+            (provider_key,),
+        ).fetchall()
+        missing: list[tuple[SongMusicProfile, SongNativeFeatures | None]] = []
+        for pjson, njson in rows:
+            prof = SongMusicProfile.model_validate_json(pjson)
+            if not prof.embedding:
+                native = SongNativeFeatures.model_validate_json(njson) if njson else None
+                missing.append((prof, native))
+        return missing
+
+    def count_profiles_missing_embedding(self, provider_key: str | None = None) -> int:
+        """Count cached AI profiles missing semantic embedding vectors."""
+        if provider_key is not None:
+            if provider_key.startswith("native_only"):
+                return 0
+            rows = self._conn.execute(
+                "SELECT payload_json FROM songs_profile WHERE provider_key = ?",
+                (provider_key,),
+            ).fetchall()
+        else:
+            rows = self._conn.execute(
+                "SELECT payload_json FROM songs_profile WHERE provider_key NOT LIKE 'native_only%'"
+            ).fetchall()
+        count = 0
+        for (pjson,) in rows:
+            prof = SongMusicProfile.model_validate_json(pjson)
+            if not prof.embedding:
+                count += 1
+        return count
+
     def delete_song_cache(self, song_id: int) -> bool:
         """Delete both native signals and AI profiles for one song so it can be re-analyzed."""
         cur1 = self._conn.execute("DELETE FROM songs_native WHERE song_id = ?", (song_id,))

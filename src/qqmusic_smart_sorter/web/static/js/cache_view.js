@@ -76,6 +76,18 @@ export async function loadCacheLibrary() {
       }
     }
 
+    const embBanner = document.getElementById('cacheEmbBanner');
+    const missingEmbCnt = Number(data.missing_embedding_count || 0);
+    if (embBanner) {
+      if (missingEmbCnt > 0 && !state.demoMode && data.default_provider_key && !data.default_provider_key.startsWith('native_only')) {
+        embBanner.style.display = 'flex';
+        document.getElementById('cacheEmbText').innerHTML =
+          `检测到 <strong>${missingEmbCnt} 首</strong> 缓存曲目缺少真实语义向量（Embedding，排序时仅回退至词频匹配）。点右侧一键极速补全（<strong>仅补向量、不重跑大模型打标</strong>，耗时数秒且费用极低）。`;
+      } else {
+        embBanner.style.display = 'none';
+      }
+    }
+
     if (!data.songs.length) {
       const emptyText = data.scope === 'account' && Number(data.account_song_count || 0) === 0
         ? '当前账号尚无已打开或已整理的歌单曲目缓存；点左侧任意歌单加载后会自动归属统计，也可切换到「全部本机缓存」查看共享曲库。'
@@ -160,6 +172,56 @@ export async function backfillMissingVersions() {
     showToast(res.message || '增量补全完成！');
     await loadCacheLibrary();
     renderBackfillResultModal(res);
+  } catch (err) {
+    showToast(err.message, true);
+  } finally {
+    clearInterval(pollTimer);
+    btn.disabled = false;
+    btn.textContent = oldLabel;
+    if (progressWrap) progressWrap.style.display = 'none';
+  }
+}
+
+export async function backfillMissingEmbeddings() {
+  const btn = document.getElementById('cacheEmbBtn');
+  const progressWrap = document.getElementById('cacheEmbProgressWrap');
+  const progressText = document.getElementById('cacheEmbProgressText');
+  const progressPct = document.getElementById('cacheEmbPercent');
+  const barFill = document.getElementById('cacheEmbBarFill');
+  if (!btn) return;
+
+  btn.disabled = true;
+  const oldLabel = btn.textContent;
+  btn.textContent = '补全向量中...';
+  if (progressWrap) progressWrap.style.display = 'flex';
+  if (progressText) progressText.textContent = '正在扫描缺少语义向量的缓存曲目...';
+  if (progressPct) progressPct.textContent = '0%';
+  if (barFill) barFill.style.width = '4%';
+
+  const pollTimer = setInterval(async () => {
+    try {
+      const p = await api('/api/cache/refresh_versions/progress');
+      const pct = Math.max(4, Number(p.percent || 0));
+      if (progressText && p.message) progressText.textContent = p.message;
+      if (progressPct) {
+        progressPct.textContent = p.total > 0 ? `${p.current}/${p.total} (${p.percent}%)` : `${p.percent}%`;
+      }
+      if (barFill) barFill.style.width = `${pct}%`;
+    } catch (_) {
+      // Ignore transient poll errors while main request runs
+    }
+  }, 400);
+
+  try {
+    const res = await api('/api/cache/refresh_embeddings', {
+      method: 'POST',
+      body: JSON.stringify({}),
+    });
+    if (barFill) barFill.style.width = '100%';
+    if (progressPct) progressPct.textContent = '100%';
+    if (progressText) progressText.textContent = res.message || '语义向量补全完成！';
+    showToast(res.message || '语义向量补全完成！');
+    await loadCacheLibrary();
   } catch (err) {
     showToast(err.message, true);
   } finally {

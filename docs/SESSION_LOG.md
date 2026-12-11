@@ -77,4 +77,14 @@
 - **重拍全场景零隐私截图、首屏动图与“透明扫码安全原理”版 `README.md`**：
   - 通过无头 Edge CDP 直接从新版纯国语 `qmss ui --demo` 重拍全套 9 张高清无裁切截图（含完整未截断版 `studio-sort-proof.png` 长图与 12 首真实 OST 曲表 `studio-ost-table.png`）与 18.4 秒 / 3.06 MB 首屏高清演示动图 `docs/images/studio-demo.gif`，全部人工检视通过；
   - 重构 `README.md`：首屏 18 秒演示动图 + `qmss ui --demo` 试玩引导 + 新增直白的 **「🔐 为什么在本机扫码登录是安全的？（原理全公开）」** 架构流向图与 4 条可源码自查保证 + 12 首纯国语真实 OST 涌现聚类实证表 + 完整展开版实证对比长图 + 3×2 全流程场景画廊；
-  - 最终本地自检：**`pytest` 53/53 全绿**、`ruff check` 0 告警、`scripts/audit_privacy.py` 0 泄露；经用户亲测确认后完成本地提交并推送至私有仓库 `GXXSqly/QQmusic-Smart-Sorter`。
+  - 最终本地自检：**`pytest` 53/53 全绿**、`ruff check` 0 告警、`scripts/audit_privacy.py` 0 泄露；经用户亲测确认后完成本地提交并推送至私有仓库 `GXXSqly/QQmusic-Smart-Sorter`（并补修 `test_session7.py` 在 CI 彩色终端下的 ANSI 转义剥离，CI run `#48768009179` 3/3 全绿）。
+
+### Session 8（2026-12-11）— 缺失语义向量一键补刷 + Windows / macOS 免装 Python 一键打包
+- **缺失语义向量一键极速补刷**：
+  - 排查用户本机 SQLite 缓存发现早期受 `gemini-embedding-2` 批折叠缺陷影响，大部分旧缓存仅落盘画像文本而缺少 768 维向量；
+  - 新增 `storage/cache.py` 缺失向量查询、`services/playlist_service.py:refresh_missing_embeddings()`（仅调用 `embed_texts` 补填 `embedding` 与 `embedding_model`，绝不重跑 LLM 打标）、CLI `qmss cache --backfill-embeddings` 以及网页「已缓存库」`POST /api/cache/refresh_embeddings` 与一键补全横幅/进度条。
+- **Windows / macOS 免装 Python 独立一键打包架构（`ADR-025`）**：
+  - 新增 `runtime_paths.py`（统一处理 PyInstaller `_MEIPASS` 只读资产与分平台可写运行目录：macOS 走 `~/Library/Application Support/QQmusic-Smart-Sorter`，Windows 便携目录可写就地保存、只读退回 `%LOCALAPPDATA%`）与零黑框入口 `desktop_entry.py`（`freeze_support()` + 首次无 `.env`/无 Key 自动默认 `native_only` 原生模式）；
+  - 新增 `scripts/pyinstaller_entry.py`、`scripts/build_release_bundle.py`（`--onedir --windowed`、`--copy-metadata keyring`、内置实机 `--smoke-test`、Windows 输出便携文件夹 + `零账号体验演示.bat` + `.zip`/`.sha256`、macOS 输出 `.app` + `Applications` 替身 + `零账号体验演示.command` + `.dmg`/`.sha256`）及 `.github/workflows/release-package.yml`；
+  - 本机实打产出 Windows 免装便携包 `dist/QQMusicSmartSorter-v0.1.0-alpha.0-Windows-x64.zip`（82.5 MB），冻结 `.exe` `--demo` 冒烟与全新空白目录正式态（1.30s 冷启动、无 Key 默认态、系统凭据管理器挂载、数据路径隔离）全部通过；
+  - 新增 `tests/test_session8_packaging.py`，全量自检 `pytest` **58/58 全绿**、`ruff` 0 告警、`audit_privacy.py` 0 泄露；经用户 Windows 真机验收确认后提交推送至 `origin/main` 并触发云端 `release-package.yml` 构建 macOS `.dmg`。

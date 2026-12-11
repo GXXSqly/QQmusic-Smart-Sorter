@@ -8,6 +8,8 @@ from pathlib import Path
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .runtime_paths import default_data_dir, default_snapshot_dir, get_env_file_path
+
 
 class AIProviderMode(StrEnum):
     """Supported feature-extraction backends."""
@@ -69,9 +71,9 @@ class Settings(BaseSettings):
     request_delay_min: float = Field(default=0.35, ge=0.0, alias="QMSS_REQUEST_DELAY_MIN")
     request_delay_max: float = Field(default=0.80, ge=0.0, alias="QMSS_REQUEST_DELAY_MAX")
 
-    # Local storage paths (gitignored)
-    data_dir: Path = Field(default=Path("data"), alias="QMSS_DATA_DIR")
-    snapshot_dir: Path = Field(default=Path("snapshots"), alias="QMSS_SNAPSHOT_DIR")
+    # Local storage paths (gitignored; frozen-bundle aware)
+    data_dir: Path = Field(default_factory=default_data_dir, alias="QMSS_DATA_DIR")
+    snapshot_dir: Path = Field(default_factory=default_snapshot_dir, alias="QMSS_SNAPSHOT_DIR")
 
     # Keyring service identifiers
     keyring_service_name: str = "qqmusic-smart-sorter"
@@ -96,5 +98,5 @@ class Settings(BaseSettings):
 
 
 def get_settings() -> Settings:
-    """Load and return current settings."""
-    return Settings()
+    """Load and return current settings (honoring frozen runtime `.env` path)."""
+    return Settings(_env_file=get_env_file_path())

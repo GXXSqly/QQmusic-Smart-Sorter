@@ -200,6 +200,20 @@ class VersionBackfillOutcome:
     version_breakdown: dict[str, int] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class EmbeddingBackfillOutcome:
+    """Outcome of incrementally filling missing semantic embedding vectors without re-running LLM profiling."""
+
+    ok: bool
+    provider_key: str
+    embedding_model: str
+    updated_count: int
+    updated_song_ids: set[int]
+    remaining_missing: int
+    embedding_dim: int
+    message: str
+
+
 def compute_baseline_diff(
     song_ids: Sequence[int],
     anchor_ids: Sequence[int] | None,

@@ -30,6 +30,7 @@ from ..config import AIProviderMode, Settings
 from ..providers import NativeOnlyProvider, SongMusicProfile, SongNativeFeatures
 from ..providers.native import build_native_profile
 from ..qqmusic import FAVORITES_DIRID
+from ..runtime_paths import get_demo_ost_data_path
 from ..storage import PlaylistSnapshot, SnapshotManager, SnapshotSongEntry, SongCacheDB
 from .models import TrackMeta
 
@@ -38,7 +39,7 @@ DEMO_HERO_DIRID = 9001
 DEMO_MIX_DIRID = 9002
 DEMO_NEW_SONGS_DIRID = 9003
 DEMO_FAVORITES_DIRID = FAVORITES_DIRID
-DEMO_OST_DATA_PATH = Path(__file__).with_name("demo_ost_real_data.json")
+DEMO_OST_DATA_PATH = get_demo_ost_data_path()
 
 
 @dataclass(frozen=True)

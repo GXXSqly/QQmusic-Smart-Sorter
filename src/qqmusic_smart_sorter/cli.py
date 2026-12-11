@@ -400,17 +400,22 @@ def cache(
         "--backfill-versions",
         help="Incrementally refresh legacy cached AI profiles that are missing `detected_version`.",
     ),
+    backfill_embeddings: bool = typer.Option(
+        False,
+        "--backfill-embeddings",
+        help="Incrementally fill missing semantic embedding vectors for cached AI profiles without re-running LLM tagging.",
+    ),
     provider: Annotated[
         AIProviderMode | None,
         typer.Option(
             "--provider",
             "-p",
-            help="Optional AI provider override when using `--backfill-versions`.",
+            help="Optional AI provider override when using `--backfill-versions` or `--backfill-embeddings`.",
         ),
     ] = None,
 ) -> None:
     """Inspect all songs currently cached in local SQLite (`data/songs_profile.db`)."""
-    from .services import refresh_missing_version_profiles
+    from .services import refresh_missing_embeddings, refresh_missing_version_profiles
     from .storage import SongCacheDB
 
     settings = get_settings()
@@ -468,12 +473,51 @@ def cache(
             console.print(f"[bold red]增量补全版本识别失败：[/bold red]{exc}")
             raise typer.Exit(code=1) from exc
 
+    if backfill_embeddings:
+        from rich.progress import BarColumn, Progress, SpinnerColumn, TaskProgressColumn, TextColumn
+
+        try:
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                TaskProgressColumn(),
+                console=console,
+                transient=True,
+            ) as progress:
+                task_id: int | None = None
+
+                def _on_emb_progress(current: int, total: int, message: str) -> None:
+                    nonlocal task_id
+                    if task_id is None and total > 0:
+                        task_id = progress.add_task(message, total=total)
+                    if task_id is not None:
+                        progress.update(task_id, completed=current, description=message)
+
+                with SongCacheDB(db_path) as db:
+                    emb_outcome = asyncio.run(
+                        refresh_missing_embeddings(
+                            settings,
+                            db,
+                            override_mode=provider,
+                            on_progress=_on_emb_progress,
+                        )
+                    )
+            if emb_outcome.updated_count == 0:
+                console.print(f"[green]{emb_outcome.message}[/green]")
+            else:
+                console.print(f"[bold green]✅ {emb_outcome.message}[/bold green]")
+        except Exception as exc:
+            console.print(f"[bold red]增量补全语义向量失败：[/bold red]{exc}")
+            raise typer.Exit(code=1) from exc
+
     with SongCacheDB(db_path) as db:
         items = db.list_cached_songs(search=search, version_filter=version, limit=limit)
         stats = db.stats()
         size_kb = db.db_size_bytes() / 1024.0
         resolved_db_path = db.db_path.resolve()
         missing_ver_cnt = db.count_profiles_missing_version()
+        missing_emb_cnt = db.count_profiles_missing_embedding()
 
     table = Table(
         title=f"本地 SQLite 已缓存歌曲库（共 {stats['native_songs']} 首 · 显示 {len(items)} 首）",
@@ -512,6 +556,11 @@ def cache(
         console.print(
             f"[yellow]提示：检测到 {missing_ver_cnt} 条旧缓存缺少 AI 细粒度版本识别，"
             "可运行 `qmss cache --backfill-versions` 一键按需补全。[/yellow]"
+        )
+    if missing_emb_cnt > 0:
+        console.print(
+            f"[yellow]提示：检测到 {missing_emb_cnt} 条旧缓存缺少语义向量（Embedding），"
+            "可运行 `qmss cache --backfill-embeddings` 一键极速补全（不重跑大模型打标）。[/yellow]"
         )
 
 
