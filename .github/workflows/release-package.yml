@@ -29,6 +29,9 @@ jobs:
           pip install -e ".[all,packaging]"
 
       - name: Build Windows portable bundle & run smoke test
+        env:
+          PYTHONUTF8: "1"
+          PYTHONIOENCODING: "utf-8"
         run: python scripts/build_release_bundle.py --smoke-test
 
       - name: Upload Windows release artifact
