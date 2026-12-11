@@ -6,6 +6,7 @@ Content wrapping regression guard, and strict filesystem/keyring isolation.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -229,7 +230,9 @@ async def test_gemini_embed_texts_wraps_content_items_and_falls_back_if_collapse
 
 
 def test_cli_ui_help_exposes_demo_flag() -> None:
-    runner = CliRunner()
+    ansi_re = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+    runner = CliRunner(env={"NO_COLOR": "1", "TERM": "dumb", "COLUMNS": "140"})
     res = runner.invoke(cli_app, ["ui", "--help"])
     assert res.exit_code == 0
-    assert "--demo" in res.output
+    clean_output = ansi_re.sub("", res.output)
+    assert "--demo" in clean_output
