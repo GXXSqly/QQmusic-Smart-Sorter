@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 📖 使用文档与扫码安全原理
+    url: https://github.com/GXXSqly/QQmusic-Smart-Sorter#why-qr-is-safe
+    about: 了解本机 127.0.0.1 直连、钥匙串存储与四道安全锁原理
+  - name: 🤝 贡献指南 (CONTRIBUTING)
+    url: https://github.com/GXXSqly/QQmusic-Smart-Sorter/blob/main/CONTRIBUTING.md
+    about: 查看代码架构、红线规范与本地开发自测指南

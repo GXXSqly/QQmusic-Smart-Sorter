@@ -1,0 +1,26 @@
+name: 💡 功能建议 / 排序体验优化
+description: 提出新听歌模式、交互改进或兼容需求
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        欢迎提出任何能让整理歌单更顺手的点子！
+        *注：本项目仅聚焦个人自建歌单的元数据分析、排序与云端同步，不接受音频下载/VIP 破解类需求。*
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: 你遇到的痛点或听歌场景
+      description: 描述在什么场景下现有功能还不够顺手。
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: 你期望的效果或方案
+      description: 你希望软件怎么表现？如果有界面或排序逻辑想法也欢迎一并说明。
+    validations:
+      required: true

@@ -8,12 +8,15 @@
 
 AI 只做音乐理解与画像，确定性数学算法完成全局曲序编排 — **100% 不丢歌、不重复、零幻觉**，原地无损写回云端，手机与电脑官方 QQ 音乐 App 同步生效（配合官方 Automix 听感倍增）
 
-[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-0e5a44.svg)](LICENSE)
+[![Download: Windows & macOS](https://img.shields.io/badge/Download-Windows%20%7C%20macOS%20%E5%85%8D%E8%A3%85%E4%B8%80%E9%94%AE%E5%8C%85-0e5a44.svg)](https://github.com/GXXSqly/QQmusic-Smart-Sorter/releases/latest)
+[![License: GPL v3](https://img.shields.io/badge/License-GPLv3-157d5e.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-3776ab.svg)](pyproject.toml)
 [![Platform: Windows & macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-b54522.svg)](#quick-start)
-[![Local-First](https://img.shields.io/badge/Local--First-127.0.0.1%20Only-157d5e.svg)](#why-qr-is-safe)
+[![Local-First](https://img.shields.io/badge/Local--First-127.0.0.1%20Only-52635c.svg)](#why-qr-is-safe)
 
-[🎬 18 秒实机演示](#demo-preview) · [🎮 10 秒零账号试玩](#offline-demo) · [🔐 扫码为什么安全](#why-qr-is-safe) · [🧪 纯国语爆剧实证](#algorithm-proof) · [📸 全流程界面画廊](#ui-gallery) · [🚀 快速上手](#quick-start)
+**简体中文** | [English](README_EN.md)
+
+[⬇️ 免装一键包下载](#quick-start) · [🎬 18 秒演示](#demo-preview) · [🔐 扫码为什么安全](#why-qr-is-safe) · [🧪 纯国语爆剧实证](#algorithm-proof) · [📸 全流程画廊](#ui-gallery) · [🎮 零账号试玩](#offline-demo)
 
 </div>
 
@@ -33,8 +36,10 @@ QQ 音乐官方 App 仅支持按添加时间、歌名、歌手静态排序；高
 
 <a id="offline-demo"></a>
 
-> 🎮 **先亲手验一验排序效果与手感？一条命令在本地零账号离线试玩：**
+> 🎮 **不想先登账号？免装包自带一键离线沙盒，源码用户一条命令也可 10 秒零风险亲手试玩：**
 > ```bash
+> # 免装一键包：Windows 直接双击「零账号体验演示.bat」 / macOS 运行 .app 内的 --demo
+> # 源码安装用户：
 > qmss ui --demo
 > ```
 > **0 QQ 音乐账号 · 0 API Key · 0 联网** —— 内置 4 个零隐私公开示例歌单（主打 **「国语爆剧金曲 · 经典 OST 混搭」**，100% 由真实 QQ 音乐公开曲库与 Gemini 768 维向量实跑生成；另含「深夜自驾 · 华语欧美混搭」「周末微醺 · 华语精选（含 +2 首新歌待插空）」「我喜欢」），所有操作运行在独立临时沙盒目录，退出自动清理，绝不触碰你的真实账号或任何本地配置。
@@ -201,87 +206,78 @@ flowchart LR
 
 <a id="quick-start"></a>
 
-## 🚀 3 分钟快速上手（Windows + macOS）
+## 🚀 快速上手（免装 Python 一键包 / 源码两种方式）
 
-> 面向个人桌面听歌用户聚焦 **Windows** 与 **macOS**（需要 **Python 3.11+**）。
+> 面向个人桌面听歌用户聚焦 **Windows** 与 **macOS**，两种安装方式均已真机实测通过。
 
-### 第 1 步：克隆并安装依赖
+### 方式一（推荐 · 小白 30 秒即用）：Windows / macOS 免装 Python 一键包
 
-推荐使用极速包管理器 [`uv`](https://docs.astral.sh/uv/)（也可展开使用标准 `pip`）：
+无需安装 Python、无需敲复杂命令，前往 [**GitHub Releases 最新版下载页**](https://github.com/GXXSqly/QQmusic-Smart-Sorter/releases/latest) 下载对应安装包即可（首次未配置 API Key 时自动默认进入 **「无 Key 原生模式」**，扫码即用）：
 
+#### 🪟 Windows x64 绿色便携版（`.zip`）
+1. 下载 `QQMusicSmartSorter-v*-Windows-x64.zip` 并解压到任意文件夹（绿色便携、不写注册表）；
+2. **先体验零账号沙盒**：双击 **`零账号体验演示.bat`**；
+3. **整理自己的真实歌单**：双击水晶磁带图标的 **`QQ音乐智能理歌台.exe`**（无黑框，1 秒自动打开浏览器，关闭全部标签页约 14 秒自动退出）；
+   - *提示：开源软件未购买商业代码签名，若 Windows SmartScreen 首次弹窗提示“未知发布者”，点 **「更多信息 → 仍要运行」** 即可；*
+   - *数据位置：默认便携保存在解压目录的 `data/` 与 `snapshots/`（放只读系统目录时自动改存 `%LOCALAPPDATA%\QQmusic-Smart-Sorter`）。*
+
+#### 🍎 macOS Apple Silicon 免装版（`.dmg`）
+1. 下载 `QQMusicSmartSorter-v*-macOS-arm64.dmg` 并双击挂载，将 **`QQ 音乐智能理歌台.app`** 拖入右侧 **`Applications`（应用程序）**；
+2. 免费开源版未购买苹果商业开发者签名，首次打开前请在「终端」执行一次解除隔离标记（只需执行这一次）：
+   ```bash
+   xattr -cr "/Applications/QQ 音乐智能理歌台.app"
+   ```
+3. 随后直接双击「应用程序」里的 **`QQ 音乐智能理歌台.app`** 即可无黑框秒开（首次存取登录态时在系统钥匙串弹窗点 **「始终允许」** 即可）；
+   - *想先体验零账号离线沙盒？在终端运行：`"/Applications/QQ 音乐智能理歌台.app/Contents/MacOS/QQMusicSmartSorter" --demo`*
+   - *数据位置：配置、SQLite 缓存与快照安全保存在 `~/Library/Application Support/QQmusic-Smart-Sorter`，后续覆盖升级 `.app` 绝不丢数据。*
+
+---
+
+### 可选升级：在网页右上角 `⚙` 选择适合你的 AI 引擎
+
+免装包首次打开即默认可用「无 Key 原生模式」；如果你希望解锁更细腻的乐风理解与 8 类版本识别，点网页右上角 **⚙** 即可可视化切换：
+
+| 方案 | 费用 / 门槛 | 适用人群 | 配置方式 |
+| :--- | :--- | :--- | :--- |
+| **路径 A：零 API Key 原生模式** (`native_only`) | **0 费用 / 零配置** | 零门槛即开即用（一键包首次默认） | 无需任何 Key，基于 QQ 音乐官方流派 / 标签 / BPM / 相似曲图谱直接排序 |
+| **路径 B：BYOK · Gemini 主力**（推荐） | 极省（SQLite 永久缓存，百首歌不到 0.1 美元） | 追求极致听感细腻度与 8 类版本识别 | 在 [Google AI Studio](https://aistudio.google.com/apikey) 申请 `GEMINI_API_KEY`（默认 `gemini-4-neon` + `gemini-embedding-2`；亦支持 Vertex AI） |
+| **路径 C：BYOK · OpenAI 兼容 / 本地模型** | 自由选择 | 已有 DeepSeek / OpenAI / Qwen / Ollama / 本地模型 | 在网页设置填入 `Base URL`、模型名与 Key（本地模型可留空 Key） |
+
+---
+
+### 方式二（开发者 / 命令行进阶）：从源码安装运行（Python 3.11+）
+
+<details>
+<summary>展开查看源码安装（uv / pip）、本地快捷方式与自构建一键包命令</summary>
+
+#### 1. 克隆并安装依赖（推荐 [`uv`](https://docs.astral.sh/uv/)，也可用标准 `pip`）
 ```bash
 git clone https://github.com/GXXSqly/QQmusic-Smart-Sorter.git
 cd QQmusic-Smart-Sorter
-```
 
-**Windows (PowerShell)：**
-```powershell
+# Windows (PowerShell)
 uv venv .venv --python 3.12
 uv pip install --python .\.venv\Scripts\python.exe -e ".[all]"
-```
 
-**macOS (Terminal)：**
-```bash
+# macOS (Terminal)
 uv venv .venv --python 3.12
 uv pip install --python ./.venv/bin/python -e ".[all]"
 ```
 
-<details>
-<summary>使用标准 pip 安装（不装 uv）</summary>
+*(不用 `uv` 时可用标准 `python -m venv .venv` + `pip install -e ".[all]"`；国内网络可加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。)*
 
+#### 2. 启动工作台或离线沙盒
 ```bash
-# Windows
-python -m venv .venv
-.\.venv\Scripts\pip.exe install -e ".[all]"
-
-# macOS
-python3 -m venv .venv
-./.venv/bin/pip install -e ".[all]"
+qmss ui --demo             # 启动零账号、零 API Key 离线体验沙盒
+qmss ui                    # 启动本地 Web Studio (http://127.0.0.1:8799)
+qmss ui --app --auto-exit  # 可选独立无地址栏窗口 + 关窗 14 秒自动退出
 ```
+
+- **Windows 零闪窗快捷方式**：双击根目录 `启动歌单整理.bat` / `启动歌单整理.vbs`，或运行 `.\.venv\Scripts\python.exe scripts\build_macos_app.py --windows-shortcut "$env:USERPROFILE\Desktop\QQ 音乐智能理歌台.lnk"`；
+- **macOS 本地脚本启动**：`chmod +x 启动歌单整理.command` 后双击，或运行 `./.venv/bin/python scripts/build_macos_app.py`；
+- **本地自打包 Windows `.zip` / macOS `.dmg`**：安装 `pip install -e ".[all,packaging]"` 后运行 `python scripts/build_release_bundle.py --smoke-test`。
+
 </details>
-
-### 第 2 步（推荐）：10 秒零账号试玩沙盒
-
-不用登录 QQ 音乐，也不用配置任何 API Key，直接启动内置离线演示沙盒亲手体验完整功能：
-
-```bash
-# Windows
-.\.venv\Scripts\qmss.exe ui --demo
-
-# macOS
-./.venv/bin/qmss ui --demo
-```
-
-### 第 3 步：选择适合你的 AI 引擎（可在网页右上角可视化配置）
-
-| 方案 | 费用 / 门槛 | 适用人群 | 配置方式 |
-| :--- | :--- | :--- | :--- |
-| **路径 A：零 API Key 原生模式** (`native_only`) | **0 费用 / 零配置** | 零门槛即开即用 | 直接启动，点网页右上角 **⚙ AI 引擎** 选「无 API Key 原生模式」，基于官方流派/标签/BPM/图谱排序 |
-| **路径 B：BYOK · Gemini 主力**（推荐） | 极省（SQLite 永久缓存，百首歌不到 0.1 美元） | 追求极致听感细腻度与 8 类版本识别 | 在 [Google AI Studio](https://aistudio.google.com/apikey) 申请 `GEMINI_API_KEY`（默认 `gemini-4-neon` + `gemini-embedding-2`；亦支持 Vertex AI） |
-| **路径 C：BYOK · OpenAI 兼容 / 本地模型** | 自由选择 | 已有 DeepSeek / OpenAI / Qwen / Ollama / 本地模型 | 在网页设置填入 `Base URL`、模型名与 Key（本地模型可留空 Key） |
-
-### 第 4 步：启动本地 Web Studio 整理自己的真歌单
-
-启动后自动在系统默认浏览器打开 **`http://127.0.0.1:8799`**（端口占用时自动顺延），点右上角 **扫码登录**（微信 / QQ / App）即可自动拉取全部自建歌单：
-
-- **Windows（0 闪窗双击启动）**：
-  - 直接双击根目录 **`启动歌单整理.bat`**（或零闪烁 **`启动歌单整理.vbs`**）；
-  - 一键在桌面创建带水晶磁带图标的 0ms 无黑框快捷方式：
-    ```powershell
-    .\.venv\Scripts\python.exe scripts\build_macos_app.py --win-shortcut
-    ```
-- **macOS（双击启动 / 原生 `.app` 应用）**：
-  - 首次赋权后双击 **`启动歌单整理.command`**：`chmod +x 启动歌单整理.command`；
-  - 或一键生成带水晶磁带图标的零终端原生 macOS `.app` 应用包（可拖进「应用程序」或程序坞）：
-    ```bash
-    ./.venv/bin/python scripts/build_macos_app.py
-    ```
-- **命令行启动**：
-  ```bash
-  qmss ui                    # 启动本地 Web Studio (http://127.0.0.1:8799)
-  qmss ui --demo             # 启动零账号、零 API Key 离线体验沙盒
-  qmss ui --app --auto-exit  # 可选独立无地址栏窗口 + 关窗 14 秒自动退出
-  ```
 
 ---
 
@@ -302,6 +298,7 @@ qmss sort dir:53 --mode smooth_flow         # 安全预演 (--dry-run)，支持 
 qmss sort dir:53 --mode smooth_flow --apply # 经过 4 道安全锁校验 + 自动快照后原地同步云端
 qmss diff                                   # 时间戳指纹秒筛巡检所有已整理歌单的新增/删除变化
 qmss cache --backfill-versions              # 查看本地 SQLite 曲库 / 按需增量补全旧缓存版本识别
+qmss cache --backfill-embeddings            # 仅补全旧缓存缺失的 768 维语义向量（不重跑大模型打标）
 qmss snapshots                              # 查看历史备份快照列表
 qmss undo <snapshot_id> --apply             # 一键无损还原云端歌单顺序（支持 --allow-diff）
 ```
@@ -323,7 +320,7 @@ qmss undo <snapshot_id> --apply             # 一键无损还原云端歌单顺�
 
 - [x] **Phase 0 ~ Phase 2.8**：协议验真、SQLite 跨歌单永久缓存、三合一 BYOK 引擎、7 种确定性模式 + 闭环衔接、暖燕麦本地 Web Studio、网页端内置扫码 & 设置弹窗、WebSocket 休眠保活 & 0.8s 零黑框启动、「我喜欢」全保护支持。
 - [x] **Phase 2.9（非循环排序实证对比）**：废除说教式「歌单体检」，升级为 6 项独立外部客观指标 + 排前最跳戏 Top 3 案例前后对比 + 0 存在感跨专辑同名提醒。
-- [x] **Phase 3（开源发布与展示升级）**：双平台（Windows + macOS）文档与 CI、全仓隐私自动审计、内置零账号离线试玩沙盒 `qmss ui --demo`、纯国语爆剧真实 OST 实证与全场景零隐私演示画廊、扫码安全原理透明化说明。
+- [x] **Phase 3（开源发布与双平台免装包）**：双平台（Windows + macOS）文档与 CI、全仓隐私自动审计、内置零账号离线试玩沙盒 `qmss ui --demo`、纯国语爆剧真实 OST 实证与全场景零隐私画廊、扫码安全原理透明化说明、Windows 便携 `.zip` 与 macOS Apple Silicon `.dmg` 免装 Python 一键包及自动化发版流。
 - [ ] **Phase 4（按需选修）**：无头 Google Colab 声学特征补充（纯音乐/冷门电音真实 BPM 与调性）、可选薄层 MCP Server、四路权重微调滑块。
 
 ### 致谢

@@ -1,0 +1,68 @@
+name: 🐛 Bug 反馈 / 问题排查
+description: 反馈在 Windows / macOS 一键包或源码运行中遇到的报错、卡顿或异常
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请**务必删除日志或截图中的个人 API Key、Cookie 或私人账号信息**。
+        *提醒：本项目严守开源合规红线，不提供任何音频下载或 VIP 破解支持。*
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: 操作系统
+      options:
+        - Windows 11 / 10 (x64)
+        - macOS (Apple Silicon M1/M2/M3/M4)
+        - macOS (Intel)
+        - 其他
+    validations:
+      required: true
+
+  - type: dropdown
+    id: install_method
+    attributes:
+      label: 使用方式
+      options:
+        - Windows 免装便携包 (.zip)
+        - macOS 免装版 (.dmg)
+        - 源码安装 (uv / pip)
+        - CLI 命令行 (qmss)
+    validations:
+      required: true
+
+  - type: dropdown
+    id: ai_engine
+    attributes:
+      label: 当前 AI 引擎
+      options:
+        - 无 Key 原生模式 (native_only)
+        - Google AI Studio (Gemini)
+        - Google Cloud Vertex AI
+        - OpenAI 兼容 / 本地模型
+        - 零账号体验沙盒 (--demo)
+    validations:
+      required: true
+
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤
+      description: 请简要描述你做了什么操作、预期结果是什么、实际发生了什么。
+      placeholder: |
+        1. 打开应用并...
+        2. 点击...
+        3. 出现报错...
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 脱敏日志或报错截图（可选）
+      description: |
+        - Windows 日志位置：`解压目录/data/studio_launcher.log`（或 `%LOCALAPPDATA%\QQmusic-Smart-Sorter\data\studio_launcher.log`）
+        - macOS 日志位置：`~/Library/Application Support/QQmusic-Smart-Sorter/data/studio_launcher.log`
+      render: text

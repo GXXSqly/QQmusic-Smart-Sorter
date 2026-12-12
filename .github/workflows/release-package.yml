@@ -137,9 +137,22 @@ jobs:
             if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
               gh release upload "$TAG" release_assets/* --repo "${{ github.repository }}" --clobber
             else
+              cat <<'EOF' > release_notes.md
+### ⬇️ 免装 Python 一键包快速开始（无需安装 Python，首次默认「无 Key 原生模式」即开即用）
+
+- **🪟 Windows x64 绿色便携版（`.zip`）**：解压到任意文件夹 → 双击 `QQ音乐智能理歌台.exe`（或双击 `零账号体验演示.bat` 先零账号试玩）。首次如遇 SmartScreen 提示“未知发布者”，点击「更多信息 → 仍要运行」即可。
+- **🍎 macOS Apple Silicon 免装版（`.dmg`）**：挂载后将 `QQ 音乐智能理歌台.app` 拖入 `Applications`，首次打开前在「终端」执行一次解除苹果未签名隔离标记：
+  ```bash
+  xattr -cr "/Applications/QQ 音乐智能理歌台.app"
+  ```
+  随后直接双击打开，首次存取登录态时在系统钥匙串弹窗点「始终允许」即可。
+
+---
+EOF
               gh release create "$TAG" release_assets/* \
                 --repo "${{ github.repository }}" \
                 --title "QQ 音乐智能理歌台 $TAG" \
+                --notes-file release_notes.md \
                 --generate-notes
             fi
           else

@@ -1,6 +1,6 @@
 # 当前项目状态快照（Rolling State）
 
-> 最后更新：2026-12-11（Session 8 已完成 Windows 实机验收并推送触发 macOS `.dmg` 云端构建：新增「缺失语义向量一键补刷」+ Windows / macOS 免装 Python 独立一键打包架构与实机冒烟验货）  
+> 最后更新：2026-12-12（Session 8 收官：Windows + macOS 双平台免装 Python 一键包均已真机实测通过，完成 `v0.1.0` 正式版本号升级、一键包置顶 `README.md`、开源 Issue 模板与仓库门面元数据，待用户确认推送并切换 Public 发布 `v0.1.0`）  
 > **维护规则**：每次新会话完成重要改动或准备切换新会话时，必须更新本文件。
 
 ---
@@ -60,7 +60,7 @@
   - **缺失语义向量一键极速补刷**：新增 `SongCacheDB.{list,count}_profiles_missing_embedding()`、`services/playlist_service.py:refresh_missing_embeddings()`、CLI `qmss cache --backfill-embeddings` 及网页「已缓存库」一键横幅/进度条与 `POST /api/cache/refresh_embeddings`；**仅调用向量模型补填 `embedding` 而不重跑大模型画像打标**，可数秒补齐早期因 `gemini-embedding-2` 批折叠缺陷缺失 768 维向量的旧缓存；
   - **Windows / macOS 冻结打包路径兼容层与独立桌面入口**：新增 `runtime_paths.py` 与 `desktop_entry.py`（`multiprocessing.freeze_support()` + 零黑框原生错误弹窗），macOS 冻结 `.app` 强制写往 `~/Library/Application Support/QQmusic-Smart-Sorter`（规避 `/Applications` 只读与升级丢数据），Windows 便携 `.zip` 目录可写时就地保存、只读目录自动退回 `%LOCALAPPDATA%\QQmusic-Smart-Sorter`；首次无 `.env` 与无 API Key 启动自动默认「无 Key 原生模式」实现零配置即用；
   - **双平台 PyInstaller 一键打包脚本与自动构建流**：新增 `scripts/pyinstaller_entry.py`、`scripts/build_release_bundle.py`（`--onedir --windowed`，显式 `--copy-metadata keyring` 保障冻结态系统钥匙串后端发现，Windows 产出 `QQ音乐智能理歌台.exe` + `零账号体验演示.bat` + `使用说明.txt` + `.zip`/`.sha256`，macOS 产出 `.app` + `Applications` 快捷替身 + `零账号体验演示.command` + `.dmg`/`.sha256`，内置 `--smoke-test` 实机接口校验）及 `.github/workflows/release-package.yml`（支持手动 `workflow_dispatch` 与 `v*` Tag 自动出包挂入 GitHub Release）；
-  - **Windows 真机实打与双模式冒烟通过**：本机实打产出 `dist/QQMusicSmartSorter-v0.1.0-alpha.0-Windows-x64.zip`（82.5 MB），冻结 `.exe` `--demo` 模式与全新空白目录正式模式（1.30s 冷启动、无 Key 默认态、系统凭据管理器挂载、隔离写盘）全部实测通过。
+  - **双平台真机实测与仓库门面收官（2026-12-12）**：Windows 便携 `.zip`（82 MB）与 macOS Apple Silicon `.dmg`（67 MB，在纯 Python 3.9.6 的 MacBook 真机通过 `--demo`、零 Key 默认态、macOS Keychain 扫码、`Application Support` 落盘与关窗自动退出全项验收）全部通过；版本号升至 `0.1.0`，`README.md` 升级为免装一键包置顶版，补齐 `.github/ISSUE_TEMPLATE/` 与仓库中英双语简介及 Topics 标签，清理临时 `v0.1.0-rc.1` 草稿。
 
 ---
 
@@ -70,13 +70,12 @@
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
 - **全仓隐私审计**：`python scripts/audit_privacy.py` **0 密钥、0 禁入文件、0 私人路径与邮箱泄露**。
 - **冻结成品实机验货**：Windows 独立便携 `.exe` `--demo` 与空白目录正式态 1.30s 冷启动全链路通过。
-- **版本控制**：Session 8 改动经 Windows 便携版亲测通过后提交并推送至私有仓库 `GXXSqly/QQmusic-Smart-Sorter`，同步触发云端 `release-package.yml` 构建 macOS Apple Silicon `.dmg` 供 MacBook 真机终审。
+- **版本控制**：仓库门面与 `0.1.0` 版本升级改动暂留本地，等待用户确认推送后即可由用户切换 Public 并打 `v0.1.0` Tag 自动发布正式双平台 Release（严格遵循 `ADR-022`）。
 - **模块结构**：新增 `runtime_paths.py`、`desktop_entry.py`、`scripts/pyinstaller_entry.py`、`scripts/build_release_bundle.py`、`.github/workflows/release-package.yml` 与 `tests/test_session8_packaging.py`。
 
 ---
 
 ## 3. 下一阶段优先待办
 
-1. **Windows & macOS 免装一键包双平台真机验收（当前节点）**：先在本机双击验证 `dist/QQ音乐智能理歌台/QQ音乐智能理歌台.exe` 与 `零账号体验演示.bat`（并可按需跑 `qmss cache --backfill-embeddings` 补刷本机旧缓存向量），确认无误后推送并触发 `release-package.yml` / 在 MacBook 上实测 macOS `.dmg`。
-2. **完善 GitHub 仓库门面 & 开放 Public 发版 `v0.1.0`**：在 `README.md` 补上 Windows / macOS 一键包下载引导、完善仓库 About / Topics、切换 Public 并打 `v0.1.0` Tag 自动发布双平台 Release。
-3. **阶段 D（按需选修进阶）**：无头 Google Colab 声学特征补充（纯音乐/电音真实 BPM 与调性）、可选轻量 MCP Server、UI 四路权重微调滑块。
+1. **正式开源发布 `v0.1.0`（临门一脚）**：确认本次 `0.1.0` 门面改动推送 → 将仓库由 Private 切换为 Public → 推送 `v0.1.0` Tag 触发 `release-package.yml` 自动发布含 Windows `.zip` + macOS `.dmg` + SHA256 的正式 Release。
+2. **阶段 D（按需选修进阶）**：无头 Google Colab 声学特征补充（纯音乐/电音真实 BPM 与调性）、可选轻量 MCP Server、UI 四路权重微调滑块。
