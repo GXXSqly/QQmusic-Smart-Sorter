@@ -54,16 +54,20 @@ def is_studio_running(
     timeout: float = 0.45,
     demo_mode: bool | None = None,
 ) -> bool:
-    """Return True if QQmusic-Smart-Sorter Studio is healthy and listening on `127.0.0.1:port`."""
+    """Return True if QQmusic-Smart-Sorter Studio is healthy and listening on `127.0.0.1:port`.
+
+    Probes the side-effect-free `/api/health` endpoint so `--demo` startup never triggers
+    keyring or SQLite reads on an already-running production instance.
+    """
     if not _is_port_occupied_fast(port):
         return False
-    url = f"http://127.0.0.1:{port}/api/status"
+    url = f"http://127.0.0.1:{port}/api/health"
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             if resp.status != 200:
                 return False
             data = json.loads(resp.read().decode("utf-8"))
-            if not (isinstance(data, dict) and "modes" in data and "auth" in data):
+            if not (isinstance(data, dict) and data.get("app") == "qqmusic-smart-sorter"):
                 return False
             if demo_mode is not None and bool(data.get("demo_mode", False)) != bool(demo_mode):
                 return False

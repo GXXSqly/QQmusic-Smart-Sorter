@@ -217,10 +217,19 @@ export async function backfillMissingEmbeddings() {
       method: 'POST',
       body: JSON.stringify({}),
     });
-    if (barFill) barFill.style.width = '100%';
-    if (progressPct) progressPct.textContent = '100%';
-    if (progressText) progressText.textContent = res.message || '语义向量补全完成！';
-    showToast(res.message || '语义向量补全完成！');
+    if (res.ok) {
+      if (barFill) barFill.style.width = '100%';
+      if (progressPct) progressPct.textContent = '100%';
+      if (progressText) progressText.textContent = res.message || '语义向量补全完成！';
+      showToast(res.message || '语义向量补全完成！');
+    } else {
+      const total = Number(res.updated_count || 0) + Number(res.remaining_missing || 0);
+      const pct = total > 0 ? Math.round((Number(res.updated_count || 0) / total) * 100) : 0;
+      if (barFill) barFill.style.width = `${pct}%`;
+      if (progressPct) progressPct.textContent = `${pct}%`;
+      if (progressText) progressText.textContent = res.message || '部分或全部曲目未能补全语义向量';
+      showToast(res.message || '部分或全部曲目未能补全语义向量，请稍后重试', true);
+    }
     await loadCacheLibrary();
   } catch (err) {
     showToast(err.message, true);

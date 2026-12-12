@@ -466,13 +466,13 @@ class SongCacheDB:
 
     def list_profiles_missing_embedding(
         self, provider_key: str
-    ) -> list[tuple[SongMusicProfile, SongNativeFeatures | None]]:
-        """Return cached AI profiles under `provider_key` that lack semantic embedding vectors."""
+    ) -> list[tuple[SongMusicProfile, SongNativeFeatures | None, str]]:
+        """Return `(profile, native, updated_at)` for cached AI profiles lacking semantic embeddings."""
         if provider_key.startswith("native_only"):
             return []
         rows = self._conn.execute(
             """
-            SELECT p.payload_json, n.payload_json
+            SELECT p.payload_json, n.payload_json, p.updated_at
             FROM songs_profile AS p
             LEFT JOIN songs_native AS n ON n.song_id = p.song_id
             WHERE p.provider_key = ?
@@ -480,13 +480,63 @@ class SongCacheDB:
             """,
             (provider_key,),
         ).fetchall()
-        missing: list[tuple[SongMusicProfile, SongNativeFeatures | None]] = []
-        for pjson, njson in rows:
+        missing: list[tuple[SongMusicProfile, SongNativeFeatures | None, str]] = []
+        for pjson, njson, updated_at in rows:
             prof = SongMusicProfile.model_validate_json(pjson)
             if not prof.embedding:
                 native = SongNativeFeatures.model_validate_json(njson) if njson else None
-                missing.append((prof, native))
+                missing.append((prof, native, str(updated_at)))
         return missing
+
+    def patch_missing_embedding_if_unchanged(
+        self,
+        song_id: int,
+        provider_key: str,
+        *,
+        expected_updated_at: str,
+        embedding: Sequence[float],
+        embedding_model: str,
+    ) -> bool:
+        """Conditionally UPDATE a still-existing, unmodified, embedding-less profile row (NEVER INSERT).
+
+        Protects against concurrent cache deletes or profile updates arriving while an async
+        embedding API request is in flight.
+        """
+        if not embedding:
+            return False
+        row = self._conn.execute(
+            """
+            SELECT payload_json
+            FROM songs_profile
+            WHERE song_id = ? AND provider_key = ? AND updated_at = ?
+            """,
+            (int(song_id), provider_key, expected_updated_at),
+        ).fetchone()
+        if row is None:
+            return False
+        current_prof = SongMusicProfile.model_validate_json(row[0])
+        if current_prof.embedding:
+            return False
+
+        patched = current_prof.model_copy(
+            update={
+                "embedding": list(embedding),
+                "embedding_model": embedding_model,
+            }
+        )
+        now = _utc_now_iso()
+        if now == expected_updated_at:
+            now = f"{now}.1"
+        cur = self._conn.execute(
+            """
+            UPDATE songs_profile
+            SET payload_json = ?, updated_at = ?
+            WHERE song_id = ? AND provider_key = ? AND updated_at = ?
+            """,
+            (patched.model_dump_json(), now, int(song_id), provider_key, expected_updated_at),
+        )
+        self._conn.commit()
+        return cur.rowcount == 1
 
     def count_profiles_missing_embedding(self, provider_key: str | None = None) -> int:
         """Count cached AI profiles missing semantic embedding vectors."""

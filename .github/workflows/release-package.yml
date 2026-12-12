@@ -95,7 +95,7 @@ jobs:
     if: >-
       ${{
         always()
-        && (startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_draft_release))
+        && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_draft_release))
         && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
         && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
       }}
@@ -121,15 +121,40 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REUSE_RUN_ID: ${{ inputs.reuse_run_id }}
         run: |
+          set -euo pipefail
+          META="$(gh run view "$REUSE_RUN_ID" --repo "${{ github.repository }}" --json workflowName,conclusion)"
+          WF_NAME="$(printf '%s' "$META" | jq -r '.workflowName')"
+          CONCLUSION="$(printf '%s' "$META" | jq -r '.conclusion')"
+          if [ "$WF_NAME" != "Build Release Packages (Windows + macOS)" ] || [ "$CONCLUSION" != "success" ]; then
+            echo "Refusing to reuse run $REUSE_RUN_ID: workflowName='$WF_NAME', conclusion='$CONCLUSION'" >&2
+            exit 1
+          fi
           mkdir -p release_stage release_assets
-          gh run download "$REUSE_RUN_ID" --repo "${{ github.repository }}" --dir release_stage
+          gh run download "$REUSE_RUN_ID" --repo "${{ github.repository }}" \
+            -n release-windows-x64 \
+            -n release-macos-arm64 \
+            --dir release_stage
           find release_stage -type f -exec mv {} release_assets/ \;
           ls -lh release_assets
+
+      - name: Verify release bundles and SHA256 checksums
+        run: |
+          set -euo pipefail
+          ls -lh release_assets
+          WIN_COUNT="$(find release_assets -maxdepth 1 -type f -name 'QQMusicSmartSorter-*-Windows-*.zip' | wc -l)"
+          MAC_COUNT="$(find release_assets -maxdepth 1 -type f -name 'QQMusicSmartSorter-*-macOS-*.dmg' | wc -l)"
+          SHA_COUNT="$(find release_assets -maxdepth 1 -type f -name '*.sha256' | wc -l)"
+          TOTAL_COUNT="$(find release_assets -maxdepth 1 -type f | wc -l)"
+          if [ "$WIN_COUNT" -ne 1 ] || [ "$MAC_COUNT" -ne 1 ] || [ "$SHA_COUNT" -ne 2 ] || [ "$TOTAL_COUNT" -ne 4 ]; then
+            echo "Invalid release asset set: win=$WIN_COUNT mac=$MAC_COUNT sha=$SHA_COUNT total=$TOTAL_COUNT" >&2
+            exit 1
+          fi
+          (cd release_assets && sha256sum -c *.sha256)
 
       - name: Attach bundles to GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          IS_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
           DRAFT_TAG: ${{ inputs.draft_tag || 'v0.1.0-rc.1' }}
         run: |
           if [ "$IS_TAG" = "true" ]; then
@@ -137,22 +162,21 @@ jobs:
             if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
               gh release upload "$TAG" release_assets/* --repo "${{ github.repository }}" --clobber
             else
-              cat <<'EOF' > release_notes.md
-### ⬇️ 免装 Python 一键包快速开始（无需安装 Python，首次默认「无 Key 原生模式」即开即用）
-
-- **🪟 Windows x64 绿色便携版（`.zip`）**：解压到任意文件夹 → 双击 `QQ音乐智能理歌台.exe`（或双击 `零账号体验演示.bat` 先零账号试玩）。首次如遇 SmartScreen 提示“未知发布者”，点击「更多信息 → 仍要运行」即可。
-- **🍎 macOS Apple Silicon 免装版（`.dmg`）**：挂载后将 `QQ 音乐智能理歌台.app` 拖入 `Applications`，首次打开前在「终端」执行一次解除苹果未签名隔离标记：
-  ```bash
-  xattr -cr "/Applications/QQ 音乐智能理歌台.app"
-  ```
-  随后直接双击打开，首次存取登录态时在系统钥匙串弹窗点「始终允许」即可。
-
----
-EOF
+              printf '%s\n' \
+                '### ⬇️ 免装 Python 一键包快速开始（无需安装 Python，首次默认「无 Key 原生模式」即开即用）' \
+                '' \
+                '- **🪟 Windows x64 绿色便携版（`.zip`）**：解压到任意文件夹 → 双击 `QQ音乐智能理歌台.exe`（或双击 `零账号体验演示.bat` 先零账号试玩）。首次如遇 SmartScreen 提示“未知发布者”，点击「更多信息 → 仍要运行」即可。' \
+                '- **🍎 macOS Apple Silicon 免装版（`.dmg`）**：挂载后将 `QQ 音乐智能理歌台.app` 拖入 `Applications`，首次打开前在「终端」执行一次解除苹果未签名隔离标记：' \
+                '  ```bash' \
+                '  xattr -cr "/Applications/QQ 音乐智能理歌台.app"' \
+                '  ```' \
+                '  随后直接双击打开，首次存取登录态时在系统钥匙串弹窗点「始终允许」即可。' \
+                '' \
+                '---' > release_notes.md
               gh release create "$TAG" release_assets/* \
                 --repo "${{ github.repository }}" \
                 --title "QQ 音乐智能理歌台 $TAG" \
-                --notes-file release_notes.md \
+                --notes "$(cat release_notes.md)" \
                 --generate-notes
             fi
           else

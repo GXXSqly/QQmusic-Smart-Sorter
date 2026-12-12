@@ -458,6 +458,17 @@ def smoke_test_frozen_binary(binary_path: Path, *, timeout_seconds: float = 30.0
                 proc.wait(timeout=3)
 
 
+def find_user_runtime_entries(directory: Path) -> list[str]:
+    """Return user runtime files/directories (`.env`, `data`, `snapshots`) present inside `directory`."""
+    if not directory.is_dir():
+        return []
+    found: list[str] = []
+    for name in (".env", "data", "snapshots"):
+        if (directory / name).exists():
+            found.append(name)
+    return found
+
+
 def _package_windows(
     project_root: Path,
     dist_dir: Path,
@@ -469,47 +480,66 @@ def _package_windows(
     if not raw_dir.is_dir():
         raise FileNotFoundError(f"Expected PyInstaller output folder missing: {raw_dir}")
 
-    # Rename folder & executable to friendly Chinese names (PyInstaller 6 bootloader uses _internal/ relative to exe)
-    friendly_dir = dist_dir / APP_DISPLAY_NAME_WIN
-    if friendly_dir.exists():
-        shutil.rmtree(friendly_dir)
-    raw_dir.rename(friendly_dir)
+    # Stage inside an isolated temp directory so we NEVER pack user data into `.zip`
+    # and NEVER destroy an existing portable folder containing `.env`, `data/`, or `snapshots/`.
+    stage_root = dist_dir / "_win_stage"
+    if stage_root.exists():
+        shutil.rmtree(stage_root)
+    staged_dir = stage_root / APP_DISPLAY_NAME_WIN
+    stage_root.mkdir(parents=True, exist_ok=True)
+    try:
+        shutil.move(str(raw_dir), str(staged_dir))
 
-    raw_exe = friendly_dir / f"{APP_INTERNAL_NAME}.exe"
-    friendly_exe = friendly_dir / f"{APP_DISPLAY_NAME_WIN}.exe"
-    if raw_exe.is_file():
-        raw_exe.rename(friendly_exe)
+        raw_exe = staged_dir / f"{APP_INTERNAL_NAME}.exe"
+        staged_exe = staged_dir / f"{APP_DISPLAY_NAME_WIN}.exe"
+        if raw_exe.is_file():
+            raw_exe.rename(staged_exe)
 
-    # Companion one-click offline demo launcher (exits immediately, zero hanging console)
-    demo_bat = friendly_dir / "零账号体验演示.bat"
-    demo_bat.write_text(
-        "@echo off\r\n"
-        "chcp 65001 >nul\r\n"
-        f'start "" "%~dp0{APP_DISPLAY_NAME_WIN}.exe" --demo\r\n',
-        encoding="utf-8",
-    )
+        # Companion one-click offline demo launcher (exits immediately, zero hanging console)
+        demo_bat = staged_dir / "零账号体验演示.bat"
+        demo_bat.write_text(
+            "@echo off\r\n"
+            "chcp 65001 >nul\r\n"
+            f'start "" "%~dp0{APP_DISPLAY_NAME_WIN}.exe" --demo\r\n',
+            encoding="utf-8",
+        )
 
-    readme_txt = friendly_dir / "使用说明.txt"
-    readme_txt.write_text(_windows_readme_text(version), encoding="utf-8-sig")
+        readme_txt = staged_dir / "使用说明.txt"
+        readme_txt.write_text(_windows_readme_text(version), encoding="utf-8-sig")
 
-    if run_smoke:
-        smoke_test_frozen_binary(friendly_exe)
+        if run_smoke:
+            smoke_test_frozen_binary(staged_exe)
 
-    arch = _norm_arch()
-    zip_path = dist_dir / f"{APP_INTERNAL_NAME}-v{version}-Windows-{arch}.zip"
-    if zip_path.exists():
-        zip_path.unlink()
+        arch = _norm_arch()
+        zip_path = dist_dir / f"{APP_INTERNAL_NAME}-v{version}-Windows-{arch}.zip"
+        if zip_path.exists():
+            zip_path.unlink()
 
-    print(f"[package] Creating portable zip: {zip_path}")
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for file_path in sorted(friendly_dir.rglob("*")):
-            if file_path.is_file():
-                arcname = Path(APP_DISPLAY_NAME_WIN) / file_path.relative_to(friendly_dir)
-                zf.write(file_path, arcname.as_posix())
+        print(f"[package] Creating portable zip: {zip_path}")
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for file_path in sorted(staged_dir.rglob("*")):
+                if file_path.is_file():
+                    arcname = Path(APP_DISPLAY_NAME_WIN) / file_path.relative_to(staged_dir)
+                    zf.write(file_path, arcname.as_posix())
 
-    sidecar = _write_sha256_sidecar(zip_path)
-    size_mb = zip_path.stat().st_size / (1024 * 1024)
-    print(f"[package] Done: {zip_path} ({size_mb:.1f} MB) + {sidecar.name}")
+        sidecar = _write_sha256_sidecar(zip_path)
+        size_mb = zip_path.stat().st_size / (1024 * 1024)
+        print(f"[package] Done: {zip_path} ({size_mb:.1f} MB) + {sidecar.name}")
+
+        friendly_dir = dist_dir / APP_DISPLAY_NAME_WIN
+        user_entries = find_user_runtime_entries(friendly_dir)
+        if user_entries:
+            raise RuntimeError(
+                f"Refusing to overwrite existing portable directory {friendly_dir} because it contains "
+                f"user data ({', '.join(user_entries)}). Clean zip was already written to {zip_path}; "
+                "move your user data out before replacing the unpacked folder."
+            )
+        if friendly_dir.exists():
+            shutil.rmtree(friendly_dir)
+        shutil.move(str(staged_dir), str(friendly_dir))
+    finally:
+        shutil.rmtree(stage_root, ignore_errors=True)
+
     return zip_path
 
 

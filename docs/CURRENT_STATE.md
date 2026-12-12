@@ -66,7 +66,7 @@
 
 ## 2. 当前代码健康度（2026-12-11 实测）
 
-- **单元测试**：`pytest` **58/58 全部通过**（新增 `tests/test_session8_packaging.py` 覆盖仅补向量不重跑 LLM 守卫、源码/Windows/macOS 冻结路径策略、零 Key 首次启动默认逻辑、PyInstaller 双平台参数装配与 CLI `--backfill-embeddings`）。
+- **单元测试**：`pytest` **64/64 全部通过**（新增 `tests/test_session8_packaging.py` 覆盖仅补向量不重跑 LLM、条件 UPDATE 防并发覆盖、上游异常密钥脱敏、零副作用 `/api/health` 隔离、便携目录用户数据保护、源码/Windows/macOS 冻结路径策略、孤立环境变量零 Key 默认兜底、发版工作流红线守卫与 CLI `--backfill-embeddings`）。
 - **静态检查**：`ruff check src tests scripts` **0 告警**。
 - **全仓隐私审计**：`python scripts/audit_privacy.py` **0 密钥、0 禁入文件、0 私人路径与邮箱泄露**。
 - **冻结成品实机验货**：Windows 独立便携 `.exe` `--demo` 与空白目录正式态 1.30s 冷启动全链路通过。

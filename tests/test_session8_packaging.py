@@ -250,3 +250,224 @@ def test_cli_cache_help_exposes_backfill_embeddings_flag() -> None:
     assert res.exit_code == 0
     clean_output = ansi_re.sub("", res.output)
     assert "--backfill-embeddings" in clean_output
+
+
+def test_r01_health_probe_is_side_effect_free_and_isolates_demo_probe(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R01: `/api/health` never touches OS keyring or SQLite, so `--demo` port probing never
+    triggers keyring/DB reads on an already-running production instance.
+    """
+    from fastapi.testclient import TestClient
+
+    from qqmusic_smart_sorter.web import create_web_app
+
+    cfg = Settings(
+        QMSS_AI_PROVIDER="native_only",
+        QMSS_DATA_DIR=tmp_path / "data",
+        QMSS_SNAPSHOT_DIR=tmp_path / "snaps",
+    )
+    app = create_web_app(cfg, env_path=tmp_path / ".env")
+    keyring_calls = 0
+
+    def _boom_keyring(*_args, **_kwargs):
+        nonlocal keyring_calls
+        keyring_calls += 1
+        raise AssertionError("`/api/health` must NEVER touch OS keyring!")
+
+    monkeypatch.setattr(app.state.studio, "load_keyring_credential", _boom_keyring)
+    with TestClient(app) as client:
+        r = client.get("/api/health")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["ok"] is True
+        assert body["app"] == "qqmusic-smart-sorter"
+        assert body["demo_mode"] is False
+    assert keyring_calls == 0
+
+
+def test_r03_upstream_error_sanitization_never_leaks_secret_to_browser_or_progress(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R03: Upstream HTTP/SDK errors echoing API keys are redacted from HTTP responses and progress."""
+    from fastapi.testclient import TestClient
+
+    from qqmusic_smart_sorter.providers import format_safe_upstream_error, redact_secret_text
+    from qqmusic_smart_sorter.web import create_web_app
+
+    secret = "sk-" + "dummy-proxy-token-99887766"
+    fake_google_key = "AIza" + "SyDummySecretValue1234567890"
+    raw = f"Unauthorized: Authorization: Bearer {secret} invalid api_key={fake_google_key}"
+    redacted = redact_secret_text(raw, extra_secrets=[secret])
+    assert secret not in redacted
+    assert fake_google_key not in redacted
+
+    class _FakeAuthErr(Exception):
+        status_code = 401
+
+    err = _FakeAuthErr(raw)
+    safe = format_safe_upstream_error(err, action="增量补全语义向量失败", extra_secrets=[secret])
+    assert "HTTP 401" in safe
+    assert secret not in safe
+    assert "AIzaSy" not in safe
+
+    cfg = Settings(
+        QMSS_AI_PROVIDER="openai_compatible",
+        QMSS_OPENAI_BASE_URL="https://example.invalid/v1",
+        QMSS_OPENAI_API_KEY=secret,
+        QMSS_OPENAI_MODEL="gpt-test",
+        QMSS_OPENAI_EMBEDDING_MODEL="emb-test",
+        QMSS_DATA_DIR=tmp_path / "data",
+        QMSS_SNAPSHOT_DIR=tmp_path / "snaps",
+    )
+    app = create_web_app(cfg, env_path=tmp_path / ".env")
+
+    async def _boom(*_a, **_kw):
+        raise _FakeAuthErr(raw)
+
+    monkeypatch.setattr("qqmusic_smart_sorter.web.routes.cache.refresh_missing_embeddings", _boom)
+    with TestClient(app) as client:
+        resp = client.post("/api/cache/refresh_embeddings", json={})
+        assert resp.status_code == 500
+        assert secret not in resp.text
+        assert "HTTP 401" in resp.text
+        prog = client.get("/api/cache/refresh_versions/progress").json()
+        assert secret not in prog["message"]
+        assert "HTTP 401" in prog["message"]
+
+
+def test_r04_windows_packaging_preserves_existing_user_runtime_data(tmp_path: Path) -> None:
+    """R04: `_package_windows` stages in a clean temp folder and refuses to rmtree a portable folder
+    that already contains user `.env`, `data/`, or `snapshots/`.
+    """
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "build_release_bundle.py"
+    spec = importlib.util.spec_from_file_location("build_release_bundle_r04", script_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    dist_dir = tmp_path / "dist"
+    raw_dir = dist_dir / mod.APP_INTERNAL_NAME
+    raw_dir.mkdir(parents=True)
+    (raw_dir / f"{mod.APP_INTERNAL_NAME}.exe").write_bytes(b"fake-exe")
+
+    existing_portable = dist_dir / mod.APP_DISPLAY_NAME_WIN
+    (existing_portable / "data").mkdir(parents=True)
+    sentinel_db = existing_portable / "data" / "songs_profile.db"
+    sentinel_db.write_text("precious-user-cache", encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Refusing to overwrite existing portable directory"):
+        mod._package_windows(tmp_path, dist_dir, "0.1.0", run_smoke=False)
+
+    # User data survived intact AND clean zip was still written without leaking user data!
+    assert sentinel_db.read_text(encoding="utf-8") == "precious-user-cache"
+    zips = list(dist_dir.glob("*.zip"))
+    assert len(zips) == 1
+    import zipfile
+
+    with zipfile.ZipFile(zips[0]) as zf:
+        names = zf.namelist()
+        assert not any("songs_profile.db" in n for n in names)
+
+
+@pytest.mark.asyncio
+async def test_r05_r07_backfill_skips_deleted_or_updated_rows_and_reports_partial_failure(
+    tmp_path: Path,
+) -> None:
+    """R05 & R07: Conditional UPDATE never resurrects deleted rows or clobbers concurrently updated
+    profiles, and partial/empty vector returns set `ok=False` so CLI exits non-zero.
+    """
+    db_path = tmp_path / "songs_profile.db"
+    pk = _EmbeddingOnlyFakeProvider().cache_key
+
+    with SongCacheDB(db_path) as db:
+        db.upsert_native(
+            [
+                SongNativeFeatures(song_id=201, song_mid="m201", title="会被删", singers=["A"]),
+                SongNativeFeatures(song_id=202, song_mid="m202", title="会被改", singers=["B"]),
+                SongNativeFeatures(song_id=203, song_mid="m203", title="正常补", singers=["C"]),
+                SongNativeFeatures(song_id=204, song_mid="m204", title="空向量", singers=["D"]),
+            ]
+        )
+        db.upsert_profiles(
+            [
+                SongMusicProfile(song_id=201, primary_genre="流行", sub_genre="抒情", vibe_summary="旧1"),
+                SongMusicProfile(song_id=202, primary_genre="流行", sub_genre="抒情", vibe_summary="旧2"),
+                SongMusicProfile(song_id=203, primary_genre="流行", sub_genre="抒情", vibe_summary="旧3"),
+                SongMusicProfile(song_id=204, primary_genre="流行", sub_genre="抒情", vibe_summary="旧4"),
+            ],
+            pk,
+        )
+
+        class _ConcurrentMutatingProvider(_EmbeddingOnlyFakeProvider):
+            async def embed_texts(self, texts):
+                # Simulate concurrent delete of 201 and profile update of 202 while API call is in flight
+                db.delete_song_cache(201)
+                db._conn.execute(
+                    "UPDATE songs_profile SET payload_json = ?, updated_at = ? WHERE song_id = 202",
+                    (
+                        SongMusicProfile(
+                            song_id=202,
+                            primary_genre="爵士",
+                            sub_genre="新画像",
+                            vibe_summary="并发更新后的新画像",
+                            embedding=[9.0, 9.0, 9.0, 9.0],
+                            embedding_model="gemini-embedding-2",
+                        ).model_dump_json(),
+                        "2099-01-01T00:00:00+00:00",
+                    ),
+                )
+                db._conn.commit()
+                # Return vectors for 201, 202, 203, and EMPTY vector for 204
+                return [[1.0, 1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0], [3.0, 3.0, 3.0, 3.0], []]
+
+        outcome = await refresh_missing_embeddings(
+            Settings(QMSS_DATA_DIR=tmp_path / "data", QMSS_SNAPSHOT_DIR=tmp_path / "snaps"),
+            db,
+            provider=_ConcurrentMutatingProvider(),
+            batch_size=12,
+        )
+
+        # 201 must NOT be resurrected; 202 must keep its newer profile; 203 updated; 204 still missing -> ok=False
+        profs = db.get_profile_map([201, 202, 203, 204], pk)
+        assert 201 not in profs
+        assert profs[202].vibe_summary == "并发更新后的新画像"
+        assert profs[202].embedding == [9.0, 9.0, 9.0, 9.0]
+        assert profs[203].embedding == [3.0, 3.0, 3.0, 3.0]
+        assert profs[204].embedding == []
+        assert outcome.updated_song_ids == {203}
+        assert outcome.remaining_missing == 1
+        assert outcome.ok is False
+
+
+def test_r08_ambient_google_cloud_project_still_falls_back_to_native_only(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """R08: Unrelated `GOOGLE_CLOUD_PROJECT` without `QMSS_AI_PROVIDER` or `GEMINI_API_KEY` must
+    still activate zero-key `native_only` on first frozen launch.
+    """
+    import os
+
+    for key in ("QMSS_AI_PROVIDER", "GEMINI_API_KEY", "QMSS_OPENAI_BASE_URL", "QMSS_OPENAI_API_KEY"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "unrelated-gcp-project")
+    monkeypatch.setattr("qqmusic_smart_sorter.desktop_entry.is_frozen", lambda: True)
+    monkeypatch.setattr("qqmusic_smart_sorter.desktop_entry.get_env_file_path", lambda: tmp_path / ".env")
+    try:
+        _apply_zero_key_first_run_default()
+        assert os.environ.get("QMSS_AI_PROVIDER") == "native_only"
+    finally:
+        os.environ.pop("QMSS_AI_PROVIDER", None)
+
+
+def test_r02_r06_release_workflow_guards_push_tags_and_sha256_verification() -> None:
+    """R02 & R06: Official release branch requires `github.event_name == 'push'` and reused runs
+    verify workflow identity, conclusion, named artifacts, and sha256 checksums.
+    """
+    wf = (
+        Path(__file__).resolve().parent.parent / ".github" / "workflows" / "release-package.yml"
+    ).read_text(encoding="utf-8")
+    assert "github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')" in wf
+    assert "workflowName" in wf and "conclusion" in wf
+    assert "-n release-windows-x64" in wf and "-n release-macos-arm64" in wf
+    assert "sha256sum -c *.sha256" in wf

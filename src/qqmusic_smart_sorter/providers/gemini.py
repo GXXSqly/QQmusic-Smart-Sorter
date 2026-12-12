@@ -184,11 +184,16 @@ class GeminiProvider(FeatureProvider):
                 op_name=f"gemini.embed_content({self._embedding_model})",
             )
             batch_vecs = [list(emb.values or []) for emb in (resp.embeddings or [])]
-            if len(batch_vecs) == len(batch_texts):
+            if (
+                len(batch_vecs) == len(batch_texts)
+                and all(bool(v) for v in batch_vecs)
+                and len({len(v) for v in batch_vecs}) == 1
+            ):
                 vectors.extend(batch_vecs)
                 continue
 
-            # Defensive fallback if an endpoint collapses batch responses
+            # Defensive per-item fallback if an endpoint collapses batch responses
+            fallback_dim: int | None = None
             for single_text in batch_texts:
                 single_resp = await async_retry_with_backoff(
                     lambda st=single_text: self._client.aio.models.embed_content(
@@ -200,7 +205,20 @@ class GeminiProvider(FeatureProvider):
                     base_delay=self._retry_base_delay,
                     op_name=f"gemini.embed_content.single({self._embedding_model})",
                 )
-                first = (single_resp.embeddings or [None])[0]
-                vectors.append(list(first.values or []) if first is not None else [])
+                single_embeddings = list(single_resp.embeddings or [])
+                if len(single_embeddings) != 1:
+                    raise RuntimeError(
+                        f"Gemini 单条向量响应数量异常（期望 1 条，实际 {len(single_embeddings)} 条）。"
+                    )
+                vec = list(single_embeddings[0].values or [])
+                if not vec:
+                    raise RuntimeError("Gemini 单条向量响应为空，已中止以避免静默写入空向量。")
+                if fallback_dim is None:
+                    fallback_dim = len(vec)
+                elif len(vec) != fallback_dim:
+                    raise RuntimeError(
+                        f"Gemini 单条向量维度不一致（期望 {fallback_dim}，实际 {len(vec)}）。"
+                    )
+                vectors.append(vec)
 
         return vectors

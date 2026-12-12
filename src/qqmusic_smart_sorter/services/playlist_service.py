@@ -738,30 +738,26 @@ async def refresh_missing_embeddings(
                 total,
                 f"正在为第 {start + 1}~{end} / {total} 首缓存曲目补全语义向量（不重跑大模型打标）...",
             )
-        texts = [prof.embedding_input_text(nat) for prof, nat in chunk]
+        texts = [prof.embedding_input_text(nat) for prof, nat, _ver in chunk]
         vectors = await ai_provider.embed_texts(texts)
         if len(vectors) != len(chunk):
             raise RuntimeError(
                 f"向量接口返回数量异常（期望 {len(chunk)} 条，实际 {len(vectors)} 条），已中止以避免残缺落盘。"
             )
 
-        patched_profiles = []
-        for (prof, _nat), vec in zip(chunk, vectors, strict=True):
+        for (prof, _nat, expected_ver), vec in zip(chunk, vectors, strict=True):
             if not vec:
                 continue
-            emb_dim = len(vec)
-            patched_profiles.append(
-                prof.model_copy(
-                    update={
-                        "embedding": list(vec),
-                        "embedding_model": emb_model,
-                    }
-                )
+            applied = db.patch_missing_embedding_if_unchanged(
+                prof.song_id,
+                provider_key,
+                expected_updated_at=expected_ver,
+                embedding=vec,
+                embedding_model=emb_model,
             )
-            updated_ids.add(prof.song_id)
-
-        if patched_profiles:
-            db.upsert_profiles(patched_profiles, provider_key)
+            if applied:
+                emb_dim = len(vec)
+                updated_ids.add(prof.song_id)
 
         processed = end
         if on_progress is not None:
@@ -773,13 +769,18 @@ async def refresh_missing_embeddings(
 
     remaining = db.count_profiles_missing_embedding(provider_key)
     dim_label = f"{emb_dim} 维" if emb_dim > 0 else ""
-    summary_msg = (
-        f"已成功为 {len(updated_ids)} 首曲目补全 {dim_label}语义向量（{emb_model}），下次打开歌单即刻生效！"
-        if updated_ids
-        else "向量接口未返回有效向量，请检查 API 额度或网络连通性。"
-    )
+    if remaining == 0 and updated_ids:
+        summary_msg = f"已成功为 {len(updated_ids)} 首曲目补全 {dim_label}语义向量（{emb_model}），下次打开歌单即刻生效！"
+    elif remaining == 0 and not updated_ids:
+        summary_msg = "待补全曲目在执行期间已被外部更新或清理，当前缓存无缺失语义向量。"
+    elif updated_ids:
+        summary_msg = (
+            f"已为 {len(updated_ids)} 首曲目补全 {dim_label}语义向量，但仍有 {remaining} 首未能获取有效向量，请稍后重试。"
+        )
+    else:
+        summary_msg = f"向量接口未返回有效向量（仍有 {remaining} 首缺失），请检查 API 额度或网络连通性。"
     return EmbeddingBackfillOutcome(
-        ok=len(updated_ids) > 0 and remaining == 0,
+        ok=remaining == 0,
         provider_key=provider_key,
         embedding_model=emb_model,
         updated_count=len(updated_ids),

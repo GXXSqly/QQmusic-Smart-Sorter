@@ -207,7 +207,7 @@ async def test_gemini_embed_texts_wraps_content_items_and_falls_back_if_collapse
 
     provider = GeminiProvider.__new__(GeminiProvider)
     provider._embedding_model = "gemini-embedding-2"
-    provider._embedding_dim = 768
+    provider._embedding_dim = 2
     provider._max_retries = 0
     provider._retry_base_delay = 0.0
     provider._client = SimpleNamespace(aio=SimpleNamespace(models=_FakeModels()))
@@ -227,6 +227,17 @@ async def test_gemini_embed_texts_wraps_content_items_and_falls_back_if_collapse
     provider._client = SimpleNamespace(aio=SimpleNamespace(models=_CollapsingModels()))
     fallback_vecs = await provider.embed_texts(["短", "长一点"])
     assert fallback_vecs == [[1.0, 1.0], [3.0, 1.0]]
+
+    # R09 guard: single-item fallback must reject empty or multi-vector anomalous responses
+    class _BadSingleModels:
+        async def embed_content(self, *, model, contents, config):
+            if isinstance(contents, list):
+                return SimpleNamespace(embeddings=[SimpleNamespace(values=[0.5, 0.5])])
+            return SimpleNamespace(embeddings=[SimpleNamespace(values=[1.0, 2.0]), SimpleNamespace(values=[3.0, 4.0])])
+
+    provider._client = SimpleNamespace(aio=SimpleNamespace(models=_BadSingleModels()))
+    with pytest.raises(RuntimeError, match="单条向量响应数量异常"):
+        await provider.embed_texts(["甲", "乙"])
 
 
 def test_cli_ui_help_exposes_demo_flag() -> None:

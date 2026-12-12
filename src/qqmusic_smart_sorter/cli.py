@@ -470,7 +470,13 @@ def cache(
                         )
                     console.print(diff_tbl)
         except Exception as exc:
-            console.print(f"[bold red]增量补全版本识别失败：[/bold red]{exc}")
+            from .providers import format_safe_upstream_error
+
+            secrets = [s for s in (settings.gemini_api_key, settings.openai_api_key) if s]
+            safe_msg = format_safe_upstream_error(
+                exc, action="增量补全版本识别失败", extra_secrets=secrets
+            )
+            console.print(f"[bold red]{safe_msg}[/bold red]")
             raise typer.Exit(code=1) from exc
 
     if backfill_embeddings:
@@ -503,12 +509,23 @@ def cache(
                             on_progress=_on_emb_progress,
                         )
                     )
+            if not emb_outcome.ok:
+                console.print(f"[bold yellow]⚠️ {emb_outcome.message}[/bold yellow]")
+                raise typer.Exit(code=1)
             if emb_outcome.updated_count == 0:
                 console.print(f"[green]{emb_outcome.message}[/green]")
             else:
                 console.print(f"[bold green]✅ {emb_outcome.message}[/bold green]")
+        except typer.Exit:
+            raise
         except Exception as exc:
-            console.print(f"[bold red]增量补全语义向量失败：[/bold red]{exc}")
+            from .providers import format_safe_upstream_error
+
+            secrets = [s for s in (settings.gemini_api_key, settings.openai_api_key) if s]
+            safe_msg = format_safe_upstream_error(
+                exc, action="增量补全语义向量失败", extra_secrets=secrets
+            )
+            console.print(f"[bold red]{safe_msg}[/bold red]")
             raise typer.Exit(code=1) from exc
 
     with SongCacheDB(db_path) as db:

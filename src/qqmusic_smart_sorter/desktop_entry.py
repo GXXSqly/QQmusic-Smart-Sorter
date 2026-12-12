@@ -30,24 +30,22 @@ from .runtime_paths import get_env_file_path, get_runtime_base_dir, is_frozen
 
 
 def _apply_zero_key_first_run_default() -> None:
-    """In frozen standalone bundles with no `.env` and no API keys configured, default to `native_only`
-    so non-technical users can sort playlists immediately on first launch and optionally add a Key later.
+    """In frozen standalone bundles with no `.env` and no explicit provider/default-provider key,
+    default to `native_only` so non-technical users can sort playlists immediately on first launch.
+
+    Respects explicit `QMSS_AI_PROVIDER` and existing `.env`. Ignores unrelated ambient env vars
+    such as `GOOGLE_CLOUD_PROJECT` or an incomplete `QMSS_OPENAI_BASE_URL` when `QMSS_AI_PROVIDER`
+    is unset (because `Settings` defaults to `gemini_ai_studio`, which requires `GEMINI_API_KEY`).
     """
     if not is_frozen():
         return
-    if any(
-        os.environ.get(k)
-        for k in (
-            "QMSS_AI_PROVIDER",
-            "GEMINI_API_KEY",
-            "GOOGLE_CLOUD_PROJECT",
-            "QMSS_OPENAI_BASE_URL",
-            "QMSS_OPENAI_API_KEY",
-        )
-    ):
+    if (os.environ.get("QMSS_AI_PROVIDER") or "").strip():
         return
-    if not get_env_file_path().is_file():
-        os.environ["QMSS_AI_PROVIDER"] = "native_only"
+    if get_env_file_path().is_file():
+        return
+    if (os.environ.get("GEMINI_API_KEY") or "").strip():
+        return
+    os.environ["QMSS_AI_PROVIDER"] = "native_only"
 
 
 def parse_desktop_args(argv: list[str] | None = None) -> argparse.Namespace:

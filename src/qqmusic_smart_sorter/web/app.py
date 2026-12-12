@@ -100,6 +100,16 @@ def create_web_app(
             raise HTTPException(status_code=404, detail="Icon not found.")
         return FileResponse(APP_ICON_PATH, media_type="image/x-icon")
 
+    @app.get("/api/health", include_in_schema=False)
+    async def health_check() -> dict[str, object]:
+        """Side-effect-free instance probe (NEVER touches OS keyring, SQLite, or user files)."""
+        return {
+            "ok": True,
+            "app": "qqmusic-smart-sorter",
+            "version": __version__,
+            "demo_mode": state.demo_mode,
+        }
+
     app.include_router(build_auth_router(state))
     app.include_router(build_settings_router(state))
     app.include_router(build_lifecycle_router(state))

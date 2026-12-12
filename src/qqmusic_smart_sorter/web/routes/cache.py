@@ -7,7 +7,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
 
-from ...providers import create_provider
+from ...providers import create_provider, format_safe_upstream_error, redact_secret_text
 from ...qqmusic import PlaylistSafetyError
 from ...services import (
     DEMO_PROVIDER_KEY,
@@ -136,13 +136,19 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 prog.total = outcome.updated_count
                 prog.message = outcome.message
             except ValueError as exc:
+                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
+                safe_msg = redact_secret_text(str(exc), extra_secrets=secrets)
                 prog.stage = "error"
-                prog.message = str(exc)
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                prog.message = safe_msg
+                raise HTTPException(status_code=400, detail=safe_msg) from exc
             except Exception as exc:
+                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
+                safe_msg = format_safe_upstream_error(
+                    exc, action="增量补全版本识别失败", extra_secrets=secrets
+                )
                 prog.stage = "error"
-                prog.message = str(exc)
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+                prog.message = safe_msg
+                raise HTTPException(status_code=500, detail=safe_msg) from exc
             finally:
                 prog.running = False
 
@@ -203,18 +209,24 @@ def build_cache_router(state: StudioState) -> APIRouter:
                         override_mode=override_mode,
                         on_progress=_on_progress,
                     )
-                prog.stage = "done"
+                prog.stage = "done" if outcome.ok else "error"
                 prog.current = outcome.updated_count
-                prog.total = outcome.updated_count
+                prog.total = outcome.updated_count + outcome.remaining_missing
                 prog.message = outcome.message
             except ValueError as exc:
+                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
+                safe_msg = redact_secret_text(str(exc), extra_secrets=secrets)
                 prog.stage = "error"
-                prog.message = str(exc)
-                raise HTTPException(status_code=400, detail=str(exc)) from exc
+                prog.message = safe_msg
+                raise HTTPException(status_code=400, detail=safe_msg) from exc
             except Exception as exc:
+                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
+                safe_msg = format_safe_upstream_error(
+                    exc, action="增量补全语义向量失败", extra_secrets=secrets
+                )
                 prog.stage = "error"
-                prog.message = str(exc)
-                raise HTTPException(status_code=500, detail=str(exc)) from exc
+                prog.message = safe_msg
+                raise HTTPException(status_code=500, detail=safe_msg) from exc
             finally:
                 prog.running = False
 
