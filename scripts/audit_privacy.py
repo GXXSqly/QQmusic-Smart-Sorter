@@ -13,9 +13,11 @@ Run locally or in GitHub Actions CI:
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -64,11 +66,33 @@ ALLOWLIST_PATTERNS: dict[str, list[re.Pattern[str]]] = {
 }
 
 
+def _sanitized_git_env(base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """Strip malformed `GIT_CONFIG_COUNT` triplets so `git ls-files` never exits 128."""
+    env = dict(os.environ if base_env is None else base_env)
+    raw_count = env.get("GIT_CONFIG_COUNT")
+    if raw_count is None:
+        return env
+    try:
+        count = int(raw_count)
+    except ValueError:
+        count = -1
+    valid = count >= 0 and all(
+        f"GIT_CONFIG_KEY_{idx}" in env and f"GIT_CONFIG_VALUE_{idx}" in env
+        for idx in range(count)
+    )
+    if not valid:
+        for key in list(env):
+            if key == "GIT_CONFIG_COUNT" or key.startswith(("GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_")):
+                env.pop(key, None)
+    return env
+
+
 def _git_candidate_files(root: Path) -> list[str]:
     """Return tracked + untracked-non-ignored relative POSIX paths from git."""
     proc = subprocess.run(
         ["git", "ls-files", "--cached", "--others", "--exclude-standard"],
         cwd=root,
+        env=_sanitized_git_env(),
         capture_output=True,
         text=True,
         check=True,

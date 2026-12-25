@@ -127,3 +127,9 @@
   4. 将 1,110 行 `workflow.py` 中的纯 Rich 渲染拆离至 `cli_views.py`，`workflow.py` 精简至 ~517 行；
   5. 将前端 `modals.js`（709 行）与 `app.js`（1,027 行）拆出 `proof_modal.js`、`queue_bar.js`、`track_table.js`，全部 11 个 ES 模块经 `node --check` 与隔离演示浏览器只读验收 0 报错；
   6. 新增 `tests/test_architecture_boundaries.py` 固化依赖方向与拆分模块单测，新增 `docs/MODULE_BOUNDARIES.md` 并同步更新 `CONTRIBUTING.md`、`docs/CURRENT_STATE.md` 与 `ADR-029`。本地验证全绿，仅本地提交，未推送。
+
+### 2026-12-26（三路并行改进成果集成与共享模块收口）
+- 汇总并集成「优化产品体验与交互」「优化性能与资源使用」「完善测试与工程规范」三路并行成果（三路文件零冲突），落实全部跨模块协调需求：
+  1. **后端/CLI 与体验联动**：`web/routes/sort.py`、`workflow.py` 与 `cli_views.py` 透传 `provider_key` 到 `build_sort_proof_report` 并按五档 `verdict` / 覆盖率 / 原生估算说明渲染终端实证；CLI `qmss compare` 新增 `--loop/--no-loop` 统一口径与 `尾→首循环` 列；CLI 富化显式传入 `auth_scope` 与 `source_scope` 与 Web 保持一致隔离语义；修复集成测试暴露的 `sort_proof.py` 能量骤变 1→7 退步时仍将拆开旧相邻计为正面改善而误判为 `mixed` 的缺陷。
+  2. **存储索引与曲库前端真分页**：`storage/schema.py` 增加 `idx_songs_native_updated_at` 与 `idx_songs_profile_provider` 只增索引，`storage/cache.py` 借助 `PRAGMA user_version = 3` 跳过已升级库重复建表/迁移检查（保留旧库升级前 WAL 备份）；`web/static/js/cache_view.js` 与 `index.html`/`app.js` 接入 `/api/cache/songs` `limit=100` + `offset` + `total_matched` 实现「加载更多」真分页，并清理旧版「歌单体检」残留文案。
+  3. **集成测试与状态收口**：新增 `tests/test_ux_and_integration.py` 固化五档实证、统一口径 6 模式、跨模式新歌标记、CLI 视图、曲库分页与旧库升级索引契约；更新 `docs/CURRENT_STATE.md` 完整任务清单状态（已完成/部分完成/受阻/暂缓）与 `ADR-030`。`scripts/check_all.py`（267 项 pytest、Ruff、11 个 JS 模块语法、uv.lock 与隐私审计）全绿，隔离演示浏览器只读验收 0 报错；仅本地提交，未推送。

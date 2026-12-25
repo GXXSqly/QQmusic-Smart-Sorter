@@ -14,22 +14,32 @@ import {
   debouncedLoadCache,
   deleteCachedSong,
   loadCacheLibrary,
+  loadMoreCacheSongs,
   setCacheScope,
   setCacheVersionFilter,
   updateCacheIndicators,
 } from './cache_view.js';
-import { hidePointTip, renderCurveSvg, setChartMode, showPointTip } from './charts.js';
+import {
+  hidePointTip,
+  initChartPanelState,
+  renderCurveSvg,
+  setChartMode,
+  showPointTip,
+  toggleChartPanel,
+} from './charts.js';
 import { startLifecycleHeartbeat } from './lifecycle.js';
 import {
   cancelUndoPreview,
   confirmDismissRecover,
   confirmUndoSnapshot,
   configureModalCallbacks,
+  dismissPostApplyBanner,
   executeApply,
   openApplyModal,
   openCompareModal,
   openProofModal,
   openSnapshotsModal,
+  renderPendingWriteBanner,
   undoSnapshot,
 } from './modals.js';
 import {
@@ -59,14 +69,108 @@ import {
 } from './settings.js';
 import {
   configureTrackTableCallbacks,
+  jumpToNextChangedTrack,
+  jumpToNextNewTrack,
+  jumpToTrackPosition,
+  moveTrackByOffset,
   onRowDragEnd,
   onRowDragLeave,
   onRowDragOver,
   onRowDragStart,
   onRowDrop,
+  onTrackRowKeydown,
   renderIncrementalPanel,
   renderTrackTable,
 } from './track_table.js';
+
+const _modalTriggerMap = new Map();
+const _openModalStack = [];
+
+function setupModalAccessibility() {
+  const backdrops = Array.from(document.querySelectorAll('.modal-backdrop'));
+  const wasOpen = new WeakMap();
+
+  const handleStateChange = backdrop => {
+    const open = window.getComputedStyle(backdrop).display !== 'none';
+    const prev = Boolean(wasOpen.get(backdrop));
+    if (open === prev) return;
+    wasOpen.set(backdrop, open);
+
+    if (open) {
+      const active = document.activeElement;
+      if (active && active !== document.body && !backdrop.contains(active)) {
+        _modalTriggerMap.set(backdrop.id, active);
+      }
+      const idx = _openModalStack.indexOf(backdrop.id);
+      if (idx >= 0) _openModalStack.splice(idx, 1);
+      _openModalStack.push(backdrop.id);
+      requestAnimationFrame(() => {
+        const dialog = backdrop.querySelector('.modal');
+        if (dialog && !backdrop.contains(document.activeElement)) {
+          dialog.focus();
+        }
+      });
+    } else {
+      const idx = _openModalStack.indexOf(backdrop.id);
+      if (idx >= 0) _openModalStack.splice(idx, 1);
+      const trigger = _modalTriggerMap.get(backdrop.id);
+      _modalTriggerMap.delete(backdrop.id);
+      if (trigger && typeof trigger.focus === 'function' && document.contains(trigger)) {
+        requestAnimationFrame(() => trigger.focus());
+      }
+    }
+  };
+
+  const observer = new MutationObserver(mutations => {
+    for (const m of mutations) {
+      if (m.target && m.target.classList && m.target.classList.contains('modal-backdrop')) {
+        handleStateChange(m.target);
+      }
+    }
+  });
+  for (const el of backdrops) {
+    wasOpen.set(el, window.getComputedStyle(el).display !== 'none');
+    observer.observe(el, { attributes: true, attributeFilter: ['style'] });
+  }
+
+  document.addEventListener('keydown', evt => {
+    if (evt.key !== 'Escape' || !_openModalStack.length) return;
+    const topId = _openModalStack[_openModalStack.length - 1];
+    evt.preventDefault();
+    if (topId === 'authModal') {
+      closeAuthModal();
+    } else {
+      closeModal(topId);
+    }
+  });
+}
+
+function onPlaylistListKeydown(evt) {
+  const buttons = Array.from(document.querySelectorAll('#playlistList button.pl-item'));
+  if (!buttons.length) return;
+  const idx = buttons.indexOf(document.activeElement);
+  if (idx < 0) return;
+  if (evt.key === 'ArrowDown') {
+    evt.preventDefault();
+    buttons[(idx + 1) % buttons.length].focus();
+  } else if (evt.key === 'ArrowUp') {
+    evt.preventDefault();
+    buttons[(idx - 1 + buttons.length) % buttons.length].focus();
+  } else if (evt.key === 'Home') {
+    evt.preventDefault();
+    buttons[0].focus();
+  } else if (evt.key === 'End') {
+    evt.preventDefault();
+    buttons[buttons.length - 1].focus();
+  }
+}
+
+const PROVIDER_DISPLAY_NAMES = {
+  gemini_ai_studio: 'Gemini 4 Neon（AI Studio）',
+  gemini_vertex: 'Google Cloud Vertex AI',
+  openai_compatible: 'OpenAI 兼容 / 本地模型',
+  native_only: '无 Key 原生模式（规则估计）',
+};
 
 function renderMosaic(covers) {
   const box = document.getElementById('mosaicBox');
@@ -119,6 +223,10 @@ async function handleSystemWake() {
 }
 
 async function init() {
+  initChartPanelState();
+  setupModalAccessibility();
+  const plListEl = document.getElementById('playlistList');
+  if (plListEl) plListEl.addEventListener('keydown', onPlaylistListKeydown);
   startLifecycleHeartbeat({ onWake: handleSystemWake });
   try {
     state.status = await api('/api/status');
@@ -160,7 +268,7 @@ async function loadPlaylists({ forceCloud = false } = {}) {
       document.getElementById('playlistList').innerHTML = `
         <div style="padding:18px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">
           <div style="color:var(--muted);font-size:13px;line-height:1.6;">尚未登录 QQ 音乐，扫码后即可自动读取你的全部自建歌单。</div>
-          <button class="btn sm soft-emerald" onclick="openAuthModal({ autoStartQr: true })">立即扫码登录</button>
+          <button class="btn sm soft-emerald" type="button" onclick="openAuthModal({ autoStartQr: true })">立即扫码登录</button>
         </div>`;
       return;
     }
@@ -180,25 +288,37 @@ function renderPlaylists() {
     return;
   }
   list.innerHTML = filtered.map(p => {
-    const active = p.dirid === state.currentDirid && state.activeTab === 'playlists' ? ' active' : '';
+    const isActive = p.dirid === state.currentDirid && state.activeTab === 'playlists';
+    const active = isActive ? ' active' : '';
     const diff = state.diffsByDirid[p.dirid];
-    let badgeHtml = `<span class="badge">${p.songnum} 首</span>`;
+    const badges = [];
     if (diff && diff.added_count > 0) {
-      badgeHtml = `<span class="badge diff">+${diff.added_count} 新歌</span>`;
+      badges.push(`<span class="badge new-tag">+${diff.added_count} 新歌</span>`);
+      if (diff.removed_count > 0) {
+        badges.push(`<span class="badge diff">移除 ${diff.removed_count} 首</span>`);
+      }
+    } else if (diff && diff.removed_count > 0) {
+      badges.push(`<span class="badge diff">移除 ${diff.removed_count} 首</span>`);
+    } else if (diff && diff.order_drifted) {
+      badges.push('<span class="badge diff">顺序已变</span>');
     } else if (p.tracked) {
-      badgeHtml = `<span class="badge tracked">${p.songnum} 首</span>`;
+      badges.push(`<span class="badge tracked">${p.songnum} 首</span>`);
+    } else {
+      badges.push(`<span class="badge">${p.songnum} 首</span>`);
     }
     const subTag = p.is_favorites
       ? `<div class="pl-tag-line fav-tag">♥ 红心收藏${p.tracked ? ' · 已智能整理' : ''}</div>`
       : (p.tracked ? '<div class="pl-tag-line">已智能整理</div>' : '');
     return `
-      <div class="pl-item${active}" onclick="selectPlaylist(${p.dirid})">
-        <div style="min-width:0;">
+      <button class="pl-item${active}" type="button" data-dirid="${p.dirid}"
+              aria-current="${isActive ? 'true' : 'false'}"
+              onclick="selectPlaylist(${p.dirid})">
+        <div style="min-width:0;flex:1;">
           <div class="pl-title">${escapeHtml(p.title)}</div>
           ${subTag}
         </div>
-        ${badgeHtml}
-      </div>`;
+        <div class="pl-badges">${badges.join('')}</div>
+      </button>`;
   }).join('');
 }
 
@@ -206,7 +326,7 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
   const version = ++catalogVersion;
   const btn = document.getElementById('diffBtn');
   btn.disabled = true;
-  btn.textContent = fromLogin ? '登录成功，正在同步新账号歌单...' : '正在同步云端并检查新歌...';
+  btn.textContent = fromLogin ? '登录成功，正在同步新账号歌单...' : '正在检查云端变化...';
   try {
     const data = await api('/api/diff', {
       method: 'POST',
@@ -256,7 +376,7 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
     }
   } finally {
     btn.disabled = false;
-    btn.textContent = '同步云端 & 检查新歌';
+    btn.textContent = '检查云端变化';
   }
 }
 
@@ -303,6 +423,7 @@ async function selectPlaylist(dirid) {
   }
   state.currentDirid = dirid;
   state.preview = null;
+  dismissPostApplyBanner();
   document.getElementById('editorView').style.display = 'none';
   state.lockedPositions = {};
   state.incrementalOrderSource = 'current';
@@ -330,7 +451,13 @@ function acceptPreview(data, version) {
   }
   const button = document.getElementById('applyBtn');
   button.disabled = false;
-  button.textContent = data.pending ? '只读核验上次操作' : '应用新顺序到 QQ 音乐';
+  if (data.pending) {
+    button.textContent = '只读核验上次操作';
+  } else if (Number(data.moved_count || 0) === 0) {
+    button.textContent = '校准本地记录';
+  } else {
+    button.textContent = '确认新顺序';
+  }
   renderEditor();
   return true;
 }
@@ -339,6 +466,11 @@ async function reloadCurrentPlaylist(forceCloud = false) {
   if (state.currentDirid === null) return;
   const version = beginPreview();
   const dirid = state.currentDirid;
+  const loadErr = document.getElementById('loadErrorBox');
+  if (loadErr) {
+    loadErr.style.display = 'none';
+    loadErr.innerHTML = '';
+  }
   const provider = document.getElementById('providerSelect').value;
   document.getElementById('emptyState').style.display = 'none';
   startProgressPolling(dirid, {
@@ -359,6 +491,19 @@ async function reloadCurrentPlaylist(forceCloud = false) {
   } catch (err) {
     if (version !== requestVersion) return;
     stopProgressPolling();
+    if (loadErr) {
+      loadErr.style.display = 'flex';
+      loadErr.innerHTML = `
+        <div style="min-width:0;flex:1;"><strong>歌单加载未完成：</strong>${escapeHtml(err.message)}</div>
+        <div class="banner-actions">
+          <button class="btn sm soft-emerald" type="button" onclick="reloadCurrentPlaylist(${Boolean(forceCloud)})">重试加载</button>
+          ${err.status === 401 ? '<button class="btn sm" type="button" onclick="openAuthModal({ autoStartQr: true })">重新扫码登录</button>' : ''}
+        </div>
+      `;
+    }
+    if (state.preview) {
+      document.getElementById('applyBtn').disabled = false;
+    }
     showToast(err.message, true);
     if (err.status === 401) {
       openAuthModal({ autoStartQr: true });
@@ -426,6 +571,7 @@ async function refreshPreview() {
     acceptPreview(data, version);
   } catch (err) {
     if (version !== requestVersion) return;
+    if (state.preview) document.getElementById('applyBtn').disabled = false;
     showToast(err.message, true);
   }
 }
@@ -462,21 +608,55 @@ function renderEditor() {
   document.getElementById('emptyState').style.display = 'none';
   document.getElementById('editorView').style.display = 'flex';
 
+  renderPendingWriteBanner(p);
   renderMosaic(p.mosaic_covers);
   document.getElementById('plHeading').textContent = p.title;
   document.getElementById('plMetaBadge').textContent = `共 ${p.count} 首`;
+
+  const dirBadge = document.getElementById('writeDirectionBadge');
+  if (dirBadge) {
+    if (p.pending) {
+      dirBadge.className = 'badge direction-pending';
+      dirBadge.textContent = '待核验 · 已暂停写入';
+    } else if (Number(p.moved_count || 0) === 0) {
+      dirBadge.className = 'badge direction-synced';
+      dirBadge.textContent = '已与云端顺序一致';
+    } else {
+      dirBadge.className = 'badge direction-read';
+      dirBadge.textContent = '只读预览 · 未改云端';
+    }
+  }
+
   const isDemo = Boolean(state.status && state.status.demo_mode);
+  const isNative = Boolean(p.is_native_engine) || String(p.provider_key || '').startsWith('native_only');
+  const selectedProvider = document.getElementById('providerSelect').value;
+  const defaultProvider = (state.status && state.status.default_provider) || selectedProvider;
+  const actualEngineDesc = isNative
+    ? '无 Key 原生模式（官方标签 + 规则估计）'
+    : p.provider_key;
+  const defaultDiffHint = selectedProvider !== defaultProvider
+    ? ` · 默认引擎仍为 ${PROVIDER_DISPLAY_NAMES[defaultProvider] || defaultProvider}`
+    : '';
   const sourceLabel = isDemo
-    ? '离线体验沙盒 · 真实四路融合与确定性排序引擎'
+    ? '离线体验沙盒（示例）'
     : (p.load_source === 'cloud'
-      ? '已同步 QQ 音乐云端最新曲序'
-      : '本地缓存秒开（手机端改动后点左侧「同步云端 & 检查新歌」）');
-  document.getElementById('providerNote').textContent = `特征引擎：${p.provider_key} · ${sourceLabel}`;
+      ? '已只读同步云端最新曲序'
+      : '本地缓存秒开（手机改歌后点左侧「检查云端变化」）');
+  document.getElementById('providerNote').textContent =
+    `本单实际引擎：${actualEngineDesc}${defaultDiffHint} · ${sourceLabel}`;
+
+  const genreHeader = document.getElementById('colGenreHeader');
+  const vibeHeader = document.getElementById('colVibeHeader');
+  if (genreHeader) genreHeader.textContent = isNative ? '官方流派 / 标签' : 'AI 细分曲风';
+  if (vibeHeader) vibeHeader.textContent = isNative ? '规则听感摘要（原生估计）' : 'AI 乐评听感';
 
   const diffBadge = document.getElementById('diffBannerBadge');
   if (p.added_since_baseline > 0) {
     diffBadge.style.display = 'inline-block';
-    diffBadge.textContent = `发现 +${p.added_since_baseline} 首新歌（已推荐增量精准插空）`;
+    diffBadge.textContent = `新增 +${p.added_since_baseline} 首新歌`;
+  } else if (p.removed_since_baseline > 0) {
+    diffBadge.style.display = 'inline-block';
+    diffBadge.textContent = `已移除 ${p.removed_since_baseline} 首`;
   } else {
     diffBadge.style.display = 'none';
   }
@@ -485,7 +665,9 @@ function renderEditor() {
 
   const modes = (state.status && state.status.modes) || [];
   document.getElementById('modeBar').innerHTML = modes.map(m => `
-    <button class="mode-pill${m.id === state.currentMode ? ' active' : ''}" onclick="switchMode('${m.id}')">
+    <button class="mode-pill${m.id === state.currentMode ? ' active' : ''}" type="button"
+            aria-pressed="${m.id === state.currentMode ? 'true' : 'false'}"
+            onclick="switchMode('${m.id}')">
       ${escapeHtml(m.label)}
     </button>
   `).join('');
@@ -555,10 +737,19 @@ function renderEditor() {
   const cacheNoteEl = document.getElementById('kpiCacheNote');
   if (cacheNoteEl) {
     const newlyFetched = Math.max(p.count - p.native_cache_hits, p.count - p.ai_cache_hits);
-    cacheNoteEl.title = `本地缓存详情：QQ 音乐曲目信息已记住 ${p.native_cache_hits}/${p.count} 首，AI 乐评画像已记住 ${p.ai_cache_hits}/${p.count} 首。`;
-    cacheNoteEl.textContent = newlyFetched === 0
-      ? '⚡ 本地已全部记忆 · 本次 0 费用秒开'
-      : `✨ 本次新分析 ${newlyFetched} 首（已永久存入本地，下次秒开）`;
+    const profileDesc = isNative
+      ? `原生规则画像已记住 ${p.ai_cache_hits}/${p.count} 首（无外部 AI 调用）`
+      : `AI 乐评画像已记住 ${p.ai_cache_hits}/${p.count} 首`;
+    cacheNoteEl.title = `本地缓存详情：QQ 音乐曲目信息已记住 ${p.native_cache_hits}/${p.count} 首，${profileDesc}。`;
+    if (isNative) {
+      cacheNoteEl.textContent = newlyFetched === 0
+        ? '⚡ 原生规则已缓存 · 0 费用秒开'
+        : `✨ 本次新生成 ${newlyFetched} 首原生规则画像（0 费用）`;
+    } else {
+      cacheNoteEl.textContent = newlyFetched === 0
+        ? '⚡ 本地已全部记忆 · 本次 0 费用秒开'
+        : `✨ 本次新分析 ${newlyFetched} 首（已永久存入本地，下次秒开）`;
+    }
   }
 
   renderCurveSvg(p);
@@ -644,6 +835,7 @@ Object.assign(window, {
   setNewTopCount,
   unlockConflictingLocks,
   toggleLoopClosure,
+  toggleChartPanel,
   setChartMode,
   showPointTip,
   hidePointTip,
@@ -652,6 +844,11 @@ Object.assign(window, {
   toggleLock,
   changeLockedSlot,
   clearAllLocks,
+  jumpToTrackPosition,
+  jumpToNextNewTrack,
+  jumpToNextChangedTrack,
+  moveTrackByOffset,
+  onTrackRowKeydown,
   onRowDragStart,
   onRowDragOver,
   onRowDragLeave,
@@ -662,6 +859,7 @@ Object.assign(window, {
   openApplyModal,
   executeApply,
   confirmDismissRecover,
+  dismissPostApplyBanner,
   openSnapshotsModal,
   undoSnapshot,
   confirmUndoSnapshot,
@@ -670,6 +868,7 @@ Object.assign(window, {
   setCacheVersionFilter,
   setCacheScope,
   loadCacheLibrary,
+  loadMoreCacheSongs,
   deleteCachedSong,
   backfillMissingVersions,
   backfillMissingEmbeddings,

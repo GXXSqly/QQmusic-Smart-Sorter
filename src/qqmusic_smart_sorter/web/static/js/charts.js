@@ -2,19 +2,67 @@
 
 import { escapeHtml, state, versionPillHtml } from './api.js';
 
-export function setChartMode(mode) {
+const CHART_EXPANDED_KEY = 'qmss_chart_expanded';
+
+export function isChartExpanded() {
+  const card = document.getElementById('chartCard');
+  return Boolean(card && !card.classList.contains('collapsed'));
+}
+
+export function setChartExpanded(expanded, { persist = true } = {}) {
+  const card = document.getElementById('chartCard');
+  const btn = document.getElementById('chartToggleBtn');
+  if (!card) return;
+  card.classList.toggle('collapsed', !expanded);
+  if (btn) {
+    btn.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+    btn.textContent = expanded ? '收起走势图 ▴' : '展开走势图 ▾';
+  }
+  if (persist) {
+    try {
+      window.localStorage.setItem(CHART_EXPANDED_KEY, expanded ? '1' : '0');
+    } catch (_) {}
+  }
+  if (expanded && state.preview) {
+    renderCurveSvg(state.preview);
+  }
+}
+
+export function initChartPanelState() {
+  let expanded = false;
+  try {
+    expanded = window.localStorage.getItem(CHART_EXPANDED_KEY) === '1';
+  } catch (_) {}
+  setChartExpanded(expanded, { persist: false });
+}
+
+export function toggleChartPanel() {
+  setChartExpanded(!isChartExpanded(), { persist: true });
+}
+
+export function setChartMode(mode, { autoExpand = false } = {}) {
   state.chartMode = mode;
   document.getElementById('chartTabEnergy').classList.toggle('active', mode === 'energy');
   document.getElementById('chartTabValence').classList.toggle('active', mode === 'valence');
   document.getElementById('chartTabBoth').classList.toggle('active', mode === 'both');
+  if (autoExpand && !isChartExpanded()) {
+    setChartExpanded(true, { persist: true });
+    return;
+  }
   if (state.preview) renderCurveSvg(state.preview);
 }
 
 export function renderCurveSvg(p) {
   const svg = document.getElementById('curveSvg');
   const legendEl = document.getElementById('chartLegend');
+  if (!svg || !legendEl) return;
   const W = 920, H = 225, padL = 54, padR = 22, padT = 20, padB = 30;
   const n = p.count;
+  if (n <= 0) {
+    legendEl.innerHTML = '';
+    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#a8a29e" font-size="13">当前歌单暂无曲目走势</text>`;
+    return;
+  }
   const xOf = i => (n <= 1 ? W / 2 : padL + (i / (n - 1)) * (W - padL - padR));
   const yOf = val => padT + (1 - Math.max(0, Math.min(10, val)) / 10) * (H - padT - padB);
   const toPath = arr => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
@@ -23,8 +71,9 @@ export function renderCurveSvg(p) {
   const isValence = state.chartMode === 'valence';
 
   let primaryArr, dashedArr, mainColor, gradId, topHint, botHint;
-  const insertedLegend = p.inserted_count > 0
-    ? '<span><i class="dot-swatch" style="background:#b54522;"></i>新增待插空曲目</span>'
+  const hasNewMarkers = p.inserted_count > 0 || (p.tracks || []).some(t => t.is_new_since_baseline);
+  const insertedLegend = hasNewMarkers
+    ? '<span><i class="dot-swatch" style="background:#b54522;"></i>新增曲目</span>'
     : '';
   if (isEnergy) {
     primaryArr = p.after_energies;
@@ -94,7 +143,8 @@ export function renderCurveSvg(p) {
     const cx = xOf(i).toFixed(1);
     const val = isValence ? t.valence : t.energy;
     const cy = yOf(val).toFixed(1);
-    const fill = t.is_locked ? '#c26d0a' : (t.is_inserted ? '#b54522' : mainColor);
+    const isNew = Boolean(t.is_new_since_baseline || t.is_inserted);
+    const fill = t.is_locked ? '#c26d0a' : (isNew ? '#b54522' : mainColor);
     const r = t.is_locked ? 6 : 4.5;
     return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="#fdfcf9" stroke-width="2"
               style="cursor:pointer;" onmouseenter="showPointTip(event, ${i})" onmouseleave="hidePointTip()"/>`;

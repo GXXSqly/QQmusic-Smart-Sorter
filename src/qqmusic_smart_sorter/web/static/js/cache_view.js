@@ -2,6 +2,69 @@
 
 import { api, coverThumbHtml, escapeHtml, showToast, state, versionPillHtml } from './api.js';
 
+const CACHE_PAGE_SIZE = 100;
+let _cacheOffset = 0;
+let _cacheLoadedCount = 0;
+let _cacheTotalMatched = 0;
+let _cacheRequestSeq = 0;
+let _cacheLoadingMore = false;
+
+function renderCacheSongRows(songs) {
+  return songs.map(s => {
+    const p = s.profile;
+    const albumText = s.album ? ` · 《${escapeHtml(s.album)}》` : '';
+    return `
+      <tr>
+        <td>
+          <div class="song-cell">
+            ${coverThumbHtml(s.cover_url)}
+            <div style="min-width:0;">
+              <div class="song-title">${escapeHtml(s.title)}${versionPillHtml(s.version_type, s.version_label)}</div>
+              <div class="song-meta">${escapeHtml((s.singers || []).join(' / '))}${albumText}</div>
+            </div>
+          </div>
+        </td>
+        <td>
+          <div class="genre-main">${escapeHtml(p ? p.primary_genre : (s.genre || '—'))}</div>
+          <div class="genre-sub">${escapeHtml(p ? p.sub_genre : '未生成 AI 画像')}</div>
+        </td>
+        <td>
+          ${p ? `
+            <div class="meter-pair">
+              <div class="meter-row"><span style="min-width:40px;white-space:nowrap;">能 ${p.energy.toFixed(1)}</span><div class="meter-bar"><div class="meter-fill-e" style="width:${Math.round(p.energy * 10)}%"></div></div></div>
+              <div class="meter-row"><span style="min-width:40px;white-space:nowrap;">情 ${p.valence.toFixed(1)}</span><div class="meter-bar"><div class="meter-fill-v" style="width:${Math.round(p.valence * 10)}%"></div></div></div>
+            </div>` : '<span style="color:var(--muted-2);">—</span>'}
+        </td>
+        <td style="font-weight:600;color:var(--muted);">${s.bpm || '—'}</td>
+        <td><div class="vibe-text">${escapeHtml(p ? p.vibe_summary : '—')}</div></td>
+        <td style="font-size:11.5px;color:var(--muted);">${escapeHtml((s.native_updated_at || '').replace('T', ' ').slice(0, 16))}</td>
+        <td><button class="btn sm danger" type="button" onclick="deleteCachedSong(${s.song_id}, '${escapeHtml(s.title).replace(/'/g, '')}')">重置</button></td>
+      </tr>`;
+  }).join('');
+}
+
+function updateCachePaginationUi() {
+  const shownEl = document.getElementById('cacheShownCount');
+  if (shownEl) {
+    shownEl.textContent = _cacheTotalMatched > _cacheLoadedCount
+      ? `当前显示 ${_cacheLoadedCount} / 共匹配 ${_cacheTotalMatched} 首`
+      : `当前显示 ${_cacheLoadedCount} 首`;
+  }
+  const wrap = document.getElementById('cacheLoadMoreWrap');
+  const btn = document.getElementById('cacheLoadMoreBtn');
+  if (!wrap || !btn) return;
+  const remaining = Math.max(0, _cacheTotalMatched - _cacheLoadedCount);
+  if (remaining > 0) {
+    wrap.style.display = 'flex';
+    btn.disabled = _cacheLoadingMore;
+    btn.textContent = _cacheLoadingMore
+      ? '正在加载更多曲目...'
+      : `加载更多曲目（剩余 ${remaining} 首）`;
+  } else {
+    wrap.style.display = 'none';
+  }
+}
+
 export function updateCacheIndicators(cs) {
   if (!cs) return;
   const el = document.getElementById('tabCacheCount');
@@ -29,14 +92,33 @@ export function setCacheScope(scope) {
   loadCacheLibrary();
 }
 
-export async function loadCacheLibrary() {
+export async function loadCacheLibrary(options = {}) {
+  const append = Boolean(options && options.append);
+  if (append && (_cacheLoadingMore || _cacheLoadedCount >= _cacheTotalMatched)) return;
+  const seq = ++_cacheRequestSeq;
   const q = encodeURIComponent(document.getElementById('cacheSearchInput').value || '');
   const ver = encodeURIComponent(state.cacheVersionFilter || '');
   const scope = encodeURIComponent(state.cacheScope || 'all');
   const tbody = document.getElementById('cacheTbody');
-  tbody.innerHTML = '<tr><td colspan="7" style="padding:24px;text-align:center;color:var(--muted);">正在读取本地 SQLite 缓存...</td></tr>';
+  const reqOffset = append ? _cacheOffset : 0;
+
+  if (append) {
+    _cacheLoadingMore = true;
+    updateCachePaginationUi();
+  } else {
+    _cacheOffset = 0;
+    _cacheLoadedCount = 0;
+    _cacheTotalMatched = 0;
+    const wrap = document.getElementById('cacheLoadMoreWrap');
+    if (wrap) wrap.style.display = 'none';
+    tbody.innerHTML = '<tr><td colspan="7" style="padding:24px;text-align:center;color:var(--muted);">正在读取本地 SQLite 缓存...</td></tr>';
+  }
+
   try {
-    const data = await api(`/api/cache/songs?q=${q}&version=${ver}&scope=${scope}&limit=500`);
+    const data = await api(
+      `/api/cache/songs?q=${q}&version=${ver}&scope=${scope}&limit=${CACHE_PAGE_SIZE}&offset=${reqOffset}`
+    );
+    if (seq !== _cacheRequestSeq) return;
     updateCacheIndicators(data.stats);
     const totalAll = Number(data.total_native_count ?? data.stats.native_songs ?? 0);
     const totalAcc = Number(data.account_song_count ?? 0);
@@ -62,7 +144,6 @@ export async function loadCacheLibrary() {
       : `本机共缓存 ${totalAll} 首`;
     document.getElementById('cacheDbInfo').textContent =
       `数据库文件：${data.db_path}（${data.db_size_kb} KB） · AI 画像 ${data.stats.ai_profiles} 条 · 当前账号已整理歌单 ${data.stats.tracked_playlists} 个`;
-    document.getElementById('cacheShownCount').textContent = `当前显示 ${data.songs.length} 首`;
 
     const upgradeBanner = document.getElementById('cacheUpgradeBanner');
     const missingCnt = Number(data.missing_version_count || 0);
@@ -88,47 +169,47 @@ export async function loadCacheLibrary() {
       }
     }
 
-    if (!data.songs.length) {
+    const songs = Array.isArray(data.songs) ? data.songs : [];
+    _cacheTotalMatched = Number(data.total_matched ?? (reqOffset + songs.length));
+
+    if (!append && !songs.length) {
+      _cacheLoadedCount = 0;
+      _cacheOffset = 0;
       const emptyText = data.scope === 'account' && Number(data.account_song_count || 0) === 0
         ? '当前账号尚无已打开或已整理的歌单曲目缓存；点左侧任意歌单加载后会自动归属统计，也可切换到「全部本机缓存」查看共享曲库。'
         : '没有符合条件的已缓存歌曲';
       tbody.innerHTML = `<tr><td colspan="7" style="padding:28px;text-align:center;color:var(--muted);line-height:1.6;">${emptyText}</td></tr>`;
+      updateCachePaginationUi();
       return;
     }
-    tbody.innerHTML = data.songs.map(s => {
-      const p = s.profile;
-      const albumText = s.album ? ` · 《${escapeHtml(s.album)}》` : '';
-      return `
-        <tr>
-          <td>
-            <div class="song-cell">
-              ${coverThumbHtml(s.cover_url)}
-              <div style="min-width:0;">
-                <div class="song-title">${escapeHtml(s.title)}${versionPillHtml(s.version_type, s.version_label)}</div>
-                <div class="song-meta">${escapeHtml((s.singers || []).join(' / '))}${albumText}</div>
-              </div>
-            </div>
-          </td>
-          <td>
-            <div class="genre-main">${escapeHtml(p ? p.primary_genre : (s.genre || '—'))}</div>
-            <div class="genre-sub">${escapeHtml(p ? p.sub_genre : '未生成 AI 画像')}</div>
-          </td>
-          <td>
-            ${p ? `
-              <div class="meter-pair">
-                <div class="meter-row"><span style="min-width:40px;white-space:nowrap;">能 ${p.energy.toFixed(1)}</span><div class="meter-bar"><div class="meter-fill-e" style="width:${Math.round(p.energy * 10)}%"></div></div></div>
-                <div class="meter-row"><span style="min-width:40px;white-space:nowrap;">情 ${p.valence.toFixed(1)}</span><div class="meter-bar"><div class="meter-fill-v" style="width:${Math.round(p.valence * 10)}%"></div></div></div>
-              </div>` : '<span style="color:var(--muted-2);">—</span>'}
-          </td>
-          <td style="font-weight:600;color:var(--muted);">${s.bpm || '—'}</td>
-          <td><div class="vibe-text">${escapeHtml(p ? p.vibe_summary : '—')}</div></td>
-          <td style="font-size:11.5px;color:var(--muted);">${escapeHtml((s.native_updated_at || '').replace('T', ' ').slice(0, 16))}</td>
-          <td><button class="btn sm danger" onclick="deleteCachedSong(${s.song_id}, '${escapeHtml(s.title).replace(/'/g, '')}')">重置</button></td>
-        </tr>`;
-    }).join('');
+
+    const rowsHtml = renderCacheSongRows(songs);
+    if (append) {
+      tbody.insertAdjacentHTML('beforeend', rowsHtml);
+      _cacheLoadedCount += songs.length;
+    } else {
+      tbody.innerHTML = rowsHtml;
+      _cacheLoadedCount = songs.length;
+    }
+    _cacheOffset = reqOffset + songs.length;
+    updateCachePaginationUi();
   } catch (err) {
-    tbody.innerHTML = `<tr><td colspan="7" style="padding:20px;color:var(--rose);">${escapeHtml(err.message)}</td></tr>`;
+    if (seq !== _cacheRequestSeq) return;
+    if (append) {
+      showToast(err.message, true);
+    } else {
+      tbody.innerHTML = `<tr><td colspan="7" style="padding:20px;color:var(--rose);">${escapeHtml(err.message)}</td></tr>`;
+    }
+  } finally {
+    if (seq === _cacheRequestSeq) {
+      _cacheLoadingMore = false;
+      updateCachePaginationUi();
+    }
   }
+}
+
+export async function loadMoreCacheSongs() {
+  return loadCacheLibrary({ append: true });
 }
 
 export async function backfillMissingVersions() {
@@ -290,7 +371,7 @@ function renderBackfillResultModal(res) {
     </div>
 
     <div style="margin-top:16px;font-size:12px;color:var(--muted);line-height:1.6;">
-      💡 <strong>生效位置</strong>：更新后的精细版本已永久存入本地 SQLite，将自动作用于「已缓存库」版本筛选、「歌单体检」非原唱清点，以及排序算法中录音室与 Live/翻唱/Remix 之间的顺滑衔接权重。
+      💡 <strong>生效位置</strong>：更新后的精细版本已永久存入本地 SQLite，将自动作用于「已缓存库」版本筛选、「排序前后实证对比」与曲目列表展示，以及排序算法中录音室与 Live/翻唱/Remix 之间的顺滑衔接权重。
     </div>`;
 
   modal.style.display = 'flex';

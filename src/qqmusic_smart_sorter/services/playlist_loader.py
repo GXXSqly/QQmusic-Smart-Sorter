@@ -9,6 +9,8 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+import numpy as np
+
 from ..config import SortMode
 from ..providers.base import SongMusicProfile, SongNativeFeatures
 from ..sorting import (
@@ -129,10 +131,19 @@ def refresh_context_after_apply(
     applied_order: Sequence[int],
 ) -> None:
     """Synchronize an in-memory `LoadedPlaylistContext` after a verified cloud reorder."""
+    idx = list(applied_order)
     ctx.tracks = live_tracks
-    ctx.natives = [ctx.natives[i] for i in applied_order]
-    ctx.profiles = [ctx.profiles[i] for i in applied_order]
-    ctx.sim = compute_fusion_similarity_matrix(ctx.natives, ctx.profiles)
+    ctx.natives = [ctx.natives[i] for i in idx]
+    ctx.profiles = [ctx.profiles[i] for i in idx]
+    n = len(idx)
+    if (
+        ctx.sim.shape == (n, n)
+        and len(live_tracks) == n
+        and (n == 0 or sorted(idx) == list(range(n)))
+    ):
+        ctx.sim = np.ascontiguousarray(ctx.sim[np.ix_(idx, idx)])
+    else:
+        ctx.sim = compute_fusion_similarity_matrix(ctx.natives, ctx.profiles)
     ctx.anchor_song_ids = [t.song_id for t in live_tracks]
     ctx.anchor_song_pairs = [(t.song_id, t.song_type) for t in live_tracks]
     ctx.baseline_ambiguous = False

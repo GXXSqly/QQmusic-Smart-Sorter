@@ -20,16 +20,16 @@
 
 ## 2. 本地开发环境搭建（Windows / macOS）
 
-需要 Python 3.11+，推荐使用 [`uv`](https://docs.astral.sh/uv/)：
+需要 Python 3.11+，推荐使用 [`uv`](https://docs.astral.sh/uv/) 按 `uv.lock` 锁定依赖搭建可复现环境：
 
 ```bash
-# Windows (PowerShell)
-uv venv .venv --python 3.12
-uv pip install --python .\.venv\Scripts\python.exe -e ".[all,dev]"
+# 推荐：严格按 uv.lock 同步锁定依赖（Windows / macOS 通用）
+uv sync --locked --python 3.12 --all-extras
 
-# macOS
+# 如需手动使用虚拟环境与范围安装
 uv venv .venv --python 3.12
-uv pip install --python ./.venv/bin/python -e ".[all,dev]"
+uv pip install --python .\.venv\Scripts\python.exe -e ".[all,dev]"   # Windows
+uv pip install --python ./.venv/bin/python -e ".[all,dev]"           # macOS
 ```
 
 ---
@@ -69,18 +69,31 @@ src/qqmusic_smart_sorter/
 
 ## 4. 提交前必跑检查清单
 
-所有改动提交前，请确保以下三项全部通过（与 GitHub Actions CI 完全一致）：
+所有改动提交前，推荐直接运行一键工程校验脚本（与 GitHub Actions 锁定依赖 CI 与发版门禁一致）：
 
 ```bash
-# 1. 代码风格与静态检查（0 告警）
+# 一键执行：版本一致性 + uv.lock 校验 + Ruff + 前端 ES 模块语法 + pytest + 隐私审计
+python scripts/check_all.py
+```
+
+也可以分步单独运行：
+
+```bash
+# 1. 锁文件与代码风格静态检查（0 告警）
+uv lock --check --offline
 ruff check src tests scripts
 
-# 2. 单元测试与集成测试（全绿）
+# 2. 前端 ES 模块语法检查（需本机安装 Node）
+node --check src/qqmusic_smart_sorter/web/static/js/app.js
+
+# 3. 单元测试与集成测试（全绿，绝不访问真实账号/歌单或外部 AI）
 pytest -q
 
-# 3. 全仓隐私与密钥泄露扫描（0 泄露）
+# 4. 全仓隐私与密钥泄露扫描（0 泄露）
 python scripts/audit_privacy.py
 ```
+
+> **CI 与发版门禁说明**：主 CI（`.github/workflows/ci.yml`）与 macOS CI 使用 `uv sync --locked --all-extras` 锁定依赖运行全量校验与 wheel 构建验证，同时保留独立的浮动依赖兼容任务（`floating-compat`）提前发现上游破坏性变更；发版工作流（`.github/workflows/release-package.yml`）强制先通过同提交质量、版本号与隐私门禁，再进行 Windows/macOS 打包冒烟与 SHA256 校验。
 
 ---
 

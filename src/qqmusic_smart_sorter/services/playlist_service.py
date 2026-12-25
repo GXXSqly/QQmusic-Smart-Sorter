@@ -9,7 +9,11 @@ Centralizes:
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+import asyncio
+from collections.abc import Awaitable, Callable, Hashable, Sequence
+from dataclasses import dataclass
+from typing import Any, Generic, TypeVar
+from weakref import WeakKeyDictionary
 
 from qqmusic_api.models.base import Song
 
@@ -30,11 +34,108 @@ from .models import (
 from .playlist_loader import backfill_missing_covers
 
 ProgressCallback = Callable[[str, int, int, str], None]
+_T = TypeVar("_T")
+
+
+def _silence_unobserved_exception(task: asyncio.Task[Any]) -> None:
+    if not task.cancelled():
+        task.exception()
+
+
+@dataclass
+class _InFlightCall(Generic[_T]):
+    task: asyncio.Task[_T]
+    waiters: int = 0
+
+
+class _AsyncSingleflight:
+    """Per-event-loop singleflight coalescer with waiter cancellation isolation."""
+
+    def __init__(self) -> None:
+        self._entries: dict[Hashable, _InFlightCall[Any]] = {}
+
+    def in_flight_count(self) -> int:
+        return len(self._entries)
+
+    async def do(
+        self,
+        key: Hashable,
+        factory: Callable[[], Awaitable[_T]],
+    ) -> _T:
+        entry = self._entries.get(key)
+        if entry is None:
+
+            async def _runner() -> _T:
+                try:
+                    return await factory()
+                finally:
+                    if self._entries.get(key) is entry:
+                        self._entries.pop(key, None)
+
+            entry = _InFlightCall(task=asyncio.create_task(_runner()))
+            self._entries[key] = entry
+
+        entry.waiters += 1
+        try:
+            return await asyncio.shield(entry.task)
+        finally:
+            entry.waiters -= 1
+            if entry.waiters <= 0:
+                if not entry.task.done():
+                    entry.task.cancel()
+                    if self._entries.get(key) is entry:
+                        self._entries.pop(key, None)
+                entry.task.add_done_callback(_silence_unobserved_exception)
+
+
+_LOOP_SINGLEFLIGHTS: WeakKeyDictionary[asyncio.AbstractEventLoop, _AsyncSingleflight] = (
+    WeakKeyDictionary()
+)
+
+
+def _get_loop_singleflight() -> _AsyncSingleflight:
+    loop = asyncio.get_running_loop()
+    sf = _LOOP_SINGLEFLIGHTS.get(loop)
+    if sf is None:
+        sf = _AsyncSingleflight()
+        _LOOP_SINGLEFLIGHTS[loop] = sf
+    return sf
 
 
 def provider_inputs(songs: Sequence[SongNativeFeatures], include_lyric: bool) -> list[SongNativeFeatures]:
     return [s.model_copy(update={"lyric_snippet": s.lyric_snippet if include_lyric else "",
                                  "fetch_errors": []}) for s in songs]
+
+
+async def coalesce_ai_enrichment(
+    *,
+    missing_ai: Sequence[SongNativeFeatures],
+    db: SongCacheDB,
+    provider: FeatureProvider,
+    include_lyric: bool,
+    refresh_ai: bool = False,
+    auth_scope: Hashable | None = None,
+    provider_scope: Hashable | None = None,
+) -> list[SongMusicProfile]:
+    """Coalesce identical in-flight AI profile enrichment calls scoped by DB, auth, source, and policy."""
+    if not missing_ai:
+        return []
+    db_scope = str(db.db_path.resolve())
+    effective_auth = auth_scope if auth_scope is not None else db.session()
+    effective_provider = provider_scope if provider_scope is not None else id(provider)
+    key = (
+        "ai_profiles",
+        db_scope,
+        effective_auth,
+        effective_provider,
+        provider.cache_key,
+        bool(include_lyric),
+        bool(refresh_ai),
+        tuple(int(s.song_id) for s in missing_ai),
+    )
+    sanitized = provider_inputs(missing_ai, include_lyric)
+    sf = _get_loop_singleflight()
+    return await sf.do(key, lambda: provider.enrich_profiles(sanitized))
 
 
 async def enrich_playlist_tracks(
@@ -48,8 +149,16 @@ async def enrich_playlist_tracks(
     refresh_native: bool = False,
     refresh_ai: bool = False,
     on_progress: ProgressCallback | None = None,
+    auth_scope: Hashable | None = None,
+    source_scope: Hashable | None = None,
+    provider_scope: Hashable | None = None,
 ) -> tuple[list[SongNativeFeatures], list[SongMusicProfile], int, int, int]:
     """Resolve native signals & AI profiles for `songs` using SQLite cache + degraded-fetch protection.
+
+    Coalesces concurrent identical in-flight native/AI fetches strictly scoped by
+    `(db_path, auth_scope, source_scope, include_lyric, refresh_flag, track_identity)`
+    so different credentials, sources, or lyric policies are never mixed and cancelling
+    one waiter never aborts other waiters.
 
     Returns `(ordered_natives, ordered_profiles, native_cache_hits, ai_cache_hits, degraded_native_count)`.
     """
@@ -65,15 +174,36 @@ async def enrich_playlist_tracks(
 
     native_hits = sum(1 for s in songs if s.id in native_map)
     degraded_count = 0
+    db_scope = str(db.db_path.resolve())
+    effective_auth = auth_scope if auth_scope is not None else db.session()
+    effective_source = source_scope if source_scope is not None else id(fetch_native_fn)
 
     if missing_native_songs:
         preserved = db.get_native_map(song_ids) if refresh_native and not include_lyric else {}
-        batch: list[SongNativeFeatures] = []
+        sf = _get_loop_singleflight()
         total_missing = len(missing_native_songs)
         for idx, s in enumerate(missing_native_songs, start=1):
             if on_progress is not None:
                 on_progress("fetching_native", idx, total_missing, f"限速拉取原生信号 ({idx}/{total_missing}): {s.name}")
-            feat = await fetch_native_fn(s)  # type: ignore[misc]
+
+            if not refresh_native:
+                fresh_cached = db.get_native_map([s.id]).get(s.id)
+                if fresh_cached is not None:
+                    native_map[s.id] = fresh_cached
+                    continue
+
+            native_key = (
+                "native",
+                db_scope,
+                effective_auth,
+                effective_source,
+                bool(include_lyric),
+                bool(refresh_native),
+                int(s.id),
+                int(getattr(s, "type", 0) or 0),
+                str(getattr(s, "mid", "") or ""),
+            )
+            feat = await sf.do(native_key, lambda song=s: fetch_native_fn(song))  # type: ignore[arg-type,misc]
             native_map[s.id] = feat
             if feat.fetch_degraded:
                 degraded_count += 1
@@ -81,12 +211,7 @@ async def enrich_playlist_tracks(
                 if s.id in preserved:
                     feat = feat.model_copy(update={"lyric_snippet": preserved[s.id].lyric_snippet})
                     native_map[s.id] = feat
-                batch.append(feat)
-            if len(batch) >= 5:
-                db.upsert_native(batch)
-                batch.clear()
-        if batch:
-            db.upsert_native(batch)
+                db.upsert_native([feat])
 
     ordered_natives = [native_map[s.id] for s in songs]
 
@@ -110,7 +235,15 @@ async def enrich_playlist_tracks(
                 len(missing_ai),
                 f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
             )
-        new_profiles = await provider.enrich_profiles(provider_inputs(missing_ai, include_lyric))
+        new_profiles = await coalesce_ai_enrichment(
+            missing_ai=missing_ai,
+            db=db,
+            provider=provider,
+            include_lyric=include_lyric,
+            refresh_ai=refresh_ai,
+            auth_scope=effective_auth,
+            provider_scope=provider_scope,
+        )
         cacheable_profiles = [
             p for p in new_profiles if not native_map[p.song_id].fetch_degraded
         ]

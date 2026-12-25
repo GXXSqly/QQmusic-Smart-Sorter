@@ -24,30 +24,92 @@ permissions:
   actions: read
 
 jobs:
+  verify-release-gate:
+    name: Pre-Release Quality, Privacy & Version Gate
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.reuse_run_id == '' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Verify uv.lock & sync locked environment
+        run: |
+          uv lock --check
+          uv sync --locked --python 3.12 --all-extras
+
+      - name: Verify package version consistency
+        env:
+          IS_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          uv run python - <<'PY'
+          import os
+          import tomllib
+          from pathlib import Path
+          from qqmusic_smart_sorter import __version__
+
+          pyproject_ver = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+          assert pyproject_ver == __version__, f"Version mismatch: pyproject.toml={pyproject_ver} vs __version__={__version__}"
+          if os.environ.get("IS_TAG") == "true":
+              tag = os.environ.get("TAG_NAME", "")
+              expected = f"v{__version__}"
+              assert tag == expected, f"Git tag {tag!r} does not match package version {expected!r}"
+          print(f"Version gate passed: v{__version__}")
+          PY
+
+      - name: Lint with Ruff
+        run: uv run ruff check src tests scripts
+
+      - name: Verify frontend ES module syntax (Node)
+        run: |
+          set -euo pipefail
+          for f in src/qqmusic_smart_sorter/web/static/js/*.js; do
+            node --check "$f"
+          done
+
+      - name: Run full unit & integration test suite
+        env:
+          NO_COLOR: "1"
+        run: uv run pytest -q
+
+      - name: Run repository privacy & secret leak audit
+        run: uv run python scripts/audit_privacy.py
+
   build-windows:
     name: Build Windows x64 Portable (.zip)
+    needs: [verify-release-gate]
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.reuse_run_id == '' }}
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
-          cache: pip
+          enable-cache: true
 
-      - name: Install runtime and packaging dependencies
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install locked runtime and packaging dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[all,packaging]"
+          uv lock --check
+          uv sync --locked --python 3.12 --all-extras
 
       - name: Build Windows portable bundle & run smoke test
         env:
           PYTHONUTF8: "1"
           PYTHONIOENCODING: "utf-8"
-        run: python scripts/build_release_bundle.py --smoke-test
+        run: uv run python scripts/build_release_bundle.py --smoke-test
 
       - name: Upload Windows release artifact
         uses: actions/upload-artifact@v4
@@ -60,25 +122,28 @@ jobs:
 
   build-macos:
     name: Build macOS Apple Silicon (.dmg)
+    needs: [verify-release-gate]
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.reuse_run_id == '' }}
     runs-on: macos-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.12"
-          cache: pip
+          enable-cache: true
 
-      - name: Install runtime and packaging dependencies
+      - name: Set up Python 3.12
+        run: uv python install 3.12
+
+      - name: Install locked runtime and packaging dependencies
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[all,packaging]"
+          uv lock --check
+          uv sync --locked --python 3.12 --all-extras
 
       - name: Build macOS .app + .dmg & run smoke test
-        run: python scripts/build_release_bundle.py --smoke-test
+        run: uv run python scripts/build_release_bundle.py --smoke-test
 
       - name: Upload macOS release artifact
         uses: actions/upload-artifact@v4
@@ -91,11 +156,12 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release
-    needs: [build-windows, build-macos]
+    needs: [verify-release-gate, build-windows, build-macos]
     if: >-
       ${{
         always()
         && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || (github.event_name == 'workflow_dispatch' && inputs.publish_draft_release))
+        && (needs.verify-release-gate.result == 'success' || needs.verify-release-gate.result == 'skipped')
         && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
         && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
       }}
@@ -137,7 +203,10 @@ jobs:
           find release_stage -type f -exec mv {} release_assets/ \;
           ls -lh release_assets
 
-      - name: Verify release bundles and SHA256 checksums
+      - name: Verify release bundles, version naming and SHA256 checksums
+        env:
+          IS_TAG: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           ls -lh release_assets
@@ -148,6 +217,14 @@ jobs:
           if [ "$WIN_COUNT" -ne 1 ] || [ "$MAC_COUNT" -ne 1 ] || [ "$SHA_COUNT" -ne 2 ] || [ "$TOTAL_COUNT" -ne 4 ]; then
             echo "Invalid release asset set: win=$WIN_COUNT mac=$MAC_COUNT sha=$SHA_COUNT total=$TOTAL_COUNT" >&2
             exit 1
+          fi
+          if [ "$IS_TAG" = "true" ]; then
+            TAG_WIN="$(find release_assets -maxdepth 1 -type f -name "QQMusicSmartSorter-${TAG_NAME}-Windows-*.zip" | wc -l)"
+            TAG_MAC="$(find release_assets -maxdepth 1 -type f -name "QQMusicSmartSorter-${TAG_NAME}-macOS-*.dmg" | wc -l)"
+            if [ "$TAG_WIN" -ne 1 ] || [ "$TAG_MAC" -ne 1 ]; then
+              echo "Release bundle filenames do not match tag ${TAG_NAME}" >&2
+              exit 1
+            fi
           fi
           (cd release_assets && sha256sum -c *.sha256)
 

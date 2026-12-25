@@ -507,6 +507,7 @@ def build_sort_proof_report(
     loop_closure: bool = False,
     is_custom_order: bool = False,
     top_k_cases: int = 3,
+    provider_key: str = "",
 ) -> dict[str, Any]:
     """Build an independent, non-circular before-vs-after empirical proof report for a sort order."""
     n = len(tracks)
@@ -766,53 +767,127 @@ def build_sort_proof_report(
         profiles=profiles,
     )
 
-    # 4) Honest, non-circular headline summary
+    # 4) Honest, non-circular verdict & headline summary (improved / unchanged / regressed / mixed / insufficient_data)
     separated_count = sum(1 for c in jarring_cases if c["resolution_status"] == "separated")
-    highlights: list[str] = []
-    if not order_changed:
-        headline = "当前曲序与排前一致（已处于该模式最优位置）"
+    is_native_estimate = bool(provider_key and provider_key.startswith("native_only"))
+    bpm_covered_tracks = metrics["official_bpm_span"]["bpm_covered_tracks"]
+    era_covered_tracks = sum(1 for nat in natives if nat.release_year is not None)
+    lang_covered_tracks = sum(1 for nat in natives if _norm_lang(nat.language))
+
+    coverage = {
+        "total_tracks": n,
+        "total_pairs": total_pairs,
+        "loop_closure": bool(loop_closure),
+        "bpm_tracks": bpm_covered_tracks,
+        "bpm_pairs_before": before_stats["bpm_pairs"],
+        "bpm_pairs_after": after_stats["bpm_pairs"],
+        "era_tracks": era_covered_tracks,
+        "era_pairs_before": before_stats["era_pairs"],
+        "era_pairs_after": after_stats["era_pairs"],
+        "language_tracks": lang_covered_tracks,
+        "has_graph_data": has_graph_data,
+    }
+
+    improvements: list[str] = []
+    regressions: list[str] = []
+
+    if n < 2 or total_pairs == 0:
+        verdict = "insufficient_data"
+        verdict_label = "数据不足"
+        headline = "曲目数量不足 2 首，暂无相邻切歌可对比"
+        summary_note = "至少需要 2 首曲目才能计算相邻切歌落差与外部客观指标。"
+    elif not order_changed:
+        verdict = "unchanged"
+        verdict_label = "持平（未重排）"
+        headline = "当前曲序与排前一致（未产生位置变动）"
         summary_note = (
-            "无需重复同步；下方展示当前顺序的客观指标基准与最明显的 3 处过渡接缝，"
-            "你可切换其他听歌模式或手动拖拽后再次打开对比。"
+            "无需重复写入云端；下方展示当前顺序的客观指标基准与最明显的过渡接缝，"
+            "你可切换其他听歌模式、调整锁位或手动拖拽后再次打开对比。"
         )
     else:
-        if jarring_cases:
-            highlights.append(f"拆开 {separated_count}/{len(jarring_cases)} 处排前最跳戏硬切")
-        if after_stats["energy_hard_jumps"] < before_stats["energy_hard_jumps"]:
-            highlights.append(
-                f"能量骤变 {before_stats['energy_hard_jumps']} → {after_stats['energy_hard_jumps']} 次"
-            )
-        elif after_stats["avg_energy_step"] < before_stats["avg_energy_step"] - 0.05:
-            highlights.append(
-                f"平均相邻能量落差 {before_stats['avg_energy_step']:.2f} → {after_stats['avg_energy_step']:.2f}"
-            )
-        if not metrics["language_switches"]["single_language"] and (
-            after_stats["language_switches"] < before_stats["language_switches"]
+        ehj_before = before_stats["energy_hard_jumps"]
+        ehj_after = after_stats["energy_hard_jumps"]
+        step_before = before_stats["avg_energy_step"]
+        step_after = after_stats["avg_energy_step"]
+        if (
+            jarring_cases
+            and separated_count > 0
+            and ehj_after <= ehj_before
+            and step_after <= step_before + 0.15
         ):
-            highlights.append(
-                f"语种硬切 {before_stats['language_switches']} → {after_stats['language_switches']} 次"
-            )
-        if has_graph_data and after_stats["graph_hits"] > before_stats["graph_hits"]:
-            highlights.append(
-                f"QQ 音乐官方认证顺耳切歌 {before_stats['graph_hits']} → {after_stats['graph_hits']} 对"
-            )
+            improvements.append(f"拆开 {separated_count}/{len(jarring_cases)} 处排前最跳戏硬切")
+
+        if ehj_after < ehj_before:
+            improvements.append(f"能量骤变 {ehj_before} → {ehj_after} 次")
+        elif ehj_after > ehj_before:
+            regressions.append(f"能量骤变增加（{ehj_before} → {ehj_after} 次）")
+        elif step_after < step_before - 0.05:
+            improvements.append(f"平均相邻能量落差 {step_before:.2f} → {step_after:.2f}")
+        elif step_after > step_before + 0.15:
+            regressions.append(f"平均相邻能量落差增大（{step_before:.2f} → {step_after:.2f}）")
+
+        if not metrics["language_switches"]["single_language"]:
+            ls_before = before_stats["language_switches"]
+            ls_after = after_stats["language_switches"]
+            if ls_after < ls_before:
+                improvements.append(f"语种硬切 {ls_before} → {ls_after} 次")
+            elif ls_after > ls_before:
+                regressions.append(f"语种硬切增加（{ls_before} → {ls_after} 次）")
+
+        if has_graph_data:
+            gr_before = before_stats["graph_hits"]
+            gr_after = after_stats["graph_hits"]
+            if gr_after > gr_before:
+                improvements.append(f"QQ 音乐官方认证顺耳切歌 {gr_before} → {gr_after} 对")
+            elif gr_after < gr_before:
+                regressions.append(f"官方认证顺耳切歌减少（{gr_before} → {gr_after} 对）")
+
         if (
             metrics["official_bpm_span"]["available"]
             and after_stats["bpm_avg_gap"] is not None
             and before_stats["bpm_avg_gap"] is not None
-            and after_stats["bpm_avg_gap"] < before_stats["bpm_avg_gap"] - 0.3
         ):
-            highlights.append(
-                f"官方真实 BPM 跨度 {before_stats['bpm_avg_gap']:.1f} → {after_stats['bpm_avg_gap']:.1f}"
-            )
+            bpm_b = before_stats["bpm_avg_gap"]
+            bpm_a = after_stats["bpm_avg_gap"]
+            if bpm_a < bpm_b - 0.3:
+                improvements.append(f"官方真实 BPM 跨度 {bpm_b:.1f} → {bpm_a:.1f}")
+            elif bpm_a > bpm_b + 0.5:
+                regressions.append(f"官方真实 BPM 跨度增大（{bpm_b:.1f} → {bpm_a:.1f}）")
 
-        if highlights:
-            headline = "外部客观指标与具体切歌案例均证实听感更顺滑"
-            summary_note = " · ".join(highlights) + "。"
-        else:
-            headline = f"已按「{mode_label}」完成重排对比"
+        if loop_seam_report and loop_closure:
+            lb_seam = loop_seam_report["before"]["seam_score"]
+            la_seam = loop_seam_report["after"]["seam_score"]
+            lb_e = loop_seam_report["before"]["energy_diff"]
+            la_e = loop_seam_report["after"]["energy_diff"]
+            if la_seam - lb_seam >= 0.015 or (la_e - lb_e < -0.5 and la_seam >= lb_seam - 0.005):
+                improvements.append(f"循环尾→首顺滑 {lb_seam:.2f} → {la_seam:.2f}")
+            elif lb_seam - la_seam >= 0.015 and la_e - lb_e > 0.5:
+                regressions.append(f"循环尾→首变弱（{lb_seam:.2f} → {la_seam:.2f}）")
+
+        if regressions and not improvements:
+            verdict = "regressed"
+            verdict_label = "退步"
+            headline = "排后外部客观指标弱于排前（切歌跨度增大）"
+            summary_note = "需注意：" + " · ".join(regressions) + "。建议检查锁位、手调顺序或换其他模式对比。"
+        elif improvements and regressions:
+            verdict = "mixed"
+            verdict_label = "各有得失"
+            headline = "排后各项外部客观指标各有得失（改善与退步并存）"
             summary_note = (
-                "该模式侧重整体听感结构或防腻打散，以下各项外部客观指标与具体切歌案例供你直观验货。"
+                f"改善：{' · '.join(improvements)}；"
+                f"退步：{' · '.join(regressions)}。"
+            )
+        elif improvements:
+            verdict = "improved"
+            verdict_label = "改善"
+            headline = "外部客观指标与具体切歌案例显示整体更顺滑"
+            summary_note = " · ".join(improvements) + "。"
+        else:
+            verdict = "unchanged"
+            verdict_label = "持平"
+            headline = f"已按「{mode_label}」完成重排对比（外部客观指标基本持平）"
+            summary_note = (
+                "该模式侧重整体结构、情绪走势或防腻打散，外部指标无明显单边增减，以下明细供直观核对。"
             )
 
     return {
@@ -824,6 +899,13 @@ def build_sort_proof_report(
         "is_custom_order": is_custom_order,
         "loop_closure": bool(loop_closure),
         "order_changed": order_changed,
+        "provider_key": provider_key,
+        "is_native_estimate": is_native_estimate,
+        "verdict": verdict,
+        "verdict_label": verdict_label,
+        "improvements": improvements,
+        "regressions": regressions,
+        "coverage": coverage,
         "headline": headline,
         "summary_note": summary_note,
         "fusion_reference": {

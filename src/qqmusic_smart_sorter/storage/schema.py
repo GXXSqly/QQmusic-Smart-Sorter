@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
+SCHEMA_VERSION = 3
+
 
 @dataclass(frozen=True)
 class PlaylistStateRecord:
@@ -83,6 +85,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
             payload_json TEXT NOT NULL,
             updated_at TEXT NOT NULL
         );
+        CREATE INDEX IF NOT EXISTS idx_songs_native_updated_at
+            ON songs_native(updated_at DESC);
 
         CREATE TABLE IF NOT EXISTS songs_profile (
             song_id INTEGER NOT NULL,
@@ -91,6 +95,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
             updated_at TEXT NOT NULL,
             PRIMARY KEY (song_id, provider_key)
         );
+        CREATE INDEX IF NOT EXISTS idx_songs_profile_provider
+            ON songs_profile(provider_key);
 
         CREATE TABLE IF NOT EXISTS playlist_last_state (
             dirid INTEGER PRIMARY KEY,
@@ -155,3 +161,4 @@ def init_schema(conn: sqlite3.Connection) -> None:
     }
     if "song_pairs_json" not in state_cols:
         conn.execute("ALTER TABLE playlist_last_state ADD COLUMN song_pairs_json TEXT")
+    conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

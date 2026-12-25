@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -24,7 +25,7 @@ from ...services import (
     patrol_playlists_diff,
     update_context_baseline,
 )
-from ...services.playlist_service import provider_inputs
+from ...services.playlist_service import coalesce_ai_enrichment
 from ...storage import PlaylistCatalogItem, SongCacheDB
 from ..schemas import DiffPatrolRequest, LoadPlaylistRequest
 from ..serializers import confirmable_preview, serialize_catalog_items
@@ -110,21 +111,20 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
         async def _run(client: SafeQQMusicClient):
             with SongCacheDB(db_path) as db:
-                return await patrol_playlists_diff(
+                patrol_res = await patrol_playlists_diff(
                     client,
                     db,
                     session=session,
                     active_dirid=active_dirid,
                     loaded_song_ids_by_dirid=loaded_ids,
                 )
+                return patrol_res, db.list_playlist_states()
 
-        patrol = await state.run_cloud_read(_run)
+        patrol, tracked_map = await state.run_cloud_read(_run)
         for dirid in patrol.changed_dirids | patrol.invalidated_dirids:
             state.loaded.pop(dirid, None)
 
         state.catalog_by_dirid = {pl.dirid: pl for pl in patrol.saved_catalog}
-        with SongCacheDB(db_path) as db:
-            tracked_map = db.list_playlist_states()
 
         refreshed_playlists = serialize_catalog_items(
             patrol.saved_catalog, tracked_map, set(state.loaded.keys())
@@ -232,11 +232,20 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                             )
                             state.progress[dirid] = prog
                             try:
-                                new_profiles = await provider.enrich_profiles(
-                                    provider_inputs(
-                                        missing_ai, req.include_lyric and cfg.include_lyric
-                                    )
+                                new_profiles = await coalesce_ai_enrichment(
+                                    missing_ai=missing_ai,
+                                    db=db,
+                                    provider=provider,
+                                    include_lyric=req.include_lyric and cfg.include_lyric,
+                                    refresh_ai=req.refresh_ai,
+                                    auth_scope=(session, bool(state.demo_mode)),
+                                    provider_scope=("ai_studio", id(state), id(cfg)),
                                 )
+                            except asyncio.CancelledError:
+                                if state.progress.get(dirid) is prog:
+                                    prog.stage = "error"
+                                    prog.message = "加载已取消"
+                                raise
                             except Exception as exc:
                                 prog.stage = "error"
                                 prog.message = format_safe_upstream_error(exc)
@@ -333,8 +342,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
             async def _fetch_native_locked(s: Song) -> SongNativeFeatures:
                 async with state.io_lock:
-                    db.check_session(session)
-                    if state.settings is not cfg or state.progress.get(dirid) is not prog:
+                    with SongCacheDB(db_path) as db_chk:
+                        db_chk.check_session(session)
+                    if state.settings is not cfg:
                         raise HTTPException(409, "加载请求已失效。")
                     client = await state.get_client()
                     return await client.fetch_song_native_features(
@@ -374,6 +384,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     refresh_native=req.refresh_native,
                     refresh_ai=req.refresh_ai,
                     on_progress=_on_progress,
+                    auth_scope=(session, bool(state.demo_mode)),
+                    source_scope=("qqmusic_studio", id(state)),
+                    provider_scope=("ai_studio", id(state), id(cfg)),
                 )
                 db.check_session(session)
                 db.check_playlist(dirid, resolved_pl.tid)
@@ -404,6 +417,11 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
             res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
             return confirmable_preview(state, session, ctx, res, load_source="cloud")
+        except asyncio.CancelledError:
+            if state.progress.get(dirid) is prog:
+                prog.stage = "error"
+                prog.message = "加载已取消"
+            raise
         except PlaylistSafetyError as exc:
             prog.stage = "error"
             prog.message = "未读到完整歌单，请刷新。"

@@ -310,6 +310,11 @@ def compare(
         list[str] | None,
         typer.Option("--lock", "-l", help="Pin track position(s), 1-based, e.g. `--lock 14:1`."),
     ] = None,
+    loop: bool | None = typer.Option(
+        None,
+        "--loop/--no-loop",
+        help="Compare all 6 modes under a unified cyclic wrap-around (#N -> #1) or linear denominator (default: auto by mode).",
+    ),
 ) -> None:
     """Fetch a playlist once and compare all 6 full-playlist listening modes side-by-side."""
     settings = get_settings()
@@ -321,6 +326,7 @@ def compare(
                 override_provider=provider,
                 shuffle_seed=seed,
                 lock_specs=lock or (),
+                loop_closure=loop,
                 console=console,
             )
         )

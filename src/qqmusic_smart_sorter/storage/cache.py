@@ -14,6 +14,11 @@ from pathlib import Path
 from .account_store import _AccountStoreMixin
 from .playlist_store import _PlaylistStoreMixin
 from .schema import (
+    SCHEMA_VERSION,
+    backup_before_upgrade,
+    init_schema,
+)
+from .schema import (
     CachedPlaylistTracks as CachedPlaylistTracks,
 )
 from .schema import (
@@ -21,10 +26,6 @@ from .schema import (
 )
 from .schema import (
     PlaylistStateRecord as PlaylistStateRecord,
-)
-from .schema import (
-    backup_before_upgrade,
-    init_schema,
 )
 from .song_store import _SongStoreMixin
 
@@ -38,10 +39,12 @@ class SongCacheDB(_AccountStoreMixin, _SongStoreMixin, _PlaylistStoreMixin):
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path))
         try:
-            backup_before_upgrade(self._conn, self.db_path)
-            self._conn.execute("PRAGMA journal_mode=WAL;")
-            init_schema(self._conn)
-            self._commit()
+            current_version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+            if current_version < SCHEMA_VERSION:
+                backup_before_upgrade(self._conn, self.db_path)
+                self._conn.execute("PRAGMA journal_mode=WAL;")
+                init_schema(self._conn)
+                self._commit()
         except BaseException:
             self._conn.close()
             raise

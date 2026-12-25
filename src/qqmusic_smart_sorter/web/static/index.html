@@ -28,9 +28,9 @@
 <div id="demoSandboxBanner" class="demo-banner" style="display:none;">
   <div class="demo-banner-left">
     <span class="demo-pill">✨ 零账号体验沙盒</span>
-    <span>内置公开示例歌单（主打 <strong>「国语爆剧金曲 · 经典 OST 混搭」</strong>，100% 真实官方曲库与 Gemini 768 维向量实跑），所有操作均在本地临时沙盒运行，绝不触碰真实 QQ 音乐账号。</span>
+    <span>内置公开示例歌单（含预置真实官方曲库与向量演示，示例分数不代表个人歌单收益），所有操作仅在本地临时沙盒运行，绝不触碰真实 QQ 音乐账号。</span>
   </div>
-  <span class="demo-banner-cmd">整理真歌单请运行 <code>qmss ui</code></span>
+  <span class="demo-banner-cmd">整理真歌单请双击主程序或运行 <code>qmss ui</code></span>
 </div>
 
 <div id="serverOfflineBanner" class="offline-banner" style="display:none;">
@@ -49,39 +49,47 @@
     </div>
 
     <div class="sidebar-controls">
-      <input id="plSearch" class="search-input" placeholder="搜索我的歌单..." oninput="renderPlaylists()" />
+      <input id="plSearch" class="search-input" aria-label="搜索我的歌单" placeholder="搜索我的歌单..." oninput="renderPlaylists()" />
       <div class="sync-box">
         <button class="btn sm soft-emerald" type="button" style="width:100%;" onclick="runDiffPatrol()" id="diffBtn">
-          同步云端 &amp; 检查新歌
+          检查云端变化
         </button>
-        <div class="sync-hint">拉取手机端新建或修改的歌单，并自动标出已整理歌单的新增曲目，方便一键增量插空。</div>
+        <div class="sync-hint">只读拉取手机端新增、删歌或调序变化，并标出待插空新歌，绝不改动云端。</div>
       </div>
       <div id="batchNewQueueBar" class="batch-queue-bar" style="display:none;"></div>
     </div>
 
-    <div id="playlistList" class="playlist-list">
+    <div id="playlistList" class="playlist-list" role="navigation" aria-label="我的自建歌单列表">
       <div style="padding:18px;color:var(--muted);font-size:13px;">正在读取你的 QQ 音乐自建歌单...</div>
     </div>
   </aside>
 
   <section class="workspace" id="workspace">
-    <div id="progressBox" class="progress-box">
+    <div id="progressBox" class="progress-box" role="status" aria-live="polite">
       <div class="spinner"></div>
       <div id="progressText">正在加载歌单...</div>
     </div>
 
+    <div id="loadErrorBox" class="pending-write-banner" style="display:none;" role="alert"></div>
+
     <!-- Empty Welcome State -->
     <div id="emptyState" class="empty-state">
       <div class="empty-icon">♫</div>
-      <h2>选一个歌单，开始丝滑编排</h2>
-      <p>
-        点击左侧任意自建歌单，系统会优先命中本地 SQLite 永久缓存，用 <strong>Gemini 4 Neon + Embedding 2</strong>
-        精准区分 <strong>★ 原唱</strong>、<strong>原唱 Live</strong>、<strong>翻唱 Live</strong>、<strong>原唱合唱 Live</strong> 与曲风情绪，零风险预览 7 种听歌模式后再一键安全同步至官方 App。
+      <h2>选一个歌单，先看预览再决定是否写入</h2>
+      <p id="emptyStateDesc">
+        点击左侧任意自建歌单，系统会优先命中本地 SQLite 永久缓存，精准区分 <strong>★ 原唱</strong>、<strong>原唱 Live</strong>、<strong>翻唱 Live</strong> 等版本与曲风情绪。
+        所有模式切换、锁位与拖拽均仅在本机只读预览，未点右上角「确认新顺序」前绝不改动云端歌单。
       </p>
+      <div class="empty-state-actions">
+        <button class="btn soft-emerald" type="button" onclick="runDiffPatrol()">检查云端变化</button>
+        <button class="btn" type="button" onclick="openSnapshotsModal()">查看历史快照</button>
+      </div>
     </div>
 
     <!-- Playlist Editor View -->
-    <div id="editorView" style="display:none;flex-direction:column;gap:20px;">
+    <div id="editorView" style="display:none;flex-direction:column;gap:14px;">
+      <div id="pendingWriteBanner" class="pending-write-banner" style="display:none;" role="alert"></div>
+      <div id="postApplyBanner" class="post-apply-banner" style="display:none;" role="status" aria-live="polite"></div>
       <div id="queueProgressRibbon" class="queue-progress-ribbon" style="display:none;"></div>
       <div class="card hero-banner">
         <div class="hero-top">
@@ -91,28 +99,29 @@
               <div class="hero-title-row">
                 <h1 id="plHeading" class="hero-title">歌单名称</h1>
                 <span id="plMetaBadge" class="badge"></span>
+                <span id="writeDirectionBadge" class="badge direction-read">只读预览 · 未改云端</span>
                 <span id="diffBannerBadge" class="badge diff" style="display:none;"></span>
               </div>
               <div id="providerNote" class="hero-sub"></div>
             </div>
           </div>
           <div class="hero-actions">
-            <select id="providerSelect" class="ctrl" onchange="reloadCurrentPlaylist(false)">
+            <select id="providerSelect" class="ctrl" aria-label="切换本歌单特征引擎" onchange="reloadCurrentPlaylist(false)">
               <option value="gemini_ai_studio">Gemini 4 Neon（AI Studio 主力）</option>
               <option value="gemini_vertex">Google Cloud Vertex AI</option>
               <option value="openai_compatible">OpenAI 兼容 / 本地模型</option>
               <option value="native_only">无 API Key 原生标签模式</option>
             </select>
-            <button class="btn" type="button" onclick="openProofModal()" title="用独立外部客观指标与排前最跳戏 Top 3 案例对比，直观验证当前排序效果">排序实证对比</button>
-            <button class="btn" type="button" onclick="openCompareModal()">对比全部 6 模式</button>
-            <button class="btn" type="button" id="clearLocksBtn" onclick="clearAllLocks()" style="display:none;">清空锁位</button>
-            <button class="btn hero" type="button" id="applyBtn" onclick="openApplyModal()">应用新顺序到 QQ 音乐</button>
+            <button class="btn sm" type="button" onclick="openProofModal()" title="用独立外部客观指标与排前最跳戏 Top 3 案例对比，直观验证当前排序效果">排序实证对比</button>
+            <button class="btn sm" type="button" onclick="openCompareModal()" title="同一口径并排比较 6 种全单排序方案">比较 6 种全单方案</button>
+            <button class="btn sm" type="button" id="clearLocksBtn" onclick="clearAllLocks()" style="display:none;">清空锁位</button>
+            <button class="btn hero" type="button" id="applyBtn" onclick="openApplyModal()">确认新顺序</button>
           </div>
         </div>
 
         <div class="mode-section">
           <div class="mode-head-row">
-            <div class="mode-section-label" style="margin-bottom:0;">听歌风格模式（点击瞬间重排，未点右上角同步前绝不改动云端）</div>
+            <div class="mode-section-label" style="margin-bottom:0;">听歌模式（本机实时只读预览，确认前不写云端）</div>
             <button id="loopClosureToggle" class="loop-toggle-chip" type="button" onclick="toggleLoopClosure()" aria-pressed="true">
               🔁 列表循环首尾衔接：已开启
             </button>
@@ -144,63 +153,82 @@
         <div class="kpi-card">
           <div class="kpi-eyebrow">手动锁定锚点</div>
           <div class="kpi-mid-num"><span id="kpiLocks">0</span> <span style="font-size:13px;font-weight:600;color:var(--muted);">首已锁</span></div>
-          <div class="kpi-foot">点列表「锁定」可固定开场或压轴曲目</div>
+          <div class="kpi-foot">点「锁定」可固定开场/压轴，支持鼠标拖拽或键盘 ↑↓ 微调</div>
         </div>
       </div>
 
-      <!-- Dual-Dimension Interactive Chart -->
-      <div class="card">
-        <div class="section-head">
-          <div>
-            <div class="section-title">能量与情绪走势对比图</div>
-            <div class="section-desc">
+      <!-- Collapsible Dual-Dimension Interactive Chart -->
+      <div class="card chart-card collapsed" id="chartCard">
+        <div class="section-head chart-head-compact">
+          <div style="min-width:0;">
+            <div class="chart-title-line">
+              <div class="section-title">能量与情绪走势对比图</div>
+              <span class="chart-inline-hint">0 轻柔/伤感 → 10 高燃/欢快</span>
+            </div>
+            <div class="section-desc chart-expanded-only">
               <strong>能量（动静强弱）</strong>：0 轻柔静谧 → 10 高燃舞曲/摇滚；
               <strong>情绪（悲喜明暗）</strong>：0 伤感低沉 → 10 甜蜜欢快。悬停圆点查看单曲与接缝详情。
             </div>
           </div>
-          <div class="segmented">
-            <button id="chartTabEnergy" class="seg-btn active" type="button" onclick="setChartMode('energy')">能量对比（排前 vs 排后）</button>
-            <button id="chartTabValence" class="seg-btn" type="button" onclick="setChartMode('valence')">情绪对比（排前 vs 排后）</button>
-            <button id="chartTabBoth" class="seg-btn" type="button" onclick="setChartMode('both')">双维度同看（排后）</button>
+          <div class="chart-head-controls">
+            <div class="segmented" role="tablist" aria-label="走势图维度切换">
+              <button id="chartTabEnergy" class="seg-btn active" type="button" onclick="setChartMode('energy', { autoExpand: true })">能量对比</button>
+              <button id="chartTabValence" class="seg-btn" type="button" onclick="setChartMode('valence', { autoExpand: true })">情绪对比</button>
+              <button id="chartTabBoth" class="seg-btn" type="button" onclick="setChartMode('both', { autoExpand: true })">双维度同看</button>
+            </div>
+            <button id="chartToggleBtn" class="btn sm" type="button" aria-expanded="false" aria-controls="chartBodyWrap" onclick="toggleChartPanel()">
+              展开走势图 ▾
+            </button>
           </div>
         </div>
-        <div id="chartLegend" class="chart-legend"></div>
-        <div class="chart-wrap">
-          <svg id="curveSvg" class="curve-svg" viewBox="0 0 920 225" preserveAspectRatio="none"></svg>
-          <div id="chartTooltip" class="chart-tooltip"></div>
+        <div id="chartBodyWrap" class="chart-body-wrap">
+          <div id="chartLegend" class="chart-legend"></div>
+          <div class="chart-wrap">
+            <svg id="curveSvg" class="curve-svg" viewBox="0 0 920 225" preserveAspectRatio="none"></svg>
+            <div id="chartTooltip" class="chart-tooltip"></div>
+          </div>
         </div>
       </div>
 
       <!-- Tracklist Table -->
-      <div class="card table-card">
+      <div class="card table-card" id="trackTableCard">
         <div class="table-header-bar">
-          <div>
-            <div class="section-title">新曲序详情与版本识别</div>
-            <div class="section-desc">按住任意行上下<strong>拖拽</strong>即可手动微调顺序（实时重算顺滑度与曲线），点「锁定」可固定开场或压轴锚点。</div>
+          <div style="min-width:0;">
+            <div class="table-title-row">
+              <div class="section-title">新曲序预览与变动定位</div>
+              <span id="changeSummaryPill" class="badge">加载中...</span>
+            </div>
+            <div id="tableGuideText" class="section-desc">拖拽或用行内 ↑/↓ 键微调顺序（实时重算），点「锁定」固定开场或压轴锚点。</div>
           </div>
-          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-            <span id="customOrderBadge" class="badge diff" style="display:none;">已手动拖拽微调</span>
+          <div class="table-toolbar-actions">
+            <button class="btn sm soft-terracotta" type="button" id="jumpNewBtn" style="display:none;" onclick="jumpToNextNewTrack()">定位新歌</button>
+            <button class="btn sm soft-emerald" type="button" id="jumpChangedBtn" style="display:none;" onclick="jumpToNextChangedTrack()">定位变动处</button>
+            <span id="customOrderBadge" class="badge diff" style="display:none;">已手动微调</span>
             <button class="btn sm" type="button" id="resetCustomBtn" style="display:none;" onclick="refreshPreview()">恢复自动排序</button>
-            <button class="btn sm" type="button" id="reshuffleBtn" style="display:none;" onclick="reshuffle()">换一组智能洗牌</button>
+            <button class="btn sm" type="button" id="reshuffleBtn" style="display:none;" onclick="reshuffle()">换一组洗牌</button>
           </div>
         </div>
-        <div style="overflow-x:auto;">
+        <div id="noChangeNotice" class="no-change-notice" style="display:none;"></div>
+        <div id="emptyTracksNotice" class="empty-tracks-notice" style="display:none;">
+          当前歌单暂无曲目。在 QQ 音乐手机端添加歌曲后，点左侧「检查云端变化」即可立即读取。
+        </div>
+        <div class="tracks-scroll-wrap" id="tracksScrollWrap">
           <table class="tracks">
             <thead>
               <tr>
-                <th style="width:76px;">位次</th>
-                <th style="width:94px;">锁定锚点</th>
+                <th style="width:94px;">位次</th>
+                <th style="width:96px;">锁定锚点</th>
                 <th id="blockColHeader" style="width:62px;display:none;">区块</th>
                 <th>歌曲 · 版本 · 歌手 / 专辑</th>
-                <th style="width:124px;">AI 细分曲风</th>
-                <th style="width:124px;">能量 / 情绪</th>
-                <th style="width:58px;" title="每分钟节拍数（歌曲快慢速度）。显示 — 表示 QQ 音乐官方曲库未收录该曲 BPM，排序时会自动结合 AI 律动速度感衔接，不影响效果。">
+                <th id="colGenreHeader" class="col-genre" style="width:124px;">AI 细分曲风</th>
+                <th class="col-meter" style="width:120px;">能量 / 情绪</th>
+                <th class="col-bpm" style="width:58px;" title="每分钟节拍数（歌曲快慢速度）。显示 — 表示 QQ 音乐官方曲库未收录该曲 BPM，排序时会自动结合律动速度感衔接，不影响效果。">
                   BPM<span class="help-dot">?</span>
                 </th>
-                <th style="width:86px;" title="当前歌曲切到下一首时的融合流畅度（0~1，越高越顺滑），由 AI 语义向量 40% + 连续音乐属性与 BPM 30% + QQ 音乐官方相似图谱 20% + 语种年代版本 10% 加权计算。">
+                <th style="width:84px;" title="当前歌曲切到下一首时的融合流畅度（0~1，越高越顺滑），由语义向量 40% + 连续音乐属性与 BPM 30% + QQ 音乐官方相似图谱 20% + 语种年代版本 10% 加权计算。">
                   下首衔接<span class="help-dot">?</span>
                 </th>
-                <th style="min-width:195px;">AI 乐评听感</th>
+                <th id="colVibeHeader" class="col-vibe" style="min-width:185px;">AI 乐评听感</th>
               </tr>
             </thead>
             <tbody id="trackTbody"></tbody>
@@ -308,16 +336,21 @@
             <tbody id="cacheTbody"></tbody>
           </table>
         </div>
+        <div id="cacheLoadMoreWrap" style="display:none;justify-content:center;padding:12px 16px;border-top:1px solid var(--border);">
+          <button id="cacheLoadMoreBtn" class="btn sm soft-emerald" type="button" onclick="loadMoreCacheSongs()">
+            加载更多曲目
+          </button>
+        </div>
       </div>
     </div>
   </section>
 </main>
 
 <!-- Built-in QR Login / Account Modal -->
-<div id="authModal" class="modal-backdrop" onclick="if(event.target===this) closeAuthModal()">
-  <div class="modal" style="max-width:520px;">
+<div id="authModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="authModalTitle" onclick="if(event.target===this) closeAuthModal()">
+  <div class="modal" style="max-width:520px;" tabindex="-1">
     <div class="modal-header">
-      <h3>QQ 音乐账号与网页端扫码登录</h3>
+      <h3 id="authModalTitle">QQ 音乐账号与网页端扫码登录</h3>
       <button class="btn sm" type="button" onclick="closeAuthModal()">关闭</button>
     </div>
 
@@ -355,10 +388,10 @@
 </div>
 
 <!-- Version Backfill Diff Result Modal -->
-<div id="backfillResultModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('backfillResultModal')">
-  <div class="modal">
+<div id="backfillResultModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="backfillResultTitle" onclick="if(event.target===this) closeModal('backfillResultModal')">
+  <div class="modal" tabindex="-1">
     <div class="modal-header">
-      <h3>AI 细粒度版本识别结果对比</h3>
+      <h3 id="backfillResultTitle">AI 细粒度版本识别结果对比</h3>
       <button class="btn sm" type="button" onclick="closeModal('backfillResultModal')">关闭</button>
     </div>
     <div id="backfillResultBody" style="font-size:13px;color:var(--ink-2);"></div>
@@ -366,10 +399,10 @@
 </div>
 
 <!-- Compare Modal -->
-<div id="compareModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('compareModal')">
-  <div class="modal">
+<div id="compareModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="compareModalTitle" onclick="if(event.target===this) closeModal('compareModal')">
+  <div class="modal" style="max-width:920px;" tabindex="-1">
     <div class="modal-header">
-      <h3>全部 6 种听歌模式横向对比</h3>
+      <h3 id="compareModalTitle">比较 6 种全单方案</h3>
       <button class="btn sm" type="button" onclick="closeModal('compareModal')">关闭</button>
     </div>
     <div id="compareBody"></div>
@@ -377,10 +410,10 @@
 </div>
 
 <!-- Empirical Sort Proof Comparison Modal -->
-<div id="proofModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('proofModal')">
-  <div class="modal" style="max-width:920px;">
+<div id="proofModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="proofModalTitle" onclick="if(event.target===this) closeModal('proofModal')">
+  <div class="modal" style="max-width:920px;" tabindex="-1">
     <div class="modal-header">
-      <h3>排序前后实证对比</h3>
+      <h3 id="proofModalTitle">排序前后实证对比</h3>
       <button class="btn sm" type="button" onclick="closeModal('proofModal')">关闭</button>
     </div>
     <div id="proofBody" style="font-size:13px;color:var(--muted);">正在生成客观对比报告...</div>
@@ -388,25 +421,26 @@
 </div>
 
 <!-- Apply Confirm Modal -->
-<div id="applyModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('applyModal')">
-  <div class="modal" style="max-width:540px;">
+<div id="applyModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="applyModalTitle" onclick="if(event.target===this) closeModal('applyModal')">
+  <div class="modal" style="max-width:580px;" tabindex="-1">
     <div class="modal-header">
-      <h3>确认同步新顺序到 QQ 音乐？</h3>
-      <button class="btn sm" type="button" onclick="closeModal('applyModal')">取消</button>
+      <h3 id="applyModalTitle">确认将新顺序写入 QQ 音乐云端？</h3>
+      <button class="btn sm" type="button" id="closeApplyModalBtn" onclick="closeModal('applyModal')">取消</button>
     </div>
-    <div id="applySummary" style="font-size:13.5px;line-height:1.8;color:var(--ink-2);margin-bottom:20px;"></div>
-    <div style="display:flex;justify-content:flex-end;gap:10px;">
-      <button class="btn" type="button" onclick="closeModal('applyModal')">先不改</button>
-      <button class="btn hero" type="button" id="confirmApplyBtn" onclick="executeApply()">确认同步（自动备份快照）</button>
+    <div id="applySummary" style="font-size:13.5px;line-height:1.75;color:var(--ink-2);margin-bottom:16px;"></div>
+    <div id="applyInlineError" class="inline-error-box" style="display:none;" role="alert"></div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+      <button class="btn" type="button" id="cancelApplyBtn" onclick="closeModal('applyModal')">先不改</button>
+      <button class="btn hero" type="button" id="confirmApplyBtn" onclick="executeApply()">确认写入云端（自动备份快照）</button>
     </div>
   </div>
 </div>
 
 <!-- Settings Modal (AI Engine, Model, Thinking Level, Masked API Key & Connectivity Test) -->
-<div id="settingsModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('settingsModal')">
-  <div class="modal" style="max-width:640px;">
+<div id="settingsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle" onclick="if(event.target===this) closeModal('settingsModal')">
+  <div class="modal" style="max-width:640px;" tabindex="-1">
     <div class="modal-header">
-      <h3>AI 引擎与本地设置</h3>
+      <h3 id="settingsModalTitle">AI 引擎与本地设置</h3>
       <button class="btn sm" type="button" onclick="closeModal('settingsModal')">关闭</button>
     </div>
 
@@ -529,13 +563,14 @@
 </div>
 
 <!-- Recovery Conflict Modal -->
-<div id="recoverModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('recoverModal')">
-  <div class="modal" style="max-width:580px;">
+<div id="recoverModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="recoverModalTitle" onclick="if(event.target===this) closeModal('recoverModal')">
+  <div class="modal" style="max-width:580px;" tabindex="-1">
     <div class="modal-header">
-      <h3>只读核验发现顺序冲突</h3>
+      <h3 id="recoverModalTitle">只读核验发现顺序冲突</h3>
       <button class="btn sm" type="button" onclick="closeModal('recoverModal')">关闭</button>
     </div>
-    <div id="recoverSummary" style="font-size:13.5px;line-height:1.75;color:var(--ink-2);margin-bottom:20px;"></div>
+    <div id="recoverSummary" style="font-size:13.5px;line-height:1.75;color:var(--ink-2);margin-bottom:16px;"></div>
+    <div id="recoverInlineError" class="inline-error-box" style="display:none;" role="alert"></div>
     <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
       <button class="btn" type="button" onclick="closeModal('recoverModal')">继续保持暂停</button>
       <button class="btn danger" type="button" id="confirmDismissRecoverBtn" onclick="confirmDismissRecover()">确认解除暂停并重新加载（不自动重试）</button>
@@ -544,17 +579,17 @@
 </div>
 
 <!-- Snapshots / Undo Modal -->
-<div id="snapshotsModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('snapshotsModal')">
-  <div class="modal">
+<div id="snapshotsModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="snapshotsModalTitle" onclick="if(event.target===this) closeModal('snapshotsModal')">
+  <div class="modal" style="max-width:880px;" tabindex="-1">
     <div class="modal-header">
-      <h3>历史快照与一键无损还原 (Undo)</h3>
+      <h3 id="snapshotsModalTitle">历史快照与一键还原 (Undo)</h3>
       <button class="btn sm" type="button" onclick="closeModal('snapshotsModal')">关闭</button>
     </div>
     <div id="snapshotsBody" style="font-size:13px;color:var(--muted);">读取中...</div>
   </div>
 </div>
 
-<div id="toast" class="toast"></div>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
 
 <script type="module" src="/static/js/app.js"></script>
 </body>

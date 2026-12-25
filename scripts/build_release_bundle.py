@@ -444,6 +444,18 @@ def smoke_test_frozen_binary(binary_path: Path, *, timeout_seconds: float = 30.0
             settings_data = json.loads(resp.read().decode("utf-8"))
             assert settings_data["demo_mode"] is True
 
+        # 5) Verify 6-mode side-by-side comparison works inside frozen bundle
+        cmp_req = urllib.request.Request(
+            f"{base_url}/api/playlists/9001/compare",
+            data=b"{}",
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with urllib.request.urlopen(cmp_req, timeout=15) as resp:
+            assert resp.status == 200
+            cmp_data = json.loads(resp.read().decode("utf-8"))
+            assert len(cmp_data.get("comparisons", [])) == 6
+
         print(
             f"[smoke-test] PASSED! Frozen bundle served HTML, favicon, 12-track real OST "
             f"({hero['score_before']:.3f} -> {hero['score_after']:.3f}), and sort proof cleanly."
@@ -521,6 +533,11 @@ def _package_windows(
                 if file_path.is_file():
                     arcname = Path(APP_DISPLAY_NAME_WIN) / file_path.relative_to(staged_dir)
                     zf.write(file_path, arcname.as_posix())
+
+        with zipfile.ZipFile(zip_path, "r") as zf:
+            corrupted_member = zf.testzip()
+            if corrupted_member is not None:
+                raise RuntimeError(f"Zip integrity check failed on member: {corrupted_member}")
 
         sidecar = _write_sha256_sidecar(zip_path)
         size_mb = zip_path.stat().st_size / (1024 * 1024)

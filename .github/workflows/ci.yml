@@ -5,10 +5,11 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 jobs:
   test-and-audit:
-    name: ${{ matrix.os }} · Python ${{ matrix.python-version }}
+    name: Locked · ${{ matrix.os }} · Python ${{ matrix.python-version }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -25,24 +26,64 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+      - name: Set up uv
+        uses: astral-sh/setup-uv@v5
         with:
-          python-version: ${{ matrix.python-version }}
-          cache: pip
+          enable-cache: true
 
-      - name: Install package with all extras and dev tools
+      - name: Set up Python ${{ matrix.python-version }}
+        run: uv python install ${{ matrix.python-version }}
+
+      - name: Verify uv.lock integrity & sync locked environment
         run: |
-          python -m pip install --upgrade pip
-          pip install -e ".[all,dev]"
+          uv lock --check
+          uv sync --locked --python ${{ matrix.python-version }} --all-extras
 
       - name: Lint with Ruff
-        run: ruff check src tests scripts
+        run: uv run ruff check src tests scripts
+
+      - name: Verify frontend ES module syntax (Node)
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in src/qqmusic_smart_sorter/web/static/js/*.js; do
+            node --check "$f"
+          done
 
       - name: Run unit & integration tests
         env:
           NO_COLOR: "1"
-        run: pytest -q
+        run: uv run pytest -q
 
       - name: Run repository privacy & secret leak audit
-        run: python scripts/audit_privacy.py
+        run: uv run python scripts/audit_privacy.py
+
+      - name: Build wheel package sanity check
+        run: uv build --wheel
+
+  floating-compat:
+    name: Floating Range Compat · ubuntu-latest · Python 3.12
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install latest compatible ranges
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[all,dev]"
+
+      - name: Lint & test against floating dependency ranges
+        env:
+          NO_COLOR: "1"
+        run: |
+          ruff check src tests scripts
+          pytest -q
+          python scripts/audit_privacy.py

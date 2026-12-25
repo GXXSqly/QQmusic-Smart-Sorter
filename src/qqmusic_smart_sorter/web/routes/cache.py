@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from typing import Any
 
@@ -65,6 +66,10 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 with SongCacheDB(db_path) as db:
                     outcome = await runner(db, _on_progress)
                 on_done(outcome)
+            except asyncio.CancelledError:
+                prog.stage = "error"
+                prog.message = "补全任务已取消"
+                raise
             except ValueError as exc:
                 safe_msg = format_safe_upstream_error(exc, extra_secrets=_active_secrets())
                 prog.stage = "error"
@@ -89,6 +94,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
         version: str = Query(default=""),
         scope: str = Query(default="all"),
         limit: int = Query(default=300, ge=1, le=1000),
+        offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
         cfg = state.settings
         normalized_scope = "account" if scope.strip().lower() == "account" else "all"
@@ -111,10 +117,11 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 db.check_session(state.account_session)
             account_song_ids = db.get_active_account_song_ids() if state.demo_mode or cred else set()
             song_filter = account_song_ids if normalized_scope == "account" else None
-            songs = db.list_cached_songs(
+            songs, total_matched = db.list_cached_songs_page(
                 search=q,
                 version_filter=version,
                 limit=limit,
+                offset=offset,
                 song_ids_filter=song_filter,
             )
             stats = db.stats()
@@ -124,12 +131,15 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 if state.demo_mode
                 else str(db.db_path.resolve())
             )
-            missing_ver_count = db.count_profiles_missing_version(default_provider_key)
-            missing_emb_count = db.count_profiles_missing_embedding(default_provider_key)
+            missing_ver_count, missing_emb_count = db.count_missing_profile_fields(
+                default_provider_key
+            )
         return {
             "songs": songs,
             "stats": stats,
             "scope": normalized_scope,
+            "offset": offset,
+            "total_matched": total_matched,
             "account_song_count": len(account_song_ids),
             "total_native_count": stats["native_songs"],
             "active_account_logged_in": bool(auth_info.get("logged_in")),

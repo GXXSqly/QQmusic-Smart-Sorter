@@ -227,13 +227,11 @@ Download the latest release from [**GitHub Releases**](https://github.com/GXXSql
 git clone https://github.com/GXXSqly/QQmusic-Smart-Sorter.git
 cd QQmusic-Smart-Sorter
 
-# Windows (PowerShell)
-uv venv .venv --python 3.12
-uv pip install --python .\.venv\Scripts\python.exe -e ".[all]"
+# Recommended: reproducible install locked to uv.lock (Windows / macOS)
+uv sync --locked --python 3.12 --all-extras
 
-# macOS (Terminal)
-uv venv .venv --python 3.12
-uv pip install --python ./.venv/bin/python -e ".[all]"
+# Run full offline engineering & privacy quality checks
+uv run python scripts/check_all.py
 ```
 
 ```bash

@@ -136,6 +136,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
             ordered_indices=order,
             loop_closure=use_loop,
             is_custom_order=req.is_custom_order,
+            provider_key=ctx.provider_key,
         )
 
     @router.post("/api/playlists/{dirid}/compare")

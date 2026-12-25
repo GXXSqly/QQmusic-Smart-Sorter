@@ -363,20 +363,54 @@ export async function openProofModal() {
       : '';
 
     const fref = r.fusion_reference || {};
+    const verdict = r.verdict || (r.order_changed ? 'improved' : 'unchanged');
+    const verdictLabel = r.verdict_label || (r.order_changed ? '已对比' : '持平');
+    const verdictCls = verdict === 'improved'
+      ? 'improved'
+      : (verdict === 'mixed' ? 'mixed' : (verdict === 'regressed' ? 'regressed' : 'neutral'));
+    const headlineCls = verdict === 'improved'
+      ? ''
+      : (verdict === 'mixed' ? ' mixed' : (verdict === 'regressed' ? ' regressed' : ' neutral'));
+
+    const actualProviderKey = r.provider_key || p.provider_key || '';
+    const isNativeEstimate = Boolean(r.is_native_estimate) || actualProviderKey.startsWith('native_only');
+    const engineLabel = isNativeEstimate ? '无 Key 原生模式（规则估计）' : (actualProviderKey || '当前特征引擎');
+    const nativeNoteHtml = isNativeEstimate
+      ? `<div class="proof-engine-note">说明：本歌单当前采用<strong>无 Key 原生模式</strong>，能量与情绪分数为官方标签规则估计值；下方 BPM、语种、相似图谱与发行年代均直接来自 QQ 音乐官方曲库。</div>`
+      : '';
+
+    const improvements = Array.isArray(r.improvements) ? r.improvements : [];
+    const regressions = Array.isArray(r.regressions) ? r.regressions : [];
+    const breakdownHtml = (improvements.length && regressions.length) || regressions.length
+      ? `<div class="proof-breakdown">
+          ${improvements.length ? `<div><strong style="color:var(--emerald-ink);">改善项：</strong>${escapeHtml(improvements.join(' · '))}</div>` : ''}
+          ${regressions.length ? `<div><strong style="color:var(--rose);">退步 / 需注意：</strong>${escapeHtml(regressions.join(' · '))}</div>` : ''}
+        </div>`
+      : '';
+
+    const cov = r.coverage || {};
+    const bpmCovText = cov.bpm_tracks !== undefined
+      ? `BPM 覆盖 ${cov.bpm_tracks}/${r.total_tracks} 首`
+      : (m.official_bpm_span ? `BPM 覆盖 ${m.official_bpm_span.bpm_covered_tracks}/${r.total_tracks} 首` : '');
+    const loopScopeText = r.loop_closure ? '含尾→首循环' : '首尾开路';
+
     body.innerHTML = `
       <div class="proof-summary">
         <div class="proof-head-row">
           <div>
-            <div class="proof-headline${r.order_changed ? '' : ' neutral'}">${escapeHtml(r.headline)}</div>
+            <div class="proof-headline${headlineCls}">${escapeHtml(r.headline)}</div>
             <div class="proof-sub">${escapeHtml(r.summary_note)}</div>
           </div>
-          <div style="display:flex;gap:6px;flex-wrap:wrap;">
+          <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+            <span class="proof-verdict-pill ${verdictCls}">${escapeHtml(verdictLabel)}</span>
             <span class="badge tracked">${escapeHtml(r.mode_label)}</span>
             <span class="badge">共 ${r.total_tracks} 首</span>
           </div>
         </div>
+        ${breakdownHtml}
+        ${nativeNoteHtml}
         <div class="proof-method-note">
-          <span>以下外部客观指标独立于 AI 内部融合分，方便你用真实听感与官方曲库数据交叉验货（只读展示，绝不改歌单）。</span>
+          <span>实际引擎：<strong>${escapeHtml(engineLabel)}</strong> · 统计口径：${escapeHtml(loopScopeText)}（只读核验，绝不改歌单）。</span>
           <span>内部顺滑度参考：${Number(fref.score_before || 0).toFixed(3)} → <strong>${Number(fref.score_after || 0).toFixed(3)}</strong></span>
         </div>
       </div>
@@ -384,7 +418,7 @@ export async function openProofModal() {
       <div class="proof-section">
         <div class="proof-section-title">
           <span>1. 独立外部客观指标前后对比</span>
-          <span class="proof-section-hint">基于全歌单 ${m.total_pairs || 0} 处相邻切歌统计</span>
+          <span class="proof-section-hint">全单 ${m.total_pairs || 0} 处切歌${bpmCovText ? ` · ${bpmCovText}` : ''}</span>
         </div>
         <div class="proof-metrics-grid">${metricCards.join('')}</div>
       </div>
@@ -399,38 +433,78 @@ export async function openProofModal() {
 
       ${dupSectionHtml}`;
   } catch (err) {
-    body.innerHTML = `<div style="color:var(--rose);padding:12px;">${escapeHtml(err.message)}</div>`;
+    body.innerHTML = `
+      <div class="inline-error-box" style="margin-bottom:10px;">生成实证对比失败：${escapeHtml(err.message)}</div>
+      <button class="btn sm soft-emerald" type="button" onclick="openProofModal()">重新生成对比</button>`;
   }
 }
 
-export async function openCompareModal() {
+export async function openCompareModal(overrideLoopClosure = null) {
   if (state.currentDirid === null) return;
+  const p = state.preview;
+  const useLoop = overrideLoopClosure !== null
+    ? Boolean(overrideLoopClosure)
+    : Boolean(p ? p.loop_closure : state.loopClosure);
+
   document.getElementById('compareModal').style.display = 'flex';
-  document.getElementById('compareBody').innerHTML = '<div style="color:var(--muted);padding:14px;">正在毫秒级计算 6 种模式...</div>';
+  const body = document.getElementById('compareBody');
+  body.innerHTML = '<div style="color:var(--muted);padding:14px;">正在按统一口径计算 6 种全单方案...</div>';
   try {
     const data = await api(`/api/playlists/${state.currentDirid}/compare`, {
       method: 'POST',
-      body: JSON.stringify({ locked_positions: state.lockedPositions, shuffle_seed: state.shuffleSeed }),
+      body: JSON.stringify({
+        locked_positions: state.lockedPositions,
+        shuffle_seed: state.shuffleSeed,
+        loop_closure: useLoop,
+      }),
     });
-    document.getElementById('compareBody').innerHTML = `
+    const rows = data.comparisons || [];
+    const baseScore = rows.length ? rows[0].score_before.toFixed(3) : '—';
+    const actualEngine = p ? (p.is_native_engine ? '无 Key 原生模式（规则估计）' : p.provider_key) : '';
+    const scopeLabel = useLoop ? '含尾→首循环（闭环）' : '线性首尾（不含循环）';
+
+    body.innerHTML = `
+      <div class="compare-toolbar">
+        <div>
+          <strong>统一打分口径：</strong>${escapeHtml(scopeLabel)} · 全部 6 种全单方案排前基准一致（<strong>${baseScore}</strong>）${actualEngine ? ` · 引擎：${escapeHtml(actualEngine)}` : ''}
+          <div style="font-size:11.5px;color:var(--muted);margin-top:2px;">「增量精准插空」属于只排新歌的日常维护模式，不列入全单重排比较。</div>
+        </div>
+        <button class="btn sm soft-emerald" type="button" onclick="openCompareModal(${!useLoop})">
+          切换为「${useLoop ? '线性首尾' : '含尾→首循环'}」对比
+        </button>
+      </div>
       <table class="tracks">
         <thead>
-          <tr><th>模式</th><th>顺滑度 (排前→排后)</th><th>最弱接缝</th><th>尾→首循环</th><th>曲序骨架（首 / 中 / 尾）</th><th></th></tr>
+          <tr><th>全单方案</th><th>顺滑度 (排前→排后)</th><th>最弱接缝</th><th>尾→首循环</th><th>曲序骨架（首 / 中 / 尾）</th><th></th></tr>
         </thead>
         <tbody>
-          ${data.comparisons.map(c => `
-            <tr>
-              <td><div style="font-weight:700;color:var(--ink);">${escapeHtml(c.label)}</div><div class="genre-sub">${c.mode}${c.block_count ? ` · ${c.block_count} 个区块` : ''}${c.loop_closure ? ' · 🔁 闭环' : ''}</div></td>
+          ${rows.map(c => {
+            const isCurrent = p && p.mode === c.mode;
+            const subParts = [];
+            if (isCurrent) subParts.push('当前预览');
+            if (c.block_count) subParts.push(`${c.block_count} 个区块`);
+            subParts.push(useLoop ? '🔁 闭环口径' : '线性口径');
+            const loopCell = (c.loop_seam_after !== null && c.loop_seam_after !== undefined)
+              ? `${c.loop_seam_before !== null && c.loop_seam_before !== undefined ? `${c.loop_seam_before.toFixed(3)} → ` : ''}<strong>${c.loop_seam_after.toFixed(3)}</strong>`
+              : '—';
+            return `
+            <tr class="${isCurrent ? 'compare-active-row' : ''}">
+              <td>
+                <div style="font-weight:700;color:var(--ink);">${escapeHtml(c.label)}</div>
+                <div class="genre-sub">${escapeHtml(subParts.join(' · '))}</div>
+              </td>
               <td>${c.score_before.toFixed(3)} → <strong>${c.score_after.toFixed(3)}</strong> <span class="kpi-delta-pill ${c.delta_pct >= 0 ? 'pos' : 'neg'}" style="font-size:11px;padding:1px 7px;">${c.delta_pct >= 0 ? '+' : ''}${c.delta_pct}%</span></td>
               <td>${c.min_seam_before.toFixed(3)} → <strong>${c.min_seam_after.toFixed(3)}</strong></td>
-              <td>${c.loop_seam_after !== null && c.loop_seam_after !== undefined ? `<strong>${c.loop_seam_after.toFixed(3)}</strong>` : '—'}</td>
+              <td style="white-space:nowrap;">${loopCell}</td>
               <td style="font-size:12px;color:var(--ink-2);line-height:1.55;">1. ${escapeHtml(c.head_title)}<br/>… ${escapeHtml(c.mid_title)}<br/>尾. ${escapeHtml(c.tail_title)}</td>
-              <td><button class="btn sm soft-emerald" onclick="closeModal('compareModal'); switchMode('${c.mode}')">采用</button></td>
-            </tr>
-          `).join('')}
+              <td><button class="btn sm soft-emerald" type="button" onclick="closeModal('compareModal'); switchMode('${c.mode}')">${isCurrent ? '保持' : '采用'}</button></td>
+            </tr>`;
+          }).join('')}
         </tbody>
       </table>`;
   } catch (err) {
-    document.getElementById('compareBody').innerHTML = `<div style="color:var(--rose);">${escapeHtml(err.message)}</div>`;
+    body.innerHTML = `
+      <div class="inline-error-box" style="margin-bottom:10px;">比较 6 种全单方案失败：${escapeHtml(err.message)}</div>
+      <button class="btn sm soft-emerald" type="button" onclick="openCompareModal(${useLoop})">重新计算</button>`;
   }
 }

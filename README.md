@@ -250,18 +250,16 @@ flowchart LR
 <details>
 <summary>展开查看源码安装（uv / pip）、本地快捷方式与自构建一键包命令</summary>
 
-#### 1. 克隆并安装依赖（推荐 [`uv`](https://docs.astral.sh/uv/)，也可用标准 `pip`）
+#### 1. 克隆并安装依赖（推荐 [`uv`](https://docs.astral.sh/uv/) 按 `uv.lock` 锁定安装，也可用标准 `pip`）
 ```bash
 git clone https://github.com/GXXSqly/QQmusic-Smart-Sorter.git
 cd QQmusic-Smart-Sorter
 
-# Windows (PowerShell)
-uv venv .venv --python 3.12
-uv pip install --python .\.venv\Scripts\python.exe -e ".[all]"
+# 推荐：按 uv.lock 锁定依赖一键同步（Windows / macOS 通用）
+uv sync --locked --python 3.12 --all-extras
 
-# macOS (Terminal)
-uv venv .venv --python 3.12
-uv pip install --python ./.venv/bin/python -e ".[all]"
+# 开发者本地一键校验（版本一致性 / uv.lock / Ruff / 前端 JS 语法 / pytest / 隐私审计）
+uv run python scripts/check_all.py
 ```
 
 *(不用 `uv` 时可用标准 `python -m venv .venv` + `pip install -e ".[all]"`；国内网络可加 `-i https://pypi.tuna.tsinghua.edu.cn/simple`。)*

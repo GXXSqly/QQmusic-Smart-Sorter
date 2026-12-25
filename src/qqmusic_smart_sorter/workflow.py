@@ -115,6 +115,8 @@ async def _enrich_with_rich_progress(
     refresh_ai: bool,
     include_lyric: bool,
     console: Console,
+    auth_scope: object | None = None,
+    source_scope: object | None = None,
 ) -> tuple[list[SongNativeFeatures], list[SongMusicProfile], int, int, int]:
     with Progress(
         SpinnerColumn(),
@@ -151,6 +153,8 @@ async def _enrich_with_rich_progress(
             refresh_native=refresh_native,
             refresh_ai=refresh_ai,
             on_progress=_on_progress,
+            auth_scope=auth_scope,
+            source_scope=source_scope,
         )
 
 
@@ -318,6 +322,8 @@ async def sort_playlist_workflow(
                 refresh_ai=refresh_ai,
                 include_lyric=include_lyric and settings.include_lyric,
                 console=console,
+                auth_scope=session,
+                source_scope=("qqmusic_cli", id(client)),
             )
             if degraded_count > 0:
                 console.print(
@@ -523,6 +529,7 @@ async def compare_playlist_workflow(
     shuffle_seed: int = 42,
     lock_specs: Sequence[str] = (),
     include_lyric: bool = True,
+    loop_closure: bool | None = None,
     console: Console,
 ) -> dict[SortMode, SortResult]:
     """Fetch a playlist ONCE, enrich/hit cache ONCE, and compare all 6 full-playlist modes side-by-side."""
@@ -563,6 +570,8 @@ async def compare_playlist_workflow(
                 refresh_ai=False,
                 include_lyric=include_lyric and settings.include_lyric,
                 console=console,
+                auth_scope=session,
+                source_scope=("qqmusic_cli", id(client)),
             )
 
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
@@ -576,6 +585,7 @@ async def compare_playlist_workflow(
             shuffle_seed=shuffle_seed if mode == SortMode.SMART_SHUFFLE else None,
             locked_positions=locked_positions,
             precomputed_sim=sim,
+            loop_closure=loop_closure,
         )
 
     render_compare_table(
@@ -584,6 +594,7 @@ async def compare_playlist_workflow(
         songs=songs,
         ordered_profiles=ordered_profiles,
         results=results,
+        loop_closure=loop_closure,
         console=console,
     )
     return results
@@ -639,6 +650,8 @@ async def proof_playlist_workflow(
                 refresh_ai=False,
                 include_lyric=settings.include_lyric,
                 console=console,
+                auth_scope=session,
+                source_scope=("qqmusic_cli", id(client)),
             )
             anchor_song_ids: list[int] | None = None
             anchor_song_pairs: list[tuple[int, int]] | None = None
@@ -674,6 +687,7 @@ async def proof_playlist_workflow(
         sim=sim,
         ordered_indices=res.ordered_indices,
         loop_closure=res.loop_closure,
+        provider_key=provider.cache_key,
     )
     render_proof_report(report, console=console)
     return report

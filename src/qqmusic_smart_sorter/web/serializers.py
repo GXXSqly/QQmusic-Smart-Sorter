@@ -7,6 +7,7 @@ from typing import Any
 
 from ..domain import FAVORITES_DIRID, detect_song_version
 from ..services import MODE_LABELS, LoadedPlaylistContext
+from ..services.models import compute_track_baseline_diff
 from ..services.writeback import prepare
 from ..sorting import SortResult
 from ..storage import PlaylistCatalogItem
@@ -63,6 +64,18 @@ def serialize_preview(
     inserted_set = set(result.inserted_indices)
     locked_set = set(result.locked_positions.keys())
 
+    # Preserve baseline new-song markers even when previewing non-incremental modes
+    baseline_added_set: set[int] = set()
+    if ctx.anchor_song_ids is not None or ctx.anchor_song_pairs is not None:
+        _added_cnt, _removed_cnt, added_indices, _ambig, _drifted = compute_track_baseline_diff(
+            [(t.song_id, t.song_type) for t in ctx.tracks],
+            ctx.anchor_song_ids,
+            ctx.anchor_song_pairs,
+        )
+        baseline_added_set = set(added_indices)
+    else:
+        baseline_added_set = set(inserted_set)
+
     for new_pos, orig_idx in enumerate(result.ordered_indices):
         track = ctx.tracks[orig_idx]
         native = ctx.natives[orig_idx]
@@ -108,6 +121,7 @@ def serialize_preview(
                 ),
                 "is_locked": orig_idx in locked_set,
                 "is_inserted": orig_idx in inserted_set,
+                "is_new_since_baseline": orig_idx in baseline_added_set or orig_idx in inserted_set,
                 "is_moved": new_pos != orig_idx,
                 "seam_to_next": seam_next,
             }
@@ -115,6 +129,39 @@ def serialize_preview(
 
     n_tracks = len(result.ordered_indices)
     moved_count = sum(1 for new_pos, orig_idx in enumerate(result.ordered_indices) if new_pos != orig_idx)
+    new_marker_set = inserted_set or baseline_added_set
+    old_indices_in_result = [idx for idx in result.ordered_indices if idx not in new_marker_set]
+    old_order_preserved_vs_current = all(
+        old_indices_in_result[i] < old_indices_in_result[i + 1]
+        for i in range(len(old_indices_in_result) - 1)
+    )
+    changed_positions = [
+        t["new_pos"] for t in ordered_tracks if t["is_new_since_baseline"] or t["is_moved"]
+    ]
+    new_positions = [t["new_pos"] for t in ordered_tracks if t["is_new_since_baseline"]]
+    sample_moves: list[dict[str, Any]] = []
+    for new_pos, orig_idx in enumerate(result.ordered_indices):
+        if orig_idx in new_marker_set or new_pos != orig_idx:
+            prev_t = ctx.tracks[result.ordered_indices[new_pos - 1]].title if new_pos > 0 else ""
+            next_t = (
+                ctx.tracks[result.ordered_indices[new_pos + 1]].title
+                if new_pos + 1 < n_tracks
+                else ""
+            )
+            sample_moves.append(
+                {
+                    "orig_pos": orig_idx + 1,
+                    "new_pos": new_pos + 1,
+                    "title": ctx.tracks[orig_idx].title,
+                    "is_new": orig_idx in new_marker_set,
+                    "is_locked": orig_idx in locked_set,
+                    "prev_title": prev_t,
+                    "next_title": next_t,
+                }
+            )
+            if len(sample_moves) >= 5:
+                break
+
     inserted_details: list[dict[str, Any]] = []
     for new_pos, orig_idx in enumerate(result.ordered_indices):
         if orig_idx not in inserted_set:
@@ -176,6 +223,7 @@ def serialize_preview(
         "mode_label": MODE_LABELS.get(result.mode, result.mode.value),
         "is_custom_order": False,
         "provider_key": ctx.provider_key,
+        "is_native_engine": ctx.provider_key.startswith("native_only"),
         "load_source": load_source,
         "cached_at": ctx.cached_at,
         "native_cache_hits": ctx.native_cache_hits,
@@ -202,6 +250,15 @@ def serialize_preview(
         "has_baseline": ctx.anchor_song_ids is not None,
         "baseline_ambiguous": result.baseline_ambiguous or ctx.baseline_ambiguous,
         "moved_count": moved_count,
+        "change_summary": {
+            "moved_count": moved_count,
+            "new_count": len(new_positions),
+            "old_tracks_count": len(old_indices_in_result),
+            "old_order_preserved_vs_current": old_order_preserved_vs_current,
+            "changed_positions": changed_positions,
+            "new_positions": new_positions,
+            "sample_moves": sample_moves,
+        },
         "incremental_info": {
             "order_source": result.incremental_order_source,
             "has_old_order_conflict": result.has_old_order_conflict,

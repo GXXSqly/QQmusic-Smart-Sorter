@@ -68,13 +68,33 @@ export function renderQueueProgressRibbon() {
   const total = state.newSongsQueue.length;
   const curItem = pendingMap.get(state.currentDirid);
   const hasMore = total > 1;
+  const isIncremental = state.preview.mode === 'incremental_insert';
+  const isPending = Boolean(state.preview.pending);
+
+  let statusMsg = '';
+  let switchBackBtn = '';
+  if (isPending) {
+    statusMsg = `「<strong>${escapeHtml(curItem.title)}</strong>」上次写回待核验，请先核验云端状态后再继续下一单。`;
+  } else if (isIncremental) {
+    const cs = state.preview.change_summary || {};
+    const oldHint = cs.old_order_preserved_vs_current
+      ? '老歌相对顺序保持不变'
+      : '已按所选规则/锁位调整顺序';
+    statusMsg = `正在预览「<strong>${escapeHtml(curItem.title)}</strong>」（+${curItem.added_count} 首新歌 · 增量精准插空，${oldHint}）。确认写入后自动跳往下一单。`;
+  } else {
+    statusMsg = `正在预览「<strong>${escapeHtml(curItem.title)}</strong>」（+${curItem.added_count} 首新歌）· <strong>注意：</strong>当前已切换为「${escapeHtml(state.preview.mode_label)}」，将重排整张歌单（老歌顺序会改变）。`;
+    switchBackBtn = '<button class="btn sm soft-terracotta" type="button" onclick="switchMode(\'incremental_insert\')">切回新歌插空</button>';
+  }
+
   ribbon.style.display = 'flex';
   ribbon.innerHTML = `
     <div class="queue-ribbon-text">
       <span class="badge new-tag">新歌连处理 ${pos}/${total}</span>
-      <span>正在预览「<strong>${escapeHtml(curItem.title)}</strong>」，新增 ${curItem.added_count} 首，当前模式为 ${escapeHtml(state.preview.mode_label)}。确认同步后将自动跳往下一个待处理歌单。</span>
+      <span>${statusMsg}</span>
     </div>
-    <div style="display:flex;gap:8px;flex-shrink:0;">
+    <div style="display:flex;gap:8px;flex-shrink:0;flex-wrap:wrap;">
+      ${switchBackBtn}
+      <button class="btn sm soft-terracotta" type="button" onclick="jumpToNextNewTrack()">定位新歌</button>
       ${hasMore ? '<button class="btn sm" type="button" onclick="skipQueueNext()">跳过 → 下一个</button>' : ''}
       <button class="btn sm" type="button" onclick="exitNewSongsQueue()">退出队列</button>
     </div>

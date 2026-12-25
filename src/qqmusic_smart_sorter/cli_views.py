@@ -150,9 +150,11 @@ def render_sort_preview(
             sim=sim_ref,
             ordered_indices=result.ordered_indices,
             loop_closure=result.loop_closure,
+            provider_key=provider_key,
         )
         m = quick_proof["metrics"]
         obj_parts = [
+            f"结论：{quick_proof.get('verdict_label', '已对比')}",
             f"能量骤变 {m['energy_hard_jumps']['before']}→{m['energy_hard_jumps']['after']} 次",
         ]
         if not m["language_switches"]["single_language"]:
@@ -277,15 +279,22 @@ def render_compare_table(
     songs: Sequence[Song],
     ordered_profiles: Sequence[SongMusicProfile],
     results: Mapping[SortMode, SortResult],
+    loop_closure: bool | None = None,
     console: Console,
 ) -> None:
+    scope_suffix = ""
+    if loop_closure is True:
+        scope_suffix = " · 统一闭环口径"
+    elif loop_closure is False:
+        scope_suffix = " · 统一线性口径"
     table = Table(
-        title=f"单次读取全模式速览对比 · 歌单「{playlist_title}」(dir:{dirid}, {len(songs)} 首)",
+        title=f"单次读取全模式速览对比 · 歌单「{playlist_title}」(dir:{dirid}, {len(songs)} 首{scope_suffix})",
         show_lines=True,
     )
     table.add_column("模式", style="cyan bold", max_width=22)
     table.add_column("流畅度 (原→新)", justify="right", width=18)
     table.add_column("最弱接缝", justify="right", width=14)
+    table.add_column("尾→首循环", justify="right", width=14)
     table.add_column("能量走势", width=18)
     table.add_column("曲序骨架（开场 → 中段 → 收尾）", max_width=40)
 
@@ -308,11 +317,17 @@ def render_compare_table(
                 for bid in sorted(set(res.block_labels))
             ]
             extra = f"\n[dim]分块大小：{' / '.join(str(c) for c in block_counts)}[/dim]"
+        loop_cell = (
+            f"{res.loop_seam_before:.3f} → [bold]{res.loop_seam_after:.3f}[/bold]"
+            if res.loop_seam_before is not None and res.loop_seam_after is not None
+            else "-"
+        )
 
         table.add_row(
             f"{mode.value}\n[dim]{MODE_LABELS[mode]}[/dim]",
             f"{res.score_before:.3f} → [{color}]{res.score_after:.3f}[/{color}]\n[{color}]({delta_pct:+.1f}%)[/{color}]",
             f"{res.min_seam_before:.3f} → [bold]{res.min_seam_after:.3f}[/bold]",
+            loop_cell,
             f"[magenta]{energy_sparkline(after_profiles)}[/magenta]",
             f"1. {head}\n…  {mid}\n{len(songs)}. {tail}{extra}",
         )
@@ -325,12 +340,51 @@ def render_compare_table(
 
 def render_proof_report(report: Mapping[str, Any], *, console: Console) -> None:
     fref = report["fusion_reference"]
+    verdict = str(report.get("verdict") or "")
+    verdict_label = str(report.get("verdict_label") or "")
+    verdict_color = {
+        "improved": "green",
+        "mixed": "yellow",
+        "regressed": "red",
+    }.get(verdict, "cyan")
+    verdict_prefix = f"[{verdict_color}][{verdict_label}][/{verdict_color}] " if verdict_label else ""
+
+    header_lines = [
+        f"[bold cyan]排序实证对比：{report['title']}[/bold cyan]（共 {report['total_tracks']} 首 · 模式：{report['mode_label']}）",
+        f"• 结论：{verdict_prefix}[bold]{report['headline']}[/bold]",
+        f"• 实证摘要：{report['summary_note']}",
+    ]
+    improvements = report.get("improvements") or []
+    regressions = report.get("regressions") or []
+    if regressions:
+        if improvements:
+            header_lines.append(f"• [green]改善项[/green]：{' · '.join(improvements)}")
+        header_lines.append(f"• [red]退步 / 需注意[/red]：{' · '.join(regressions)}")
+
+    provider_key = str(report.get("provider_key") or "")
+    is_native = bool(report.get("is_native_estimate")) or provider_key.startswith("native_only")
+    cov = report.get("coverage") or {}
+    loop_scope = "含尾→首循环" if report.get("loop_closure") else "首尾开路"
+    cov_parts = [f"口径：{loop_scope}"]
+    if "total_pairs" in cov:
+        cov_parts.append(f"切歌 {cov['total_pairs']} 对")
+    if "bpm_tracks" in cov:
+        cov_parts.append(f"BPM 覆盖 {cov['bpm_tracks']}/{report['total_tracks']} 首")
+    if provider_key:
+        engine_desc = "无 Key 原生模式（规则估计）" if is_native else provider_key
+        cov_parts.insert(0, f"实际引擎：{engine_desc}")
+    header_lines.append(f"• [dim]{' | '.join(cov_parts)}[/dim]")
+    if is_native:
+        header_lines.append(
+            "• [yellow]说明：当前为无 Key 原生模式，能量/情绪为官方标签规则估计值；BPM、语种、图谱与年代均来自 QQ 音乐官方曲库。[/yellow]"
+        )
+    header_lines.append(
+        f"• [dim]算法内部参考分（非主证）：顺滑度 {fref['score_before']:.3f} → {fref['score_after']:.3f} | 最弱接缝 {fref['min_seam_before']:.3f} → {fref['min_seam_after']:.3f}[/dim]"
+    )
+
     console.print(
         Panel.fit(
-            f"[bold cyan]排序实证对比：{report['title']}[/bold cyan]（共 {report['total_tracks']} 首 · 模式：{report['mode_label']}）\n"
-            f"• 结论：[bold]{report['headline']}[/bold]\n"
-            f"• 实证摘要：{report['summary_note']}\n"
-            f"• [dim]算法内部参考分（非主证）：顺滑度 {fref['score_before']:.3f} → {fref['score_after']:.3f} | 最弱接缝 {fref['min_seam_before']:.3f} → {fref['min_seam_after']:.3f}[/dim]",
+            "\n".join(header_lines),
             title="排序前后实证对比（独立外部客观指标 + 具体硬切案例）",
             border_style="cyan",
         )

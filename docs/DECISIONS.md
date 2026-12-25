@@ -205,3 +205,14 @@
   4. 将 `workflow.py` 中的纯 Rich 渲染抽离为 `cli_views.py`，并收拢 CLI 歌单读取共用辅助函数；
   5. 将前端拆出 `proof_modal.js`、`queue_bar.js`、`track_table.js`，并新增 `docs/MODULE_BOUNDARIES.md` 明确后续并行推进体验、性能与工程规范优化的文件修改边界。
 - **被否决方案**：① 引入前端构建框架或 ORM 重写存储层；② 破坏既有 `SongCacheDB`、`qqmusic` 或 `workflow` 公开/测试兼容导入路径。
+
+---
+
+### ADR-030：体验、性能与工程规范三路并行成果集成策略（2026-12-26）
+
+- **背景**：完成渐进式架构重构后，并行推进了三项改进——产品体验与交互（首屏定位、变动高亮、诚实五档实证与统一口径对比）、性能与资源使用（异步 Singleflight 并发合并、SQLite JSON1 分页筛选下推与零重算置换）及测试与工程规范（锁定依赖 CI、发版前置门禁、`scripts/check_all.py` 与离线边界夹具），需要在收口阶段完成跨模块接口对接、索引与分页闭环及回归校验。
+- **决定**：
+  1. **Web/CLI 实证与对比口径完全统一**：`/api/playlists/{dirid}/proof`、`workflow.py` 与 `cli_views.py` 均透传实际 `provider_key` 并按五档 `verdict`（`improved`/`unchanged`/`regressed`/`mixed`/`insufficient_data`）诚实展示结论；修复总能量骤变恶化时仍把“拆开排前旧相邻”计为正面改善的误判漏洞；CLI `qmss compare` 补齐 `--loop/--no-loop` 与 `尾→首循环` 展示列，CLI 富化管道同步传入 `auth_scope` 与 `source_scope`。
+  2. **SQLite 轻量索引 + `PRAGMA user_version` 快路径 + 前端真分页**：在 `storage/schema.py` 追加 `idx_songs_native_updated_at`、`idx_songs_profile_provider` 两个只增索引并以 `PRAGMA user_version = 3` 跳过已升级数据库的重复建表与迁移检查（旧版 v0.1.0 数据库仍为 `0`，升级前 WAL 一致性备份守卫 100% 保留）；`web/static/js/cache_view.js` 接入 `/api/cache/songs` 的 `limit=100` + `offset` + `total_matched` 实现增量「加载更多」，并保留请求序号防竞态覆盖。
+  3. **工程门禁统一化**：以 `scripts/check_all.py` 作为本地与 CI 统一校验入口，自动清洗宿主壳残缺 `GIT_CONFIG_*` 变量，并将三路集成测试固化在 `tests/test_ux_and_integration.py`、`tests/test_performance_optimizations.py` 与 `tests/test_engineering_and_edge_cases.py`。
+- **被否决方案**：① 改动既有写回 `operation_id` 协议或引入破坏兼容的 SQLite 列重构；② 在尚未由用户亲测确认前推送远端或触发正式 Release。
