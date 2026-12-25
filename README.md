@@ -283,7 +283,9 @@ qmss ui --app --auto-exit  # 可选独立无地址栏窗口 + 关窗 14 秒自�
 
 ## CLI 命令行速查
 
-同一歌单的新预览会让旧操作号失效。若显示待核验，先重新打开歌单并点击「只读核验上次操作」。云端与确认目标不一致时继续暂停写入，保留备份。旧快照没有明确账号归属时仅供本地查看。
+同一歌单的新预览会让旧操作号失效。排序与还原**默认仅预演**（不提供显式 `--dry-run` 开关，未加 `--apply --operation <操作号>` 绝不写云端）；纯数字歌单名请使用 `dir:<dirid>` 精确消歧。若显示待核验，先点击「只读核验上次操作」或执行 `qmss recover <dirid>`；核验发现云端仍为原序、第三种顺序或再次变动时，可按提示显式解除暂停（绝不自动重试）。归属不明的旧版快照在列表中标为只读，仅供本地查看。
+
+仅在 `incremental_insert`（增量精准插空）模式下，默认优先保留 QQ 音乐云端最新的老歌相对顺序（保留手机手调），冲突时可在网页切换或通过 `--base-order history` 切回上次整理顺序；其他六种模式及默认模式不变。
 
 歌词默认开启。使用外部 AI 时，分析与版本补全可能发送歌曲资料、最多 140 字歌词及 4 个关联歌单标题。设置中关闭歌词或配置 `QMSS_INCLUDE_LYRIC=false` 可跳过抓取并排除旧片段，保留本地缓存。单次排序可加 `--no-lyric`。原生模式不调用外部 AI。更换兼容接口地址或路径后请重新填写密钥。
 
@@ -298,15 +300,17 @@ qmss check-ai                               # 单曲实测当前 AI 引擎连通
 qmss playlists                              # 只读列出全部自建歌单与本地基线状态
 qmss compare dir:53                         # 单次读取 1 秒横向对比全部 6 种听歌模式
 qmss proof dir:53 --mode smooth_flow        # 输出非循环「排序前后实证对比」报告
-qmss sort dir:53 --mode smooth_flow         # 安全预演，支持 --lock 14:1 与 --loop/--no-loop
+qmss sort dir:53 --mode smooth_flow         # 默认安全预演（纯数字歌单名请用 dir:<dirid>），支持 --lock 14:1 与 --loop/--no-loop
+qmss sort dir:53 --mode incremental_insert --base-order current   # 增量插空默认保留云端当前老歌顺序（可选 history）
 qmss sort dir:53 --mode smooth_flow --apply --operation <operation_id>  # 同步刚才预览的顺序
 qmss diff                                   # 时间戳指纹秒筛巡检所有已整理歌单的新增/删除变化
 qmss cache --backfill-versions              # 查看本地 SQLite 曲库 / 按需增量补全旧缓存版本识别
 qmss cache --backfill-embeddings            # 仅补全旧缓存缺失的 768 维语义向量（不重跑大模型打标）
-qmss snapshots                              # 查看历史备份快照列表
-qmss undo <snapshot_id>                    # 先核对还原顺序，允许差异时两步都加 --allow-diff
+qmss snapshots                              # 查看历史备份快照列表（旧版归属不明快照标为仅只读查看）
+qmss undo <snapshot_id>                     # 先核对还原差异与顺序（已删歌曲无法找回），允许差异时两步都加 --allow-diff
 qmss undo <snapshot_id> --apply --operation <operation_id>
-qmss recover 53                            # 仅核验待处理操作，绝不重发排序
+qmss recover 53                             # 只读核验待处理操作，区分冲突类型，绝不重发排序
+qmss recover 53 --dismiss --operation <operation_id>  # 确认冲突差异后显式解除暂停（不自动重试）
 ```
 
 ---

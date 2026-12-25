@@ -12,6 +12,7 @@ from ...services import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
     build_sort_proof_report,
+    compute_track_baseline_diff,
     get_or_compute_sort,
 )
 from ...services.writeback import execute, identities
@@ -28,6 +29,7 @@ from ..schemas import (
     CompareModesRequest,
     EvaluateCustomOrderRequest,
     PreviewSortRequest,
+    RecoverRequest,
     SortProofRequest,
 )
 from ..serializers import confirmable_preview
@@ -51,6 +53,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 ctx,
                 mode=req.mode,
                 new_top_count=req.new_top_count,
+                incremental_order_source=req.incremental_order_source,
                 shuffle_seed=req.shuffle_seed,
                 locked_positions=req.locked_positions,
                 loop_closure=req.loop_closure,
@@ -91,11 +94,12 @@ def build_sort_router(state: StudioState) -> APIRouter:
         loop_after = round(float(ctx.sim[custom_order[-1], custom_order[0]]), 4) if n >= 2 else None
 
         inserted_indices: list[int] = []
-        if ctx.anchor_song_ids is not None and ctx.added_since_baseline > 0:
-            old_set = set(ctx.anchor_song_ids)
-            inserted_indices = [
-                idx for idx, track in enumerate(ctx.tracks) if track.song_id not in old_set
-            ]
+        if ctx.anchor_song_ids is not None or ctx.anchor_song_pairs is not None:
+            _a, _r, inserted_indices, _ambig, _drifted = compute_track_baseline_diff(
+                [(t.song_id, t.song_type) for t in ctx.tracks],
+                ctx.anchor_song_ids,
+                ctx.anchor_song_pairs,
+            )
 
         cleaned_locks = {
             int(k): int(v)
@@ -148,6 +152,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
                     ctx,
                     mode=req.mode,
                     new_top_count=req.new_top_count,
+                    incremental_order_source=req.incremental_order_source,
                     shuffle_seed=req.shuffle_seed,
                     locked_positions=req.locked_positions,
                     loop_closure=use_loop,
@@ -244,6 +249,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
                         ctx.profiles = [ctx.profiles[i] for i in order]
                         ctx.sim = compute_fusion_similarity_matrix(ctx.natives, ctx.profiles)
                         ctx.anchor_song_ids = [t.song_id for t in live]
+                        ctx.anchor_song_pairs = [(t.song_id, t.song_type) for t in live]
+                        ctx.baseline_ambiguous = False
                         ctx.added_since_baseline = ctx.removed_since_baseline = 0
                         ctx.sort_cache.clear()
                         ctx.operation_id = ""
@@ -252,18 +259,28 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 return result
 
     @router.post("/api/playlists/{dirid}/recover")
-    async def recover(dirid: int):
+    async def recover(dirid: int, req: RecoverRequest | None = None):
         session = state.begin_session(require_login=True)
+        acknowledge = bool(req and req.acknowledge_conflict)
+        req_op_id = req.operation_id if req else ""
         async with state.io_lock:
             with SongCacheDB(db_path) as db:
                 journal = Journal(db, session)
                 key = journal.pending(dirid)
                 if not key:
                     raise HTTPException(409, "没有待核验操作，请重新加载。")
+                if acknowledge and req_op_id != key:
+                    raise HTTPException(409, "核验操作号不匹配，请先执行只读核验再确认解除暂停。")
                 client = None if state.demo_mode else await state.get_client()
-                result, live = await execute(client, journal, state.settings.snapshot_dir,
-                                              journal.get(key), recover=True)
-                if live is not None:
+                result, live = await execute(
+                    client,
+                    journal,
+                    state.settings.snapshot_dir,
+                    journal.get(key),
+                    recover=True,
+                    acknowledge_conflict=acknowledge,
+                )
+                if live is not None or result.get("dismissed"):
                     state.loaded.pop(dirid, None)
                     state.catalog_by_dirid.clear()
                 return result

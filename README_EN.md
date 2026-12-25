@@ -243,16 +243,20 @@ qmss login --method wx                      # Terminal QR sign-in (wx / qq / mob
 qmss playlists                              # List created playlists & tracked baselines
 qmss compare dir:53                         # Compare all 6 modes side-by-side
 qmss proof dir:53 --mode smooth_flow        # Print non-circular empirical sort proof
-# A fresh preview for this playlist replaces the previous confirmation ID.
+# Both `sort` and `undo` default to read-only preview (there is no `--dry-run` flag).
+# Use `dir:<dirid>` to disambiguate numeric playlist names. A fresh preview replaces the previous confirmation ID.
 # Use --no-lyric to skip fetching and sending even cached lyric excerpts.
 qmss sort dir:53 --mode smooth_flow         # Preview only (--lock 14:1, --loop/--no-loop)
+qmss sort dir:53 --mode incremental_insert --base-order current  # Keep current cloud old-track order by default (or `history`)
 qmss sort dir:53 --mode smooth_flow --apply --operation <operation_id>  # Confirm the displayed order
 qmss diff                                   # Timestamp-fingerprint patrol for new/removed songs
 qmss cache --backfill-versions              # Incrementally backfill fine-grained version tags
 qmss cache --backfill-embeddings            # Backfill missing 768-dim embeddings without re-running LLM
-qmss undo <snapshot_id>                    # Preview first. Use --allow-diff on both commands if needed.
+qmss snapshots                              # List snapshots (legacy unowned v1 snapshots are shown read-only)
+qmss undo <snapshot_id>                     # Preview diff first (deleted songs cannot be recovered); pass --allow-diff on both steps if needed
 qmss undo <snapshot_id> --apply --operation <operation_id>
-qmss recover 53                            # Verify an interrupted operation without resending it
+qmss recover 53                             # Read-only verification of an interrupted operation without resending
+qmss recover 53 --dismiss --operation <operation_id>  # Explicitly lift pause after inspecting a verified conflict (never auto-retries)
 
 # Build standalone Windows (.zip) or macOS (.dmg) locally with live smoke test:
 pip install -e ".[all,packaging]"

@@ -615,6 +615,7 @@ def create_demo_sandbox_workspace() -> DemoSandboxWorkspace:
                     tid=pl["tid"],
                     title=pl["title"],
                     song_ids=pl["baseline_song_ids"],
+                    song_pairs=[(sid, catalog[sid].track.song_type) for sid in pl["baseline_song_ids"]],
                 )
 
     mgr = SnapshotManager(snapshot_dir)

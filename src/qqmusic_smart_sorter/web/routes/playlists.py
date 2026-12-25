@@ -16,7 +16,7 @@ from ...services import (
     LoadedPlaylistContext,
     PlaylistDiffItem,
     TrackMeta,
-    compute_baseline_diff,
+    compute_track_baseline_diff,
     enrich_playlist_tracks,
     get_or_compute_sort,
     patrol_playlists_diff,
@@ -102,17 +102,19 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     if cached_pl is None:
                         continue
                     live_tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
-                    live_ids = [t.song_id for t in live_tracks]
-                    added_cnt, removed_cnt = compute_baseline_diff(live_ids, saved.song_ids)
-                    old_set = set(saved.song_ids)
-                    added_titles = [t.title for t in live_tracks if t.song_id not in old_set]
-                    order_drifted = (added_cnt == 0 and removed_cnt == 0 and live_ids != saved.song_ids)
+                    live_pairs = [(t.song_id, t.song_type) for t in live_tracks]
+                    added_cnt, removed_cnt, added_indices, _ambig, order_drifted = compute_track_baseline_diff(
+                        live_pairs,
+                        saved.song_ids,
+                        saved.song_pairs,
+                    )
+                    added_titles = [live_tracks[i].title for i in added_indices]
                     diffs.append(
                         PlaylistDiffItem(
                             dirid=dirid,
                             title=cached_pl.title,
                             tid=cached_pl.tid,
-                            total=len(live_ids),
+                            total=len(live_pairs),
                             added_count=added_cnt,
                             added_titles=added_titles[:5],
                             removed_count=removed_cnt,
@@ -208,10 +210,15 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     db.check_playlist(dirid, existing_ctx.tid)
                     saved_state = db.get_playlist_state(dirid)
                 anchor_ids = saved_state.song_ids if saved_state else None
-                added_cnt, removed_cnt = compute_baseline_diff(
-                    [t.song_id for t in existing_ctx.tracks], anchor_ids
+                anchor_pairs = saved_state.song_pairs if saved_state else None
+                added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
+                    [(t.song_id, t.song_type) for t in existing_ctx.tracks],
+                    anchor_ids,
+                    anchor_pairs,
                 )
                 existing_ctx.anchor_song_ids = anchor_ids
+                existing_ctx.anchor_song_pairs = anchor_pairs
+                existing_ctx.baseline_ambiguous = ambiguous
                 existing_ctx.added_since_baseline = added_cnt
                 existing_ctx.removed_since_baseline = removed_cnt
 
@@ -292,7 +299,12 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         ordered_profiles = [profile_map[sid] for sid in song_ids]
                         saved_state = db.get_playlist_state(dirid)
                         anchor_ids = saved_state.song_ids if saved_state else None
-                        added_cnt, removed_cnt = compute_baseline_diff(song_ids, anchor_ids)
+                        anchor_pairs = saved_state.song_pairs if saved_state else None
+                        added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
+                            [(t.song_id, t.song_type) for t in tracks],
+                            anchor_ids,
+                            anchor_pairs,
+                        )
 
                         sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
                         ctx = LoadedPlaylistContext(
@@ -308,6 +320,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                             native_cache_hits=len(tracks),
                             ai_cache_hits=ai_hits,
                             anchor_song_ids=anchor_ids,
+                            anchor_song_pairs=anchor_pairs,
+                            baseline_ambiguous=ambiguous,
                             added_since_baseline=added_cnt,
                             removed_since_baseline=removed_cnt,
                             cached_at=cached_pl.updated_at,
@@ -430,7 +444,12 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 saved_state = db.get_playlist_state(dirid)
 
             anchor_ids = saved_state.song_ids if saved_state else None
-            added_cnt, removed_cnt = compute_baseline_diff(song_ids, anchor_ids)
+            anchor_pairs = saved_state.song_pairs if saved_state else None
+            added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
+                [(t.song_id, t.song_type) for t in tracks],
+                anchor_ids,
+                anchor_pairs,
+            )
 
             prog.stage = "computing"
             prog.message = "正在计算融合相似度矩阵..."
@@ -449,6 +468,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 native_cache_hits=native_hits,
                 ai_cache_hits=ai_hits,
                 anchor_song_ids=anchor_ids,
+                anchor_song_pairs=anchor_pairs,
+                baseline_ambiguous=ambiguous,
                 added_since_baseline=added_cnt,
                 removed_since_baseline=removed_cnt,
                 cached_at=cached_at,

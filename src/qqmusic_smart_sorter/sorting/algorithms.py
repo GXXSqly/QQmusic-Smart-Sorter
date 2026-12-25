@@ -5,9 +5,10 @@ from __future__ import annotations
 import itertools
 import math
 import random
-from collections import Counter
+from collections import Counter, defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Literal
 
 import numpy as np
 
@@ -49,6 +50,10 @@ class SortResult:
     block_labels: list[int] | None = None
     inserted_indices: list[int] = field(default_factory=list)
     locked_positions: dict[int, int] = field(default_factory=dict)
+    incremental_order_source: str = "history"
+    has_old_order_conflict: bool = False
+    baseline_ambiguous: bool = False
+    lock_conflict_indices: list[int] = field(default_factory=list)
 
 
 def _seam_list(order: Sequence[int], sim: np.ndarray) -> list[float]:
@@ -867,48 +872,132 @@ def _sort_smart_shuffle(
     return order
 
 
+def _pair_incremental_tracks(
+    track_pairs: Sequence[tuple[int, int]],
+    *,
+    anchor_song_ids: Sequence[int] | None = None,
+    anchor_song_pairs: Sequence[tuple[int, int]] | None = None,
+    new_top_count: int = 0,
+) -> tuple[list[int], list[int], list[int], bool, bool]:
+    """Pair tracks by `(song_id, song_type)` + occurrence order.
+
+    Returns `(current_old_indices, history_old_indices, new_indices, has_old_order_conflict, baseline_ambiguous)`.
+    """
+    n = len(track_pairs)
+    if new_top_count > 0:
+        k = min(int(new_top_count), n)
+        old_indices = list(range(k, n))
+        return old_indices, list(old_indices), list(range(k)), False, False
+
+    if anchor_song_pairs is not None:
+        buckets: dict[tuple[int, int], deque[int]] = defaultdict(deque)
+        for idx, pair in enumerate(track_pairs):
+            buckets[pair].append(idx)
+        history_old: list[int] = []
+        existing_set: set[int] = set()
+        for pair in anchor_song_pairs:
+            if buckets[pair]:
+                idx = buckets[pair].popleft()
+                history_old.append(idx)
+                existing_set.add(idx)
+        current_old = [i for i in range(n) if i in existing_set]
+        new_indices = [i for i in range(n) if i not in existing_set]
+        return current_old, history_old, new_indices, (current_old != history_old), False
+
+    if anchor_song_ids is not None:
+        types_by_id: dict[int, set[int]] = defaultdict(set)
+        for sid, stype in track_pairs:
+            types_by_id[sid].add(stype)
+        ambiguous_ids = {sid for sid, stypes in types_by_id.items() if len(stypes) > 1}
+        if ambiguous_ids & set(anchor_song_ids):
+            all_idx = list(range(n))
+            return all_idx, list(all_idx), [], False, True
+
+        id_buckets: dict[int, deque[int]] = defaultdict(deque)
+        for idx, (sid, _stype) in enumerate(track_pairs):
+            id_buckets[sid].append(idx)
+        history_old = []
+        existing_set = set()
+        for sid in anchor_song_ids:
+            if id_buckets[sid]:
+                idx = id_buckets[sid].popleft()
+                history_old.append(idx)
+                existing_set.add(idx)
+        current_old = [i for i in range(n) if i in existing_set]
+        new_indices = [i for i in range(n) if i not in existing_set]
+        return current_old, history_old, new_indices, (current_old != history_old), False
+
+    all_idx = list(range(n))
+    return all_idx, list(all_idx), [], False, False
+
+
+def _find_lock_order_conflicts(
+    ordered: Sequence[int],
+    chosen_old: Sequence[int],
+    locked_positions: Mapping[int, int],
+) -> list[int]:
+    """Return locked track `orig_index` values whose pinned slot inverts relative order of existing tracks."""
+    if not locked_positions or len(chosen_old) <= 1:
+        return []
+    old_rank = {orig_idx: pos for pos, orig_idx in enumerate(chosen_old)}
+    out_pos = {orig_idx: pos for pos, orig_idx in enumerate(ordered)}
+    conflicts: list[int] = []
+    for locked_orig in sorted(locked_positions.keys()):
+        if locked_orig not in old_rank:
+            continue
+        r_i = old_rank[locked_orig]
+        p_i = out_pos[locked_orig]
+        for other_orig, r_j in old_rank.items():
+            if other_orig == locked_orig:
+                continue
+            p_j = out_pos[other_orig]
+            if (r_i < r_j) != (p_i < p_j):
+                conflicts.append(locked_orig)
+                break
+    return conflicts
+
+
 def _sort_incremental_insert(
     sim: np.ndarray,
     natives: Sequence[SongNativeFeatures],
     locked_positions: dict[int, int],
     *,
     anchor_song_ids: Sequence[int] | None = None,
+    anchor_song_pairs: Sequence[tuple[int, int]] | None = None,
+    track_pairs: Sequence[tuple[int, int]] | None = None,
     new_top_count: int = 0,
+    incremental_order_source: Literal["current", "history"] = "history",
     cyclic: bool = False,
-) -> tuple[list[int], list[int]]:
-    """Keep all existing tracks' relative order untouched; slot new tracks into optimal gaps."""
+) -> tuple[list[int], list[int], bool, bool, list[int]]:
+    """Keep existing tracks' relative order per selected source; slot new tracks into optimal gaps."""
     n = len(natives)
     if n <= 1:
-        return list(range(n)), []
+        return list(range(n)), [], False, False, []
 
-    id_to_indices: dict[int, list[int]] = {}
-    for idx, item in enumerate(natives):
-        id_to_indices.setdefault(item.song_id, []).append(idx)
+    pairs = (
+        list(track_pairs)
+        if track_pairs is not None
+        else [(item.song_id, int(getattr(item, "song_type", 0))) for item in natives]
+    )
+    current_old, history_old, new_indices, has_conflict, baseline_ambiguous = _pair_incremental_tracks(
+        pairs,
+        anchor_song_ids=anchor_song_ids,
+        anchor_song_pairs=anchor_song_pairs,
+        new_top_count=new_top_count,
+    )
+    chosen_old = current_old if incremental_order_source == "current" else history_old
 
-    if new_top_count > 0:
-        k = min(new_top_count, n)
-        new_indices = list(range(k))
-        anchor_order = list(range(k, n))
-    elif anchor_song_ids:
-        used: set[int] = set()
-        anchor_order = []
-        for sid in anchor_song_ids:
-            idx_list = id_to_indices.get(sid)
-            if idx_list:
-                for idx in idx_list:
-                    if idx not in used:
-                        anchor_order.append(idx)
-                        used.add(idx)
-                        break
-        new_indices = [i for i in range(n) if i not in used]
-    else:
-        return list(range(n)), []
-
-    if not anchor_order:
-        return _sort_smooth_flow(sim, locked_positions, cyclic=cyclic), list(range(n))
+    if not chosen_old:
+        return (
+            _sort_smooth_flow(sim, locked_positions, cyclic=cyclic),
+            list(range(n)),
+            has_conflict,
+            baseline_ambiguous,
+            [],
+        )
 
     locked_tracks = set(locked_positions.keys())
-    result = [i for i in anchor_order if i not in locked_tracks]
+    result = [i for i in chosen_old if i not in locked_tracks]
     unlocked_new = [i for i in new_indices if i not in locked_tracks]
 
     for new_idx in unlocked_new:
@@ -942,7 +1031,8 @@ def _sort_incremental_insert(
     if locked_positions:
         result = _weave_locked(n, result, locked_positions)
 
-    return result, new_indices
+    lock_conflicts = _find_lock_order_conflicts(result, chosen_old, locked_positions)
+    return result, new_indices, has_conflict, baseline_ambiguous, lock_conflicts
 
 
 def sort_playlist(
@@ -951,6 +1041,9 @@ def sort_playlist(
     *,
     mode: SortMode = SortMode.SMOOTH_FLOW,
     anchor_song_ids: Sequence[int] | None = None,
+    anchor_song_pairs: Sequence[tuple[int, int]] | None = None,
+    track_pairs: Sequence[tuple[int, int]] | None = None,
+    incremental_order_source: Literal["current", "history"] = "history",
     new_top_count: int = 0,
     shuffle_seed: int | None = None,
     locked_positions: Mapping[int, int] | None = None,
@@ -961,6 +1054,8 @@ def sort_playlist(
     n = len(natives)
     if n != len(profiles):
         raise ValueError("`natives` and `profiles` must have identical length.")
+    if incremental_order_source not in ("current", "history"):
+        raise ValueError("`incremental_order_source` must be 'current' or 'history'.")
 
     effective_loop = default_loop_closure_for_mode(mode) if loop_closure is None else bool(loop_closure)
     locks = _validate_locked_positions(n, locked_positions)
@@ -972,6 +1067,9 @@ def sort_playlist(
 
     block_labels: list[int] | None = None
     inserted_indices: list[int] = []
+    has_old_order_conflict = False
+    baseline_ambiguous = False
+    lock_conflict_indices: list[int] = []
 
     if n <= 1:
         ordered = list(range(n))
@@ -993,12 +1091,21 @@ def sort_playlist(
             cyclic=effective_loop,
         )
     elif mode == SortMode.INCREMENTAL_INSERT:
-        ordered, inserted_indices = _sort_incremental_insert(
+        (
+            ordered,
+            inserted_indices,
+            has_old_order_conflict,
+            baseline_ambiguous,
+            lock_conflict_indices,
+        ) = _sort_incremental_insert(
             sim,
             natives,
             locks,
             anchor_song_ids=anchor_song_ids,
+            anchor_song_pairs=anchor_song_pairs,
+            track_pairs=track_pairs,
             new_top_count=new_top_count,
+            incremental_order_source=incremental_order_source,
             cyclic=effective_loop,
         )
     else:
@@ -1031,4 +1138,8 @@ def sort_playlist(
         block_labels=block_labels,
         inserted_indices=inserted_indices,
         locked_positions=locks,
+        incremental_order_source=incremental_order_source,
+        has_old_order_conflict=has_old_order_conflict,
+        baseline_ambiguous=baseline_ambiguous,
+        lock_conflict_indices=lock_conflict_indices,
     )

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Annotated
+from typing import Annotated, Literal
 
 import typer
 from rich.console import Console
@@ -220,6 +220,13 @@ def sort(
         min=0,
         help="For incremental_insert: treat the top K tracks as newly added when no prior baseline exists.",
     ),
+    base_order: Annotated[
+        Literal["current", "history"],
+        typer.Option(
+            "--base-order",
+            help="For incremental_insert: preserve 'current' cloud old-track order (default) or last synced 'history' order.",
+        ),
+    ] = "current",
     seed: int | None = typer.Option(
         None,
         "--seed",
@@ -266,6 +273,7 @@ def sort(
                 apply=apply,
                 operation_id=operation,
                 new_top_count=new_count,
+                incremental_order_source=base_order,
                 shuffle_seed=seed,
                 lock_specs=lock or (),
                 refresh_native=refresh_native,
@@ -360,6 +368,13 @@ def proof(
         "--loop/--no-loop",
         help="Evaluate with cyclic wrap-around seam (#N -> #1) enabled or disabled (default: auto by mode).",
     ),
+    base_order: Annotated[
+        Literal["current", "history"],
+        typer.Option(
+            "--base-order",
+            help="For incremental_insert: evaluate against 'current' cloud old-track order (default) or 'history'.",
+        ),
+    ] = "current",
 ) -> None:
     """Show non-circular before-vs-after empirical sort proof (Top 3 hard-cuts & objective metrics)."""
     settings = get_settings()
@@ -370,6 +385,7 @@ def proof(
                 playlist_selector=playlist,
                 mode=mode,
                 override_provider=provider,
+                incremental_order_source=base_order,
                 shuffle_seed=seed,
                 lock_specs=lock or (),
                 loop_closure=loop,
@@ -616,10 +632,30 @@ def snapshots(
 
 
 @app.command()
-def recover(dirid: int) -> None:
+def recover(
+    dirid: int,
+    dismiss: bool = typer.Option(
+        False,
+        "--dismiss",
+        help="After inspecting a verified conflict, acknowledge and lift the write pause without retrying.",
+    ),
+    operation: str = typer.Option(
+        "",
+        "--operation",
+        help="Pending operation ID required together with --dismiss.",
+    ),
+) -> None:
     """Check an interrupted sync or restore without sending a reorder."""
     try:
-        ok = asyncio.run(recover_workflow(get_settings(), dirid, console))
+        ok = asyncio.run(
+            recover_workflow(
+                get_settings(),
+                dirid,
+                console,
+                dismiss=dismiss,
+                operation_id=operation,
+            )
+        )
     except PlaylistSafetyError as exc:
         console.print(str(exc), markup=False)
         raise typer.Exit(1) from None
@@ -664,7 +700,7 @@ def undo(
         raise typer.Exit(code=0 if ok else 1)
     except typer.Exit:
         raise
-    except PlaylistSafetyError as exc:
+    except (PlaylistSafetyError, FileNotFoundError, ValueError) as exc:
         console.print(str(exc), markup=False)
         raise typer.Exit(1) from None
     except Exception as exc:

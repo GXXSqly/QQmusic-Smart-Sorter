@@ -262,12 +262,22 @@ def build_cache_router(state: StudioState) -> APIRouter:
     ) -> dict[str, Any]:
         mgr = SnapshotManager(state.settings.snapshot_dir)
         owner = state.begin_session()[0]
-        snaps = mgr.list_snapshots(dirid=dirid, limit=limit, owner=owner)
-        return {
-            "damaged_count": mgr.damaged_count,
-            "snapshots": [
+        snaps = mgr.list_snapshots(
+            dirid=dirid,
+            limit=limit,
+            owner=owner,
+            include_unowned=not state.demo_mode,
+        )
+        items = []
+        for s in snaps:
+            read_only = (s.owner != owner) or (not state.demo_mode and s.version != 2)
+            items.append(
                 {
                     "snapshot_id": s.snapshot_id,
+                    "version": s.version,
+                    "owner": s.owner,
+                    "read_only": read_only,
+                    "read_only_reason": "归属不明 · 仅只读查看" if read_only else "",
                     "dirid": s.dirid,
                     "tid": s.tid,
                     "playlist_title": s.playlist_title,
@@ -277,8 +287,10 @@ def build_cache_router(state: StudioState) -> APIRouter:
                     "score_after": s.score_after,
                     "created_at": s.created_at,
                 }
-                for s in snaps
-            ]
+            )
+        return {
+            "damaged_count": mgr.damaged_count,
+            "snapshots": items,
         }
 
     @router.post("/api/snapshots/{snapshot_id}/preview")
@@ -291,7 +303,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
             raise HTTPException(404, "找不到快照。") from None
         except (ValueError, OSError):
             raise HTTPException(409, "快照损坏或无法读取，未还原。") from None
-        if snapshot.owner != session[0]:
+        if snapshot.owner != session[0] or (not state.demo_mode and snapshot.version != 2):
             raise HTTPException(409, "无法确认快照归属，仅可只读查看。")
         async with state.io_lock:
             with SongCacheDB(db_path) as db:

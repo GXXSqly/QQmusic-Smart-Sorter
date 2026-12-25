@@ -111,7 +111,43 @@ def serialize_preview(
                 ),
                 "is_locked": orig_idx in locked_set,
                 "is_inserted": orig_idx in inserted_set,
+                "is_moved": new_pos != orig_idx,
                 "seam_to_next": seam_next,
+            }
+        )
+
+    n_tracks = len(result.ordered_indices)
+    moved_count = sum(1 for new_pos, orig_idx in enumerate(result.ordered_indices) if new_pos != orig_idx)
+    inserted_details: list[dict[str, Any]] = []
+    for new_pos, orig_idx in enumerate(result.ordered_indices):
+        if orig_idx not in inserted_set:
+            continue
+        prev_title = (
+            ctx.tracks[result.ordered_indices[new_pos - 1]].title
+            if new_pos > 0
+            else (
+                f"🔁 {ctx.tracks[result.ordered_indices[-1]].title}"
+                if result.loop_closure and n_tracks >= 3
+                else ""
+            )
+        )
+        next_title = (
+            ctx.tracks[result.ordered_indices[new_pos + 1]].title
+            if new_pos + 1 < n_tracks
+            else (
+                f"🔁 {ctx.tracks[result.ordered_indices[0]].title}"
+                if result.loop_closure and n_tracks >= 3
+                else ""
+            )
+        )
+        inserted_details.append(
+            {
+                "orig_index": orig_idx,
+                "orig_pos": orig_idx + 1,
+                "new_pos": new_pos + 1,
+                "title": ctx.tracks[orig_idx].title,
+                "prev_title": prev_title,
+                "next_title": next_title,
             }
         )
 
@@ -167,5 +203,17 @@ def serialize_preview(
         "added_since_baseline": ctx.added_since_baseline,
         "removed_since_baseline": ctx.removed_since_baseline,
         "has_baseline": ctx.anchor_song_ids is not None,
+        "baseline_ambiguous": result.baseline_ambiguous or ctx.baseline_ambiguous,
+        "moved_count": moved_count,
+        "incremental_info": {
+            "order_source": result.incremental_order_source,
+            "has_old_order_conflict": result.has_old_order_conflict,
+            "baseline_ambiguous": result.baseline_ambiguous or ctx.baseline_ambiguous,
+            "added_count": ctx.added_since_baseline,
+            "removed_count": ctx.removed_since_baseline,
+            "moved_count": moved_count,
+            "lock_conflict_indices": list(result.lock_conflict_indices),
+            "inserted_details": inserted_details,
+        },
         "tracks": ordered_tracks,
     }

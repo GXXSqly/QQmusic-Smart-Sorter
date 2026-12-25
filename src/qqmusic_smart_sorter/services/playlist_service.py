@@ -27,6 +27,7 @@ from .models import (
     PlaylistDiffItem,
     TrackMeta,
     VersionBackfillOutcome,
+    compute_track_baseline_diff,
 )
 
 ProgressCallback = Callable[[str, int, int, str], None]
@@ -187,8 +188,10 @@ async def patrol_playlists_diff(
 
         if fingerprint_unchanged:
             skipped_unchanged += 1
-            cur_ids = [int(t["song_id"]) for t in cached.tracks]
-            cur_names = {int(t["song_id"]): str(t.get("title", "")) for t in cached.tracks}
+            cur_pairs = [
+                (int(t["song_id"]), int(t.get("song_type", 0))) for t in cached.tracks
+            ]
+            cur_titles = [str(t.get("title", "")) for t in cached.tracks]
         else:
             detail_resp, current_songs = await client.get_playlist_all_songs(
                 songlist_id=pl.id,
@@ -204,8 +207,8 @@ async def patrol_playlists_diff(
                 pl.update_time,
                 track_metas,
             )
-            cur_ids = [s.id for s in current_songs]
-            cur_names = {s.id: s.name for s in current_songs}
+            cur_pairs = [(s.id, s.type) for s in current_songs]
+            cur_titles = [s.name for s in current_songs]
 
             if dirid == active_dirid:
                 prev_ids = (
@@ -213,25 +216,28 @@ async def patrol_playlists_diff(
                     if dirid in loaded_ids
                     else ([int(t["song_id"]) for t in cached.tracks] if cached else None)
                 )
-                if prev_ids is not None and prev_ids != cur_ids:
+                cur_ids_for_active = [sid for sid, _ in cur_pairs]
+                if prev_ids is not None and prev_ids != cur_ids_for_active:
                     active_changed = True
 
         saved = tracked_map.get(dirid)
         if saved is not None and saved.tid == pl.id:
-            old_set = set(saved.song_ids)
-            cur_set = set(cur_ids)
-            added = [cur_names.get(sid, "") for sid in cur_ids if sid not in old_set]
-            removed_cnt = len(old_set - cur_set)
+            added_cnt, removed_cnt, added_indices, _ambig, order_drifted = compute_track_baseline_diff(
+                cur_pairs,
+                saved.song_ids,
+                saved.song_pairs,
+            )
+            added = [cur_titles[i] for i in added_indices]
             diffs.append(
                 PlaylistDiffItem(
                     dirid=dirid,
                     tid=pl.id,
                     title=pl.title,
-                    total=len(cur_ids),
-                    added_count=len(added),
+                    total=len(cur_pairs),
+                    added_count=added_cnt,
                     added_titles=added[:5],
                     removed_count=removed_cnt,
-                    order_drifted=(not added and removed_cnt == 0 and cur_ids != saved.song_ids),
+                    order_drifted=order_drifted,
                 )
             )
 

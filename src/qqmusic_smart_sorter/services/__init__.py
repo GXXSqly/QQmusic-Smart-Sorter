@@ -22,6 +22,7 @@ from .models import (
     UndoSnapshotOutcome,
     VersionBackfillOutcome,
     compute_baseline_diff,
+    compute_track_baseline_diff,
     get_or_compute_sort,
     select_playlist,
 )
@@ -76,6 +77,7 @@ __all__ = [
     "build_settings_view",
     "build_sort_proof_report",
     "compute_baseline_diff",
+    "compute_track_baseline_diff",
     "create_demo_sandbox_workspace",
     "enrich_playlist_tracks",
     "format_provider_chip_text",

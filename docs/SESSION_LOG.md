@@ -111,3 +111,9 @@
 - 02 更新配置、提供方、设置页、补全与异常出口。兼容接口换址解绑，默认歌词开启，关闭时不发旧缓存。03 在 CLI、网页会话与歌单路由接入持久代次和账号归档，未知归属隔离。同步双语命令说明、项目红线与 ADR-026/027。
 - 首轮全测发现旧缓存测试可误读系统钥匙串，触发云端只读查询，未调用真实写接口。已在 `tests/conftest.py` 默认隔离。`test_privacy_boundaries.py`、`test_writeback.py` 新增模拟回归，旧写入测试改为先预览再确认。全量 102 项和 Ruff 通过。六目标重复提交、双进程竞争、断网与局部失败、旧库备份、切号迟到响应及无种子 CLI 均有测试。浏览器仅查看隔离演示。未使用真实 AI、未推送。
 - 后续独立复核。上游无条件写保证，跨设备仍有竞态。未决且持续偏离目标时保持暂停。未验证真实回读时延、macOS 与新版发布包。增量老歌来源切换、完整兼容矩阵留 06、07。
+
+### Session 13（2026-12-26）— P1 06、07 与独立复核遗留修复
+
+- 修复 P0 独立复核移交的 4 项可靠性问题：`cli.py`/`workflow.py` 损坏与缺失快照直显原因（不再误报网络/API 错误）；`writeback.py` 先落库 `journal.record(op.key, "local")` 再置 `local=True` 杜绝状态分裂；只读核验精确区分 `still_source` / `third_order` / `cloud_drifted_after_verify` / `network_error` 并提供用户确认后显式解除暂停（`journal.dismiss()` + Web 冲突弹窗 + CLI `qmss recover --dismiss --operation`），绝不自动重试；旧版 v1 无归属快照在 Web/CLI 列表展示为「归属不明 · 仅只读查看」（写/还原仍 409 禁锁）。
+- 实施 **06（增量插空与差异还原）**：`playlist_last_state` 安全增量新增 `song_pairs_json`（兼容旧库与多账号归档）；基线差异与巡检全面按 `(song_id, song_type)` 多重集与同类出现次序稳定配对（修复 `AB↔ABB` 漏计）；仅在 `incremental_insert` 模式默认保留云端当前老歌相对顺序（保留手机手调），存在冲突时在网页/CLI 预选 `current` 并支持一键切换 `history`；修复无基线跨位锁 `RuntimeError` 崩溃并支持无基线顶部新歌数与冲突锁位一键解除；撤销预览展示新增置顶/移除曲目清单与「已删除的歌曲无法找回」提示。
+- 实施 **07（全面回归与兼容验证）**：新增 `tests/test_p1_reliability_and_regression.py` 覆盖 4 项复核修复、24 排列增量插空、12 组重复/同 ID 异类型还原、42 组规模×模式×循环+锁位矩阵、旧库双次升级幂等与旧版 SQL 回退可读性、旧客户端缺操作号、CLI 解析与演示沙盒一致路径；同步校准双语 README、`docs/CURRENT_STATE.md` 与 `ADR-028`。未访问真实账号、歌单或外部 AI，未推送；macOS 新包待 Mac 真机单独验证。

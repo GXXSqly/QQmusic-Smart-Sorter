@@ -118,6 +118,7 @@
             </button>
           </div>
           <div id="modeBar" class="mode-bar"></div>
+          <div id="incrementalPanel" class="incremental-panel" style="display:none;"></div>
         </div>
       </div>
 
@@ -523,6 +524,21 @@
       <div class="qr-security-note" style="max-width:none;text-align:left;">
         🔒 隐私保障：API Key 仅以原子方式安全写入本机 <code>.env</code> 文件（已加入 <code>.gitignore</code>），绝不回传完整密钥给浏览器，也绝不上传任何第三方服务器。
       </div>
+    </div>
+  </div>
+</div>
+
+<!-- Recovery Conflict Modal -->
+<div id="recoverModal" class="modal-backdrop" onclick="if(event.target===this) closeModal('recoverModal')">
+  <div class="modal" style="max-width:580px;">
+    <div class="modal-header">
+      <h3>只读核验发现顺序冲突</h3>
+      <button class="btn sm" type="button" onclick="closeModal('recoverModal')">关闭</button>
+    </div>
+    <div id="recoverSummary" style="font-size:13.5px;line-height:1.75;color:var(--ink-2);margin-bottom:20px;"></div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;flex-wrap:wrap;">
+      <button class="btn" type="button" onclick="closeModal('recoverModal')">继续保持暂停</button>
+      <button class="btn danger" type="button" id="confirmDismissRecoverBtn" onclick="confirmDismissRecover()">确认解除暂停并重新加载（不自动重试）</button>
     </div>
   </div>
 </div>

@@ -88,6 +88,23 @@ class Journal:
                     (self.session[0], op.dirid),
                 )
 
+    def dismiss(self, key: str, result: dict):
+        """Explicitly acknowledge a verified cloud/local conflict and lift the write pause without retrying."""
+        with self.db.atomic(self.session):
+            op = self.get(key)
+            if op.status not in ("pending", "local"):
+                raise PlaylistSafetyError("没有可解除暂停的待核验操作。")
+            self.sql(
+                "UPDATE playlist_operations SET status='dismissed',result=? WHERE operation=?",
+                (json.dumps(result, ensure_ascii=False), key),
+            )
+            self.sql(
+                "DELETE FROM playlist_operations WHERE owner=? AND dirid=? AND status='preview'",
+                (self.session[0], op.dirid),
+            )
+            self.db.update_playlist_catalog_entry(dirid=op.dirid, cloud_update_time=0)
+            self.sql("UPDATE playlist_tracks_cache SET cloud_update_time=0 WHERE dirid=?", (op.dirid,))
+
     @contextmanager
     def exclusive(self, dirid: int):
         """OS releases the advisory lock on process death. The SQL claim survives."""

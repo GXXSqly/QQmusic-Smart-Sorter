@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 from ..config import AIProviderMode, SortMode
@@ -23,6 +25,7 @@ class PreviewSortRequest(BaseModel):
     mode: SortMode = SortMode.SMOOTH_FLOW
     locked_positions: dict[int, int] = Field(default_factory=dict)
     new_top_count: int = Field(default=0, ge=0)
+    incremental_order_source: Literal["current", "history"] = "current"
     shuffle_seed: int | None = None
     loop_closure: bool | None = None
 
@@ -44,6 +47,11 @@ class ApplySortRequest(BaseModel):
 class UndoSnapshotRequest(BaseModel):
     operation_id: str = ""
     allow_diff: bool = False
+
+
+class RecoverRequest(BaseModel):
+    acknowledge_conflict: bool = False
+    operation_id: str = ""
 
 
 class RefreshVersionsRequest(BaseModel):
@@ -68,6 +76,7 @@ class SortProofRequest(BaseModel):
     is_custom_order: bool = False
     locked_positions: dict[int, int] = Field(default_factory=dict)
     new_top_count: int = Field(default=0, ge=0)
+    incremental_order_source: Literal["current", "history"] = "current"
     shuffle_seed: int | None = None
     loop_closure: bool | None = None
 

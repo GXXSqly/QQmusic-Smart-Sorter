@@ -49,19 +49,58 @@ def prepare(
     )
 
 
-def restore_order(current, snapshot, allow_diff):
+def restore_order_details(current, snapshot, allow_diff):
     pairs = [(t.song_id, t.song_type) for t in current]
     original = [e.as_pair() for e in snapshot.before_songs]
     buckets = defaultdict(deque)
     for i, pair in enumerate(pairs):
         buckets[pair].append(i)
-    survivors = [buckets[p].popleft() for p in original if buckets[p]]
+    survivors: list[int] = []
+    removed_entries = []
+    for entry, pair in zip(snapshot.before_songs, original, strict=True):
+        if buckets[pair]:
+            survivors.append(buckets[pair].popleft())
+        else:
+            removed_entries.append(entry)
     added = sorted(i for remaining in buckets.values() for i in remaining)
-    removed = len(original) - len(survivors)
-    note = f"新增 {len(added)} 首、移除 {removed} 首。新增曲目置顶，已删除的歌曲无法找回。"
+    removed = len(removed_entries)
+    order = added + survivors
+    moved_count = sum(1 for new_pos, orig_idx in enumerate(order) if new_pos != orig_idx)
+    warning = "已删除的歌曲无法找回，仅可恢复仍在歌单中的曲目顺序。"
+    note = f"新增 {len(added)} 首、移除 {removed} 首、位置变动 {moved_count} 首。新增曲目置顶，{warning}"
     if (added or removed) and not allow_diff:
         raise PlaylistSafetyError(note + " 如需继续，请启用允许差异还原。")
-    return added + survivors, note
+    return {
+        "order": order,
+        "note": note,
+        "warning": warning,
+        "added_count": len(added),
+        "removed_count": removed,
+        "moved_count": moved_count,
+        "added_tracks": [
+            {
+                "song_id": current[i].song_id,
+                "song_type": current[i].song_type,
+                "title": current[i].title,
+                "singers": list(current[i].singers),
+            }
+            for i in added
+        ],
+        "removed_tracks": [
+            {
+                "song_id": e.song_id,
+                "song_type": e.song_type,
+                "title": e.title,
+                "singers": list(e.singers),
+            }
+            for e in removed_entries
+        ],
+    }
+
+
+def restore_order(current, snapshot, allow_diff):
+    details = restore_order_details(current, snapshot, allow_diff)
+    return details["order"], details["note"]
 
 
 async def read_tracks(client, db, dirid, tid):
@@ -93,7 +132,8 @@ async def prepare_undo(client, journal, snapshot, allow_diff):
     d, tid = snapshot.dirid, snapshot.tid
     await catalog_entry(client, journal.db, d, tid)
     current = await read_tracks(client, journal.db, d, tid)
-    order, note = restore_order(current, snapshot, allow_diff)
+    details = restore_order_details(current, snapshot, allow_diff)
+    order = details["order"]
     key = prepare(
         journal,
         d,
@@ -105,7 +145,17 @@ async def prepare_undo(client, journal, snapshot, allow_diff):
         params={"allow_diff": allow_diff},
         snapshot=snapshot.snapshot_id,
     )
-    return {"operation_id": key, "message": note, "titles": [current[i].title for i in order]}
+    return {
+        "operation_id": key,
+        "message": details["note"],
+        "warning": details["warning"],
+        "added_count": details["added_count"],
+        "removed_count": details["removed_count"],
+        "moved_count": details["moved_count"],
+        "added_tracks": details["added_tracks"],
+        "removed_tracks": details["removed_tracks"],
+        "titles": [current[i].title for i in order],
+    }
 
 
 def _pairs(tracks):
@@ -167,12 +217,53 @@ def _finish(journal, op, title, tracks, stamp, snapshot):
             tracks=[t.to_dict() for t in tracks],
             cloud_update_time=stamp,
         )
-        db.save_playlist_state(dirid=op.dirid, tid=op.tid, title=title, song_ids=[t.song_id for t in tracks])
+        db.save_playlist_state(
+            dirid=op.dirid,
+            tid=op.tid,
+            title=title,
+            song_ids=[t.song_id for t in tracks],
+            song_pairs=[(t.song_id, t.song_type) for t in tracks],
+        )
         journal.record(op.key, "done", result)
     return result
 
 
-async def execute(client, journal: Journal, folder: Path, confirmation: Operation, *, recover=False):
+def _summarize_cloud_diff(live: list[TrackMeta], expected: list[tuple[int, int]], source: list[list[int]] | None):
+    live_pairs = _pairs(live)
+    live_counts = Counter(live_pairs)
+    expected_counts = Counter(expected)
+    added_counts = live_counts - expected_counts
+    removed_counts = expected_counts - live_counts
+    added_count = sum(added_counts.values())
+    removed_count = sum(removed_counts.values())
+    same_multiset = live_counts == expected_counts
+    moved_positions = (
+        sum(1 for a, b in zip(live_pairs, expected, strict=True) if a != b)
+        if same_multiset
+        else 0
+    )
+    matches_source = bool(source is not None and identities(live) == source)
+    return {
+        "live_count": len(live),
+        "expected_count": len(expected),
+        "same_multiset": same_multiset,
+        "added_count": added_count,
+        "removed_count": removed_count,
+        "moved_positions": moved_positions,
+        "matches_source": matches_source,
+        "live_titles_preview": [t.title for t in live[:6]],
+    }
+
+
+async def execute(
+    client,
+    journal: Journal,
+    folder: Path,
+    confirmation: Operation,
+    *,
+    recover: bool = False,
+    acknowledge_conflict: bool = False,
+):
     """Validate inside the lock. A persisted claim can only enter the read-only path."""
     db, session = journal.db, journal.session
     d, tid = confirmation.dirid, confirmation.tid
@@ -192,9 +283,15 @@ async def execute(client, journal: Journal, folder: Path, confirmation: Operatio
         snapshot = op.snapshot
         local = op.status == "local"
         expected = [tuple(t[:2]) for t in op.plan["target"]]
+        cloud_read_failed = False
         try:
-            entry = await catalog_entry(client, db, d, tid)
-            live = await read_tracks(client, db, d, tid)
+            try:
+                entry = await catalog_entry(client, db, d, tid)
+                live = await read_tracks(client, db, d, tid)
+            except Exception:
+                if pending:
+                    cloud_read_failed = True
+                raise
             db.check_session(session)
             db.check_playlist(d, tid)
             if not pending:
@@ -225,15 +322,69 @@ async def execute(client, journal: Journal, folder: Path, confirmation: Operatio
                         raise RuntimeError
                     await asyncio.sleep(1.5)
                     prior = entry
-                    entry = await catalog_entry(client, db, d, tid)
-                    live = await read_tracks(client, db, d, tid)
+                    try:
+                        entry = await catalog_entry(client, db, d, tid)
+                        live = await read_tracks(client, db, d, tid)
+                    except Exception:
+                        cloud_read_failed = True
+                        raise
                     if prior[3] == entry[3]:
                         entry = (*entry[:3], 0)
                 elif changed:
                     live = target
 
-            if _pairs(live) != expected or entry[2] != len(live):
-                raise PlaylistSafetyError("回读结果与目标不一致。")
+            if entry[2] != len(live):
+                cloud_read_failed = True
+                raise PlaylistSafetyError("云端目录曲目数与详情不一致。")
+            if _pairs(live) != expected:
+                cloud_diff = _summarize_cloud_diff(live, expected, op.plan.get("source"))
+                if local:
+                    conflict_kind = "cloud_drifted_after_verify"
+                    msg = (
+                        f"云端曾核验与目标一致，但之后已在外部再次变动"
+                        f"（当前 {cloud_diff['live_count']} 首，较确认目标新增 {cloud_diff['added_count']} 首、"
+                        f"移除 {cloud_diff['removed_count']} 首），本地尚未覆盖。"
+                        "请查看差异后决定是否解除暂停并重新加载。"
+                    )
+                elif cloud_diff["matches_source"]:
+                    conflict_kind = "still_source"
+                    msg = (
+                        "只读核验结果：云端仍是操作前的原始顺序（发送前中断或云端未生效），绝未自动重试。"
+                        "确认后可解除暂停并重新预览。"
+                    )
+                else:
+                    conflict_kind = "third_order"
+                    snap_hint = f"（已保留原快照 {snapshot}，解除暂停后可预览还原）" if snapshot else ""
+                    msg = (
+                        f"只读核验结果：云端处于既非原顺序也非确认目标的第三种顺序"
+                        f"（当前 {cloud_diff['live_count']} 首，较目标新增 {cloud_diff['added_count']} 首、"
+                        f"移除 {cloud_diff['removed_count']} 首），绝未自动重试。{snap_hint}"
+                    )
+                if recover and acknowledge_conflict:
+                    dismissed = {
+                        "ok": True,
+                        "dismissed": True,
+                        "status": "dismissed",
+                        "conflict_kind": conflict_kind,
+                        "cloud_diff": cloud_diff,
+                        "snapshot_id": snapshot,
+                        "operation_id": op.key,
+                        "dirid": d,
+                        "message": "已按你的确认解除暂停（未自动重试云端写入），请重新加载歌单查看最新云端顺序。",
+                    }
+                    journal.dismiss(op.key, dismissed)
+                    return dismissed, None
+                return {
+                    "ok": False,
+                    "status": "local" if local else "pending",
+                    "conflict_kind": conflict_kind,
+                    "cloud_diff": cloud_diff,
+                    "can_dismiss": True,
+                    "snapshot_id": snapshot,
+                    "operation_id": op.key,
+                    "dirid": d,
+                    "message": msg,
+                }, None
             # Never associate an old detail response with a newer catalog fingerprint.
             try:
                 after = await catalog_entry(client, db, d, tid)
@@ -242,8 +393,8 @@ async def execute(client, journal: Journal, folder: Path, confirmation: Operatio
                 raise
             except Exception:
                 stamp = 0
-            local = True
             journal.record(op.key, "local")
+            local = True
             return _finish(journal, op, entry[1], live, stamp, snapshot), live
         except Exception as exc:
             if not pending and journal.pending(d) == op.key:
@@ -252,12 +403,22 @@ async def execute(client, journal: Journal, folder: Path, confirmation: Operatio
                 if isinstance(exc, PlaylistSafetyError):
                     raise
                 raise PlaylistSafetyError("未提交。请检查网络、歌单和快照目录后重试。") from None
+            if cloud_read_failed:
+                conflict_kind = "network_error"
+                msg = "只读核验失败（无法读取完整云端歌单），未修改云端也未解除暂停，请检查网络后再次核验。"
+            elif local:
+                conflict_kind = "local_persist_failed"
+                msg = "云端已核验一致，但本地保存失败，仍待恢复。请再次只读核验以补齐本地记录，不要重复提交。"
+            else:
+                conflict_kind = "pending_unknown"
+                msg = "结果待核验，已暂停这张歌单的写入。请只读核验，不要重复提交。"
             return {
                 "ok": False,
                 "status": "local" if local else "pending",
+                "conflict_kind": conflict_kind,
+                "can_dismiss": False,
                 "snapshot_id": snapshot,
                 "operation_id": op.key,
                 "dirid": d,
-                "message": ("云端曾核验一致，本地待恢复。" if local else "结果待核验，已暂停这张歌单的写入。")
-                + " 请只读核验，不要重复提交。",
+                "message": msg,
             }, None

@@ -28,6 +28,7 @@ class PlaylistStateRecord:
     title: str
     song_ids: list[int]
     updated_at: str
+    song_pairs: list[tuple[int, int]] | None = None
 
 
 @dataclass(frozen=True)
@@ -116,7 +117,8 @@ class SongCacheDB:
                 tid INTEGER NOT NULL,
                 title TEXT NOT NULL,
                 song_ids_json TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                song_pairs_json TEXT
             );
 
             CREATE TABLE IF NOT EXISTS playlist_catalog (
@@ -161,7 +163,7 @@ class SongCacheDB:
             );
             """
         )
-        # Safe in-place migration for existing local databases created before cloud_update_time
+        # Safe in-place migration for existing local databases created before cloud_update_time / song_pairs_json
         for table in ("playlist_catalog", "playlist_tracks_cache"):
             cols = {
                 row[1]
@@ -171,6 +173,12 @@ class SongCacheDB:
                 self._conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN cloud_update_time INTEGER NOT NULL DEFAULT 0"
                 )
+        state_cols = {
+            row[1]
+            for row in self._conn.execute("PRAGMA table_info(playlist_last_state)").fetchall()
+        }
+        if "song_pairs_json" not in state_cols:
+            self._conn.execute("ALTER TABLE playlist_last_state ADD COLUMN song_pairs_json TEXT")
         self._commit()
 
     def _commit(self):
@@ -322,25 +330,41 @@ class SongCacheDB:
         tid: int,
         title: str,
         song_ids: Sequence[int],
+        song_pairs: Sequence[tuple[int, int]] | None = None,
     ) -> None:
         now = _utc_now_iso()
+        pairs_json = (
+            json.dumps([[int(a), int(b)] for a, b in song_pairs])
+            if song_pairs is not None
+            else None
+        )
         self._conn.execute(
             """
-            INSERT INTO playlist_last_state (dirid, tid, title, song_ids_json, updated_at)
-            VALUES (?, ?, ?, ?, ?)
+            INSERT INTO playlist_last_state (dirid, tid, title, song_ids_json, updated_at, song_pairs_json)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(dirid) DO UPDATE SET
                 tid = excluded.tid,
                 title = excluded.title,
                 song_ids_json = excluded.song_ids_json,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                song_pairs_json = excluded.song_pairs_json
             """,
-            (dirid, tid, title, json.dumps([int(x) for x in song_ids]), now),
+            (dirid, tid, title, json.dumps([int(x) for x in song_ids]), now, pairs_json),
         )
         self._commit()
 
+    @staticmethod
+    def _parse_song_pairs(raw: str | None) -> list[tuple[int, int]] | None:
+        if not raw:
+            return None
+        parsed = json.loads(raw)
+        if not isinstance(parsed, list):
+            return None
+        return [(int(pair[0]), int(pair[1])) for pair in parsed if isinstance(pair, list) and len(pair) >= 2]
+
     def get_playlist_state(self, dirid: int) -> PlaylistStateRecord | None:
         row = self._conn.execute(
-            "SELECT dirid, tid, title, song_ids_json, updated_at "
+            "SELECT dirid, tid, title, song_ids_json, updated_at, song_pairs_json "
             "FROM playlist_last_state WHERE dirid = ?",
             (dirid,),
         ).fetchone()
@@ -352,11 +376,12 @@ class SongCacheDB:
             title=str(row[2]),
             song_ids=[int(x) for x in json.loads(row[3])],
             updated_at=str(row[4]),
+            song_pairs=self._parse_song_pairs(row[5]),
         )
 
     def list_playlist_states(self) -> dict[int, PlaylistStateRecord]:
         rows = self._conn.execute(
-            "SELECT dirid, tid, title, song_ids_json, updated_at FROM playlist_last_state"
+            "SELECT dirid, tid, title, song_ids_json, updated_at, song_pairs_json FROM playlist_last_state"
         ).fetchall()
         return {
             int(row[0]): PlaylistStateRecord(
@@ -365,6 +390,7 @@ class SongCacheDB:
                 title=str(row[2]),
                 song_ids=[int(x) for x in json.loads(row[3])],
                 updated_at=str(row[4]),
+                song_pairs=self._parse_song_pairs(row[5]),
             )
             for row in rows
         }
@@ -873,7 +899,7 @@ class SongCacheDB:
             "FROM playlist_tracks_cache"
         ).fetchall()
         state_rows = self._conn.execute(
-            "SELECT dirid, tid, title, song_ids_json, updated_at FROM playlist_last_state"
+            "SELECT dirid, tid, title, song_ids_json, updated_at, song_pairs_json FROM playlist_last_state"
         ).fetchall()
 
         self._conn.execute(
@@ -931,13 +957,17 @@ class SongCacheDB:
                     [tuple(r) for r in restored_tracks],
                 )
             if restored_state:
+                normalized_state = [
+                    (tuple(r) if len(r) >= 6 else (*tuple(r), None))
+                    for r in restored_state
+                ]
                 self._conn.executemany(
                     """
                     INSERT INTO playlist_last_state (
-                        dirid, tid, title, song_ids_json, updated_at
-                    ) VALUES (?, ?, ?, ?, ?)
+                        dirid, tid, title, song_ids_json, updated_at, song_pairs_json
+                    ) VALUES (?, ?, ?, ?, ?, ?)
                     """,
-                    [tuple(r) for r in restored_state],
+                    normalized_state,
                 )
 
         # 4) Record newly active account

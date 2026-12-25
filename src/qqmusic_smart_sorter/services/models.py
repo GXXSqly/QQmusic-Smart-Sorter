@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import Counter, defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 from qqmusic_api.models.base import Song
@@ -107,6 +108,8 @@ class LoadedPlaylistContext:
     native_cache_hits: int
     ai_cache_hits: int
     anchor_song_ids: list[int] | None = None
+    anchor_song_pairs: list[tuple[int, int]] | None = None
+    baseline_ambiguous: bool = False
     added_since_baseline: int = 0
     removed_since_baseline: int = 0
     cached_at: str = ""
@@ -219,12 +222,65 @@ def compute_baseline_diff(
     song_ids: Sequence[int],
     anchor_ids: Sequence[int] | None,
 ) -> tuple[int, int]:
-    """Return `(added_count, removed_count)` relative to the last synced baseline."""
+    """Return multiset `(added_count, removed_count)` relative to the last synced baseline."""
     if anchor_ids is None:
         return (0, 0)
-    old_set = set(anchor_ids)
-    cur_set = set(song_ids)
-    return (len(cur_set - old_set), len(old_set - cur_set))
+    old_counts = Counter(anchor_ids)
+    cur_counts = Counter(song_ids)
+    added = sum((cur_counts - old_counts).values())
+    removed = sum((old_counts - cur_counts).values())
+    return (added, removed)
+
+
+def compute_track_baseline_diff(
+    track_pairs: Sequence[tuple[int, int]],
+    anchor_ids: Sequence[int] | None,
+    anchor_pairs: Sequence[tuple[int, int]] | None = None,
+) -> tuple[int, int, list[int], bool, bool]:
+    """Pair-aware multiset diff returning `(added_count, removed_count, added_indices, baseline_ambiguous, order_drifted)`."""
+    if anchor_pairs is not None:
+        buckets: dict[tuple[int, int], deque[int]] = defaultdict(deque)
+        for idx, pair in enumerate(track_pairs):
+            buckets[pair].append(idx)
+        existing_set: set[int] = set()
+        for pair in anchor_pairs:
+            if buckets[pair]:
+                existing_set.add(buckets[pair].popleft())
+        added_indices = [i for i in range(len(track_pairs)) if i not in existing_set]
+        removed_count = len(anchor_pairs) - len(existing_set)
+        order_drifted = (
+            not added_indices
+            and removed_count == 0
+            and list(track_pairs) != list(anchor_pairs)
+        )
+        return (len(added_indices), removed_count, added_indices, False, order_drifted)
+
+    if anchor_ids is None:
+        return (0, 0, [], False, False)
+
+    types_by_id: dict[int, set[int]] = defaultdict(set)
+    for sid, stype in track_pairs:
+        types_by_id[sid].add(stype)
+    ambiguous_ids = {sid for sid, stypes in types_by_id.items() if len(stypes) > 1}
+    if ambiguous_ids & set(anchor_ids):
+        return (0, 0, [], True, False)
+
+    id_buckets: dict[int, deque[int]] = defaultdict(deque)
+    for idx, (sid, _stype) in enumerate(track_pairs):
+        id_buckets[sid].append(idx)
+    existing_set = set()
+    for sid in anchor_ids:
+        if id_buckets[sid]:
+            existing_set.add(id_buckets[sid].popleft())
+    added_indices = [i for i in range(len(track_pairs)) if i not in existing_set]
+    removed_count = len(anchor_ids) - len(existing_set)
+    cur_ids = [sid for sid, _ in track_pairs]
+    order_drifted = (
+        not added_indices
+        and removed_count == 0
+        and cur_ids != list(anchor_ids)
+    )
+    return (len(added_indices), removed_count, added_indices, False, order_drifted)
 
 
 def get_or_compute_sort(
@@ -235,6 +291,7 @@ def get_or_compute_sort(
     new_top_count: int = 0,
     shuffle_seed: int | None = None,
     loop_closure: bool | None = None,
+    incremental_order_source: Literal["current", "history"] = "current",
 ) -> SortResult:
     """Memoize deterministic SortResult per playlist & parameters for instant (<1 ms) switching."""
     effective_loop = (
@@ -242,6 +299,7 @@ def get_or_compute_sort(
     )
     can_cache = not (mode == SortMode.SMART_SHUFFLE and shuffle_seed is None)
     cache_key: tuple[Any, ...] | None = None
+    track_pairs = [(t.song_id, t.song_type) for t in ctx.tracks]
     if can_cache:
         locks_key = tuple(sorted((int(k), int(v)) for k, v in (locked_positions or {}).items()))
         anchor_key = (
@@ -249,10 +307,17 @@ def get_or_compute_sort(
             if (mode == SortMode.INCREMENTAL_INSERT and ctx.anchor_song_ids is not None)
             else None
         )
+        anchor_pairs_key = (
+            tuple(ctx.anchor_song_pairs)
+            if (mode == SortMode.INCREMENTAL_INSERT and ctx.anchor_song_pairs is not None)
+            else None
+        )
         cache_key = (
             mode.value,
             locks_key,
             anchor_key,
+            anchor_pairs_key,
+            incremental_order_source if mode == SortMode.INCREMENTAL_INSERT else None,
             int(new_top_count),
             shuffle_seed,
             effective_loop,
@@ -266,6 +331,9 @@ def get_or_compute_sort(
         ctx.profiles,
         mode=mode,
         anchor_song_ids=ctx.anchor_song_ids,
+        anchor_song_pairs=ctx.anchor_song_pairs,
+        track_pairs=track_pairs,
+        incremental_order_source=incremental_order_source,
         new_top_count=new_top_count,
         shuffle_seed=shuffle_seed,
         locked_positions=locked_positions,

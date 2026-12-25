@@ -127,6 +127,7 @@ class SnapshotManager:
         dirid: int | None = None,
         limit: int = 20,
         owner: int | None = None,
+        include_unowned: bool = False,
     ) -> list[PlaylistSnapshot]:
         paths = sorted(
             self.snapshot_dir.glob("*.json"),
@@ -137,8 +138,12 @@ class SnapshotManager:
         for path in paths:
             try:
                 snap = self.load_snapshot(path.stem)
-                if owner is not None and snap.owner != owner:
-                    continue
+                if owner is not None:
+                    if snap.owner is None:
+                        if not include_unowned:
+                            continue
+                    elif snap.owner != owner:
+                        continue
             except (ValueError, OSError):
                 self.damaged_count += 1
                 continue

@@ -23,6 +23,9 @@ import {
 import { hidePointTip, renderCurveSvg, setChartMode, showPointTip } from './charts.js';
 import { startLifecycleHeartbeat } from './lifecycle.js';
 import {
+  cancelUndoPreview,
+  confirmDismissRecover,
+  confirmUndoSnapshot,
   configureModalCallbacks,
   executeApply,
   openApplyModal,
@@ -405,6 +408,8 @@ async function selectPlaylist(dirid) {
   state.preview = null;
   document.getElementById('editorView').style.display = 'none';
   state.lockedPositions = {};
+  state.incrementalOrderSource = 'current';
+  state.newTopCount = 0;
   switchWorkspaceTab('playlists');
   renderPlaylists();
   await reloadCurrentPlaylist(false);
@@ -423,6 +428,9 @@ function acceptPreview(data, version) {
   state.currentMode = data.mode;
   state.loopClosure = Boolean(data.loop_closure);
   state.lockedPositions = { ...data.locked_positions };
+  if (data.mode === 'incremental_insert' && data.incremental_info) {
+    state.incrementalOrderSource = data.incremental_info.order_source || 'current';
+  }
   const button = document.getElementById('applyBtn');
   button.disabled = false;
   button.textContent = data.pending ? '只读核验上次操作' : '应用新顺序到 QQ 音乐';
@@ -463,9 +471,32 @@ async function reloadCurrentPlaylist(forceCloud = false) {
 
 async function switchMode(mode) {
   state.currentMode = mode;
+  if (mode === 'incremental_insert') {
+    state.incrementalOrderSource = 'current';
+  }
   // Reset loopClosure to the mode's natural default (ON for loop-friendly modes, OFF for linear curves)
   const modeMeta = ((state.status && state.status.modes) || []).find(m => m.id === mode);
   state.loopClosure = modeMeta ? Boolean(modeMeta.default_loop_closure) : null;
+  await refreshPreview();
+}
+
+async function setIncrementalOrderSource(source) {
+  state.incrementalOrderSource = source === 'history' ? 'history' : 'current';
+  await refreshPreview();
+}
+
+async function setNewTopCount(rawVal) {
+  const maxVal = state.preview ? state.preview.count : 0;
+  const parsed = Math.max(0, Math.min(maxVal, Number.parseInt(String(rawVal || '0'), 10) || 0));
+  state.newTopCount = parsed;
+  await refreshPreview();
+}
+
+async function unlockConflictingLocks() {
+  const conflicts = (state.preview && state.preview.incremental_info && state.preview.incremental_info.lock_conflict_indices) || [];
+  for (const idx of conflicts) {
+    delete state.lockedPositions[idx];
+  }
   await refreshPreview();
 }
 
@@ -489,6 +520,8 @@ async function refreshPreview() {
       body: JSON.stringify({
         mode: state.currentMode,
         locked_positions: state.lockedPositions,
+        new_top_count: state.currentMode === 'incremental_insert' ? state.newTopCount : 0,
+        incremental_order_source: state.incrementalOrderSource,
         shuffle_seed: state.currentMode === 'smart_shuffle' ? state.shuffleSeed : null,
         loop_closure: state.loopClosure,
       }),
@@ -559,6 +592,8 @@ function renderEditor() {
       ${escapeHtml(m.label)}
     </button>
   `).join('');
+
+  renderIncrementalPanel(p);
 
   document.getElementById('reshuffleBtn').style.display = state.currentMode === 'smart_shuffle' ? 'inline-flex' : 'none';
   document.getElementById('customOrderBadge').style.display = p.is_custom_order ? 'inline-block' : 'none';
@@ -631,6 +666,84 @@ function renderEditor() {
 
   renderCurveSvg(p);
   renderTrackTable(p);
+}
+
+function renderIncrementalPanel(p) {
+  const panel = document.getElementById('incrementalPanel');
+  if (!panel) return;
+  if (state.currentMode !== 'incremental_insert') {
+    panel.style.display = 'none';
+    panel.innerHTML = '';
+    return;
+  }
+  const info = p.incremental_info || {};
+  const parts = [];
+
+  if (info.baseline_ambiguous) {
+    parts.push(`
+      <div class="inc-conflict-box">
+        <span>⚠ 旧基线仅记录了歌曲 ID，当前歌单存在同 ID 异类型曲目（已保留旧基线）。可先指定顶部新歌数，或切回全单排序重建精确基线。</span>
+        <button class="btn sm soft-emerald" type="button" onclick="switchMode('smooth_flow')">用丝滑渐变流重建基线</button>
+      </div>`);
+  }
+
+  if (!p.has_baseline || info.baseline_ambiguous) {
+    parts.push(`
+      <div class="inc-row">
+        <span>该歌单尚未建立精确增量基线：可指定顶部新歌数立即插空，或先做一次全单整理建立基线。</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <label style="display:inline-flex;align-items:center;gap:6px;font-weight:700;">
+            顶部新歌数
+            <input type="number" min="0" max="${p.count}" value="${state.newTopCount}"
+                   class="ctrl" style="width:72px;padding:4px 8px;"
+                   onchange="setNewTopCount(this.value)" />
+          </label>
+          <button class="btn sm soft-emerald" type="button" onclick="switchMode('smooth_flow')">按丝滑渐变流首次整理</button>
+        </div>
+      </div>`);
+  } else {
+    parts.push(`
+      <div class="inc-row">
+        <span>
+          <strong>增量差异：</strong>新增 <strong>+${info.added_count || 0}</strong> 首 ·
+          移除 <strong>-${info.removed_count || 0}</strong> 首 ·
+          本次位置变动 <strong>${info.moved_count || 0}</strong> 首
+        </span>
+        <span style="color:var(--muted);">当前老歌顺序依据：<strong>${info.order_source === 'history' ? '上次整理顺序' : '云端当前顺序（保留手机手调）'}</strong></span>
+      </div>`);
+  }
+
+  if (info.has_old_order_conflict) {
+    const curActive = info.order_source !== 'history' ? ' active' : '';
+    const histActive = info.order_source === 'history' ? ' active' : '';
+    parts.push(`
+      <div class="inc-conflict-box">
+        <span>检测到云端老歌顺序与上次电脑整理记录不一致（例如在手机上手动调过歌）。已预选保留当前顺序，也可切换回历史顺序：</span>
+        <div class="segmented">
+          <button class="seg-btn${curActive}" type="button" onclick="setIncrementalOrderSource('current')">保留云端当前顺序（推荐）</button>
+          <button class="seg-btn${histActive}" type="button" onclick="setIncrementalOrderSource('history')">沿用上次整理顺序</button>
+        </div>
+      </div>`);
+  }
+
+  if (Array.isArray(info.lock_conflict_indices) && info.lock_conflict_indices.length > 0) {
+    parts.push(`
+      <div class="inc-conflict-box">
+        <span>⚠ 有 ${info.lock_conflict_indices.length} 个手动锁位与老歌原有相对顺序冲突（当前按锁位优先排布）。</span>
+        <button class="btn sm danger" type="button" onclick="unlockConflictingLocks()">解除冲突锁位</button>
+      </div>`);
+  }
+
+  if (Array.isArray(info.inserted_details) && info.inserted_details.length > 0) {
+    const chips = info.inserted_details.map(d => {
+      const nb = [d.prev_title ? `前接《${d.prev_title}》` : '开场首曲', d.next_title ? `后接《${d.next_title}》` : '收尾末曲'].join(' · ');
+      return `<span class="inc-neighbor-chip"><strong>《${escapeHtml(d.title)}》</strong> → #${d.new_pos}（${escapeHtml(nb)}）</span>`;
+    }).join('');
+    parts.push(`<div class="inc-neighbors">${chips}</div>`);
+  }
+
+  panel.style.display = 'flex';
+  panel.innerHTML = parts.join('');
 }
 
 function renderTrackTable(p) {
@@ -865,6 +978,9 @@ Object.assign(window, {
   selectPlaylist,
   reloadCurrentPlaylist,
   switchMode,
+  setIncrementalOrderSource,
+  setNewTopCount,
+  unlockConflictingLocks,
   toggleLoopClosure,
   setChartMode,
   showPointTip,
@@ -883,8 +999,11 @@ Object.assign(window, {
   openCompareModal,
   openApplyModal,
   executeApply,
+  confirmDismissRecover,
   openSnapshotsModal,
   undoSnapshot,
+  confirmUndoSnapshot,
+  cancelUndoPreview,
   debouncedLoadCache,
   setCacheVersionFilter,
   setCacheScope,

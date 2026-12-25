@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from secrets import randbelow
+from typing import Literal
 
 from qqmusic_api import Credential
 from qqmusic_api.models.base import Song
@@ -240,8 +241,34 @@ def _render_sort_preview(
             f"• 独立客观实证：{' | '.join(obj_parts)}（运行 `qmss proof dir:{dirid} --mode {result.mode.value}` 查看完整排前/排后硬切案例）"
         )
     if result.inserted_indices:
+        src_label = (
+            "保留云端当前老歌顺序"
+            if result.incremental_order_source == "current"
+            else "沿用上次历史老歌顺序"
+        )
         summary_lines.append(
-            f"• 增量精准插空：共定位 [bold green]{len(result.inserted_indices)}[/bold green] 首新歌并保持其余老歌相对顺序完全不动"
+            f"• 增量精准插空（{src_label}）：共定位 [bold green]{len(result.inserted_indices)}[/bold green] 首新歌并保持其余老歌相对顺序"
+        )
+        for orig_idx in result.inserted_indices[:5]:
+            pos = result.ordered_indices.index(orig_idx)
+            prev_name = songs[result.ordered_indices[pos - 1]].name if pos > 0 else "开场"
+            next_name = songs[result.ordered_indices[pos + 1]].name if pos + 1 < n else "收尾"
+            summary_lines.append(
+                f"  ↳ 新歌《{songs[orig_idx].name}》落位 #{pos + 1}（前接 {prev_name} · 后接 {next_name}）"
+            )
+    if result.has_old_order_conflict:
+        alt_flag = "history" if result.incremental_order_source == "current" else "current"
+        summary_lines.append(
+            f"• [yellow]检测到手机/云端老歌顺序与上次记录不一致[/yellow]：当前采用 `{result.incremental_order_source}`，可加 `--base-order {alt_flag}` 切换"
+        )
+    if result.baseline_ambiguous:
+        summary_lines.append(
+            "• [yellow]旧基线缺少曲目类型且当前存在同 ID 异类型曲目，已保留旧记录；请先用 `--new-count K` 或全单模式重建基线。[/yellow]"
+        )
+    if result.lock_conflict_indices:
+        locked_names = "、".join(f"#{i + 1}《{songs[i].name}》" for i in result.lock_conflict_indices)
+        summary_lines.append(
+            f"• [yellow]锁位与老歌相对顺序冲突[/yellow]（{locked_names}）：已按锁位优先排布，移除对应 `--lock` 即可恢复原老歌顺序"
         )
     if result.locked_positions:
         summary_lines.append(
@@ -345,6 +372,7 @@ async def sort_playlist_workflow(
     apply: bool = False,
     operation_id: str = "",
     new_top_count: int = 0,
+    incremental_order_source: Literal["current", "history"] = "current",
     shuffle_seed: int | None = None,
     lock_specs: Sequence[str] = (),
     refresh_native: bool = False,
@@ -434,10 +462,12 @@ async def sort_playlist_workflow(
                 )
 
             anchor_song_ids: list[int] | None = None
+            anchor_song_pairs: list[tuple[int, int]] | None = None
             if mode == SortMode.INCREMENTAL_INSERT and new_top_count == 0:
                 last_state = db.get_playlist_state(target_pl.dirid)
                 if last_state is not None:
                     anchor_song_ids = last_state.song_ids
+                    anchor_song_pairs = last_state.song_pairs
                 else:
                     console.print(
                         "[yellow]提示：该歌单尚无历史排序基线，若想把刚添加到顶部的 K 首新歌精准插空，"
@@ -450,6 +480,9 @@ async def sort_playlist_workflow(
                 ordered_profiles,
                 mode=mode,
                 anchor_song_ids=anchor_song_ids,
+                anchor_song_pairs=anchor_song_pairs,
+                track_pairs=[(t.song_id, t.song_type) for t in tracks],
+                incremental_order_source=incremental_order_source,
                 new_top_count=new_top_count,
                 shuffle_seed=shuffle_seed,
                 locked_positions=locked_positions,
@@ -469,11 +502,24 @@ async def sort_playlist_workflow(
                 console=console,
             )
 
-            key = prepare(Journal(db, session), target_pl.dirid, target_pl.id, tracks,
-                          result.ordered_indices, mode=mode.value, provider=provider.cache_key,
-                          before=result.score_before, after=result.score_after,
-                          params={"locked_positions":locked_positions, "new_top_count":new_top_count,
-                                  "shuffle_seed":shuffle_seed, "loop_closure":result.loop_closure})
+            key = prepare(
+                Journal(db, session),
+                target_pl.dirid,
+                target_pl.id,
+                tracks,
+                result.ordered_indices,
+                mode=mode.value,
+                provider=provider.cache_key,
+                before=result.score_before,
+                after=result.score_after,
+                params={
+                    "locked_positions": locked_positions,
+                    "new_top_count": new_top_count,
+                    "incremental_order_source": incremental_order_source,
+                    "shuffle_seed": shuffle_seed,
+                    "loop_closure": result.loop_closure,
+                },
+            )
             console.print("预演完成，未修改云端。确认这版顺序请执行")
             console.print(f"qmss sort dir:{target_pl.dirid} --mode {mode.value} --apply --operation {key}")
             return result
@@ -488,9 +534,12 @@ def list_snapshots_workflow(
 ) -> list[PlaylistSnapshot]:
     """List locally saved playlist order snapshots."""
     mgr = SnapshotManager(settings.snapshot_dir)
-    cred = KeyringCredentialStore(service_name=settings.keyring_service_name,
-                                  account_name=settings.keyring_account_name).load()
-    snaps = mgr.list_snapshots(dirid=dirid, limit=limit, owner=cred.musicid if cred else 0)
+    cred = KeyringCredentialStore(
+        service_name=settings.keyring_service_name,
+        account_name=settings.keyring_account_name,
+    ).load()
+    owner_id = cred.musicid if cred else 0
+    snaps = mgr.list_snapshots(dirid=dirid, limit=limit, owner=owner_id, include_unowned=True)
     if mgr.damaged_count:
         console.print("[yellow]部分快照损坏，已跳过。[/yellow]")
     if not snaps:
@@ -505,8 +554,10 @@ def list_snapshots_workflow(
     table.add_column("曲目数", justify="right")
     table.add_column("流畅度变化", justify="right")
     table.add_column("创建时间", style="dim")
+    table.add_column("状态", style="dim")
 
     for snap in snaps:
+        read_only = snap.owner != owner_id or snap.version != 2
         table.add_row(
             snap.snapshot_id,
             snap.playlist_title,
@@ -515,6 +566,7 @@ def list_snapshots_workflow(
             str(len(snap.before_songs)),
             f"{snap.score_before:.3f} → {snap.score_after:.3f}",
             snap.created_at,
+            "[yellow]归属不明 · 仅只读查看[/yellow]" if read_only else "[green]可还原[/green]",
         )
     console.print(table)
     return snaps
@@ -531,7 +583,10 @@ async def undo_snapshot_workflow(
 ) -> bool:
     """Restore a playlist to its exact pre-sort order via shared `services/`."""
     mgr = SnapshotManager(settings.snapshot_dir)
-    snapshot = mgr.load_snapshot(snapshot_id)
+    try:
+        snapshot = mgr.load_snapshot(snapshot_id)
+    except (FileNotFoundError, ValueError) as exc:
+        raise PlaylistSafetyError(str(exc)) from None
     cred = await _require_credential(settings, console)
     with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
         session = account_db.activate(cred.musicid)
@@ -546,7 +601,13 @@ async def undo_snapshot_workflow(
             journal = Journal(db, session)
             if not apply:
                 preview = await prepare_undo(client, journal, snapshot, allow_diff)
-                console.print(preview["message"])
+                console.print(preview["message"], markup=False)
+                if preview.get("added_tracks"):
+                    added_names = "、".join(t["title"] for t in preview["added_tracks"][:5])
+                    console.print(f"新增置顶曲目：{added_names}", markup=False)
+                if preview.get("removed_tracks"):
+                    removed_names = "、".join(t["title"] for t in preview["removed_tracks"][:5])
+                    console.print(f"已移除曲目（无法找回）：{removed_names}", markup=False)
                 console.print(" → ".join(preview["titles"]), markup=False)
                 flag = " --allow-diff" if allow_diff else ""
                 console.print(f"qmss undo {snapshot.snapshot_id}{flag} --apply --operation {preview['operation_id']}")
@@ -557,23 +618,48 @@ async def undo_snapshot_workflow(
                     or op.dirid != snapshot.dirid):
                 raise PlaylistSafetyError("快照或还原选项已变化，请重新预览。")
             result, _ = await execute(client, journal, settings.snapshot_dir, op)
-            console.print(result["message"])
+            console.print(result["message"], markup=False)
             if not result["ok"]:
                 console.print(f"qmss recover {op.dirid}")
             return result["ok"]
 
 
-async def recover_workflow(settings: Settings, dirid: int, console: Console):
+async def recover_workflow(
+    settings: Settings,
+    dirid: int,
+    console: Console,
+    *,
+    dismiss: bool = False,
+    operation_id: str = "",
+):
     cred = await _require_credential(settings, console)
     with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
         journal = Journal(db, db.activate(cred.musicid))
         key = journal.pending(dirid)
         if not key:
             raise PlaylistSafetyError("没有待核验的操作。")
-        async with SafeQQMusicClient(cred, delay_min=settings.request_delay_min,
-                delay_max=settings.request_delay_max, device_path=settings.device_cache_path) as client:
-            result, _ = await execute(client, journal, settings.snapshot_dir, journal.get(key), recover=True)
-            console.print(result["message"])
+        if dismiss and operation_id != key:
+            raise PlaylistSafetyError("核验操作号不匹配，请先运行 `qmss recover` 只读核验再确认解除暂停。")
+        async with SafeQQMusicClient(
+            cred,
+            delay_min=settings.request_delay_min,
+            delay_max=settings.request_delay_max,
+            device_path=settings.device_cache_path,
+        ) as client:
+            result, _ = await execute(
+                client,
+                journal,
+                settings.snapshot_dir,
+                journal.get(key),
+                recover=True,
+                acknowledge_conflict=dismiss,
+            )
+            console.print(result["message"], markup=False)
+            if not result["ok"] and result.get("can_dismiss"):
+                console.print(
+                    f"确认差异且不自动重试时，可解除暂停：qmss recover {dirid} --dismiss --operation {key}",
+                    markup=False,
+                )
             return result["ok"]
 
 
@@ -685,7 +771,7 @@ async def compare_playlist_workflow(
 
     console.print(table)
     console.print(
-        f"[dim]选定任一模式后执行 `qmss sort dir:{target_pl.dirid} --mode <模式名> --apply` 即可安全同步。[/dim]"
+        f"[dim]选定任一模式后先运行 `qmss sort dir:{target_pl.dirid} --mode <模式名>` 预览，再按提示执行 `--apply --operation <操作号>` 安全同步。[/dim]"
     )
     return results
 
@@ -696,6 +782,7 @@ async def proof_playlist_workflow(
     playlist_selector: str,
     mode: SortMode = SortMode.SMOOTH_FLOW,
     override_provider: AIProviderMode | None = None,
+    incremental_order_source: Literal["current", "history"] = "current",
     shuffle_seed: int | None = None,
     lock_specs: Sequence[str] = (),
     loop_closure: bool | None = None,
@@ -746,10 +833,12 @@ async def proof_playlist_workflow(
                 console=console,
             )
             anchor_song_ids: list[int] | None = None
+            anchor_song_pairs: list[tuple[int, int]] | None = None
             if mode == SortMode.INCREMENTAL_INSERT:
                 last_state = db.get_playlist_state(target_pl.dirid)
                 if last_state is not None:
                     anchor_song_ids = last_state.song_ids
+                    anchor_song_pairs = last_state.song_pairs
 
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
     locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
@@ -758,6 +847,9 @@ async def proof_playlist_workflow(
         ordered_profiles,
         mode=mode,
         anchor_song_ids=anchor_song_ids,
+        anchor_song_pairs=anchor_song_pairs,
+        track_pairs=[(t.song_id, t.song_type) for t in tracks],
+        incremental_order_source=incremental_order_source,
         shuffle_seed=shuffle_seed,
         locked_positions=locked_positions,
         precomputed_sim=sim,

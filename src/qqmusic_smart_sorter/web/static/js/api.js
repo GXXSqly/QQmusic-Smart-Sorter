@@ -7,6 +7,8 @@ export const state = {
   diffsByDirid: {},
   currentDirid: null,
   currentMode: 'smooth_flow',
+  incrementalOrderSource: 'current',
+  newTopCount: 0,
   loopClosure: null,
   chartMode: 'energy',
   preview: null,
