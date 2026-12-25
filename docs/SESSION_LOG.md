@@ -117,3 +117,13 @@
 - 修复 P0 独立复核移交的 4 项可靠性问题：`cli.py`/`workflow.py` 损坏与缺失快照直显原因（不再误报网络/API 错误）；`writeback.py` 先落库 `journal.record(op.key, "local")` 再置 `local=True` 杜绝状态分裂；只读核验精确区分 `still_source` / `third_order` / `cloud_drifted_after_verify` / `network_error` 并提供用户确认后显式解除暂停（`journal.dismiss()` + Web 冲突弹窗 + CLI `qmss recover --dismiss --operation`），绝不自动重试；旧版 v1 无归属快照在 Web/CLI 列表展示为「归属不明 · 仅只读查看」（写/还原仍 409 禁锁）。
 - 实施 **06（增量插空与差异还原）**：`playlist_last_state` 安全增量新增 `song_pairs_json`（兼容旧库与多账号归档）；基线差异与巡检全面按 `(song_id, song_type)` 多重集与同类出现次序稳定配对（修复 `AB↔ABB` 漏计）；仅在 `incremental_insert` 模式默认保留云端当前老歌相对顺序（保留手机手调），存在冲突时在网页/CLI 预选 `current` 并支持一键切换 `history`；修复无基线跨位锁 `RuntimeError` 崩溃并支持无基线顶部新歌数与冲突锁位一键解除；撤销预览展示新增置顶/移除曲目清单与「已删除的歌曲无法找回」提示。
 - 实施 **07（全面回归与兼容验证）**：新增 `tests/test_p1_reliability_and_regression.py` 覆盖 4 项复核修复、24 排列增量插空、12 组重复/同 ID 异类型还原、42 组规模×模式×循环+锁位矩阵、旧库双次升级幂等与旧版 SQL 回退可读性、旧客户端缺操作号、CLI 解析与演示沙盒一致路径；同步校准双语 README、`docs/CURRENT_STATE.md` 与 `ADR-028`。未访问真实账号、歌单或外部 AI，未推送；macOS 新包待 Mac 真机单独验证。
+
+
+### 2026-12-26（渐进式架构重构 · 模块解耦与并行边界收口）
+- 依据重构决策 B 与 P2 准备要求完成 6 步渐进式架构重构，外部功能与安全不变量保持 100% 稳定：
+  1. 新建零外部依赖纯领域层 `domain.py`，切断 `sorting/`、`storage/` 对 `qqmusic/client.py` 的反向依赖（`qqmusic` 保留兼容重导出）；
+  2. 将 983 行 `storage/cache.py` 拆分为 `storage/{schema,account_store,song_store,playlist_store}.py` 与 83 行 `SongCacheDB` 门面，隔离曲库查询优化区与账号归档核心区；
+  3. 新建 `services/playlist_loader.py` 收口封面回填、歌单上下文装配、自定义拖拽评估、6 模式汇总、演示巡检与写回后上下文同步，精简 `web/routes/{playlists,sort,cache}.py`；
+  4. 将 1,110 行 `workflow.py` 中的纯 Rich 渲染拆离至 `cli_views.py`，`workflow.py` 精简至 ~517 行；
+  5. 将前端 `modals.js`（709 行）与 `app.js`（1,027 行）拆出 `proof_modal.js`、`queue_bar.js`、`track_table.js`，全部 11 个 ES 模块经 `node --check` 与隔离演示浏览器只读验收 0 报错；
+  6. 新增 `tests/test_architecture_boundaries.py` 固化依赖方向与拆分模块单测，新增 `docs/MODULE_BOUNDARIES.md` 并同步更新 `CONTRIBUTING.md`、`docs/CURRENT_STATE.md` 与 `ADR-029`。本地验证全绿，仅本地提交，未推送。

@@ -6,7 +6,8 @@ import asyncio
 from collections import Counter, defaultdict, deque
 from pathlib import Path
 
-from ..qqmusic.client import PlaylistSafetyError, SafeQQMusicClient, validate_complete
+from ..domain import PlaylistSafetyError
+from ..qqmusic.client import SafeQQMusicClient, validate_complete
 from ..storage import SnapshotManager, SnapshotSongEntry
 from ..storage.operations import Journal, Operation
 from .models import TrackMeta

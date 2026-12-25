@@ -7,22 +7,24 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Query
 from qqmusic_api.models.base import Song
 
-from ...config import AIProviderMode, SortMode
+from ...config import AIProviderMode
+from ...domain import PlaylistSafetyError
 from ...providers import SongNativeFeatures, create_provider, format_safe_upstream_error
 from ...qqmusic import SafeQQMusicClient
-from ...qqmusic.client import PlaylistSafetyError, validate_complete
+from ...qqmusic.client import validate_complete
 from ...services import (
     DEMO_PROVIDER_KEY,
-    LoadedPlaylistContext,
-    PlaylistDiffItem,
     TrackMeta,
-    compute_track_baseline_diff,
+    backfill_missing_covers,
+    build_loaded_playlist_context,
+    default_sort_mode_for_context,
     enrich_playlist_tracks,
     get_or_compute_sort,
+    patrol_demo_playlists_diff,
     patrol_playlists_diff,
+    update_context_baseline,
 )
 from ...services.playlist_service import provider_inputs
-from ...sorting import compute_fusion_similarity_matrix
 from ...storage import PlaylistCatalogItem, SongCacheDB
 from ..schemas import DiffPatrolRequest, LoadPlaylistRequest
 from ..serializers import confirmable_preview, serialize_catalog_items
@@ -33,6 +35,22 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["playlists"])
     db_path = state.db_path
 
+    def _catalog_payload(
+        catalog: list[PlaylistCatalogItem],
+        tracked_map: dict[int, Any],
+        cache_stats: dict[str, int],
+        *,
+        from_cache: bool,
+    ) -> dict[str, Any]:
+        state.catalog_by_dirid = {pl.dirid: pl for pl in catalog}
+        items = serialize_catalog_items(catalog, tracked_map, set(state.loaded.keys()))
+        return {
+            "playlists": items,
+            "cache_stats": cache_stats,
+            "from_cache": from_cache,
+            "catalog_updated_at": catalog[0].updated_at if catalog else "",
+        }
+
     @router.get("/api/playlists")
     async def list_playlists(force_cloud: bool = Query(default=False)) -> dict[str, Any]:
         if state.demo_mode:
@@ -40,16 +58,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 cached_catalog = db.load_playlist_catalog()
                 tracked_map = db.list_playlist_states()
                 cache_stats = db.stats()
-            state.catalog_by_dirid = {pl.dirid: pl for pl in cached_catalog}
-            items = serialize_catalog_items(
-                cached_catalog, tracked_map, set(state.loaded.keys())
-            )
-            return {
-                "playlists": items,
-                "cache_stats": cache_stats,
-                "from_cache": True,
-                "catalog_updated_at": cached_catalog[0].updated_at if cached_catalog else "",
-            }
+            return _catalog_payload(cached_catalog, tracked_map, cache_stats, from_cache=True)
 
         session = state.begin_session()
         if not force_cloud:
@@ -58,16 +67,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 if cached_catalog:
                     tracked_map = db.list_playlist_states()
                     cache_stats = db.stats()
-                    state.catalog_by_dirid = {pl.dirid: pl for pl in cached_catalog}
-                    items = serialize_catalog_items(
-                        cached_catalog, tracked_map, set(state.loaded.keys())
+                    return _catalog_payload(
+                        cached_catalog, tracked_map, cache_stats, from_cache=True
                     )
-                    return {
-                        "playlists": items,
-                        "cache_stats": cache_stats,
-                        "from_cache": True,
-                        "catalog_updated_at": cached_catalog[0].updated_at,
-                    }
 
         playlists = await state.run_cloud_read(lambda c: c.list_created_playlists())
         valid_playlists = [pl for pl in playlists if not pl.invalid]
@@ -80,47 +82,14 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             tracked_map = db.list_playlist_states()
             cache_stats = db.stats()
 
-        state.catalog_by_dirid = {pl.dirid: pl for pl in saved_catalog}
-        items = serialize_catalog_items(saved_catalog, tracked_map, set(state.loaded.keys()))
-        return {
-            "playlists": items,
-            "cache_stats": cache_stats,
-            "from_cache": False,
-            "catalog_updated_at": saved_catalog[0].updated_at if saved_catalog else "",
-        }
+        return _catalog_payload(saved_catalog, tracked_map, cache_stats, from_cache=False)
 
     @router.post("/api/diff")
     async def patrol_diff(req: DiffPatrolRequest | None = None) -> dict[str, Any]:
         active_dirid = req.active_dirid if req is not None else None
         if state.demo_mode:
             with SongCacheDB(db_path) as db:
-                saved_catalog = db.load_playlist_catalog()
-                tracked_map = db.list_playlist_states()
-                diffs: list[PlaylistDiffItem] = []
-                for dirid, saved in tracked_map.items():
-                    cached_pl = db.load_playlist_tracks_cache(dirid)
-                    if cached_pl is None:
-                        continue
-                    live_tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
-                    live_pairs = [(t.song_id, t.song_type) for t in live_tracks]
-                    added_cnt, removed_cnt, added_indices, _ambig, order_drifted = compute_track_baseline_diff(
-                        live_pairs,
-                        saved.song_ids,
-                        saved.song_pairs,
-                    )
-                    added_titles = [live_tracks[i].title for i in added_indices]
-                    diffs.append(
-                        PlaylistDiffItem(
-                            dirid=dirid,
-                            title=cached_pl.title,
-                            tid=cached_pl.tid,
-                            total=len(live_pairs),
-                            added_count=added_cnt,
-                            added_titles=added_titles[:5],
-                            removed_count=removed_cnt,
-                            order_drifted=order_drifted,
-                        )
-                    )
+                saved_catalog, tracked_map, diffs = patrol_demo_playlists_diff(db)
             state.catalog_by_dirid = {pl.dirid: pl for pl in saved_catalog}
             refreshed_playlists = serialize_catalog_items(
                 saved_catalog, tracked_map, set(state.loaded.keys())
@@ -136,8 +105,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
         session = state.begin_session()
         loaded_ids = {
-            dirid: [t.song_id for t in ctx.tracks]
-            for dirid, ctx in state.loaded.items()
+            dirid: [t.song_id for t in ctx.tracks] for dirid, ctx in state.loaded.items()
         }
 
         async def _run(client: SafeQQMusicClient):
@@ -198,7 +166,10 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             try:
                 provider = create_provider(cfg, override_mode=req.provider)
             except Exception as exc:
-                raise HTTPException(status_code=400, detail=format_safe_upstream_error(exc, action="特征引擎初始化失败")) from exc
+                raise HTTPException(
+                    status_code=400,
+                    detail=format_safe_upstream_error(exc, action="特征引擎初始化失败"),
+                ) from exc
             provider_key = provider.cache_key
 
         # Fast Path 1: In-memory session cache (<5 ms, 0 network calls)
@@ -209,23 +180,10 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     db.check_session(session)
                     db.check_playlist(dirid, existing_ctx.tid)
                     saved_state = db.get_playlist_state(dirid)
-                anchor_ids = saved_state.song_ids if saved_state else None
-                anchor_pairs = saved_state.song_pairs if saved_state else None
-                added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
-                    [(t.song_id, t.song_type) for t in existing_ctx.tracks],
-                    anchor_ids,
-                    anchor_pairs,
+                update_context_baseline(existing_ctx, saved_state)
+                res = get_or_compute_sort(
+                    existing_ctx, mode=default_sort_mode_for_context(existing_ctx)
                 )
-                existing_ctx.anchor_song_ids = anchor_ids
-                existing_ctx.anchor_song_pairs = anchor_pairs
-                existing_ctx.baseline_ambiguous = ambiguous
-                existing_ctx.added_since_baseline = added_cnt
-                existing_ctx.removed_since_baseline = removed_cnt
-
-                default_mode = (
-                    SortMode.INCREMENTAL_INSERT if added_cnt > 0 else SortMode.SMOOTH_FLOW
-                )
-                res = get_or_compute_sort(existing_ctx, mode=default_mode)
                 return confirmable_preview(state, session, existing_ctx, res, load_source="memory")
 
         # Fast Path 2: Persistent SQLite track + native (+ AI) cache (<35 ms across F5 & restarts!)
@@ -233,24 +191,20 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             with SongCacheDB(db_path) as db:
                 db.check_session(session)
                 cached_pl = db.load_playlist_tracks_cache(dirid)
-                if cached_pl is not None and cached_pl.tracks and len(cached_pl.tracks) == cached_pl.declared_total:
+                if (
+                    cached_pl is not None
+                    and cached_pl.tracks
+                    and len(cached_pl.tracks) == cached_pl.declared_total
+                ):
                     tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
                     song_ids = [t.song_id for t in tracks]
                     native_map = db.get_native_map(song_ids)
 
                     if all(sid in native_map for sid in song_ids):
                         ordered_natives = [native_map[sid] for sid in song_ids]
-                        cover_updates: list[SongNativeFeatures] = []
-                        for idx, t in enumerate(tracks):
-                            if not ordered_natives[idx].cover_url and t.cover_url:
-                                updated = ordered_natives[idx].model_copy(
-                                    update={"cover_url": t.cover_url}
-                                )
-                                ordered_natives[idx] = updated
-                                native_map[t.song_id] = updated
-                                cover_updates.append(updated)
-                        if cover_updates:
-                            db.upsert_native(cover_updates)
+                        backfill_missing_covers(
+                            tracks, ordered_natives, db, native_map=native_map
+                        )
 
                         profile_map = (
                             {}
@@ -279,7 +233,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                             state.progress[dirid] = prog
                             try:
                                 new_profiles = await provider.enrich_profiles(
-                                    provider_inputs(missing_ai, req.include_lyric and cfg.include_lyric)
+                                    provider_inputs(
+                                        missing_ai, req.include_lyric and cfg.include_lyric
+                                    )
                                 )
                             except Exception as exc:
                                 prog.stage = "error"
@@ -298,40 +254,23 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
                         ordered_profiles = [profile_map[sid] for sid in song_ids]
                         saved_state = db.get_playlist_state(dirid)
-                        anchor_ids = saved_state.song_ids if saved_state else None
-                        anchor_pairs = saved_state.song_pairs if saved_state else None
-                        added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
-                            [(t.song_id, t.song_type) for t in tracks],
-                            anchor_ids,
-                            anchor_pairs,
-                        )
-
-                        sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
-                        ctx = LoadedPlaylistContext(
+                        ctx = build_loaded_playlist_context(
                             dirid=cached_pl.dirid,
                             tid=cached_pl.tid,
                             title=cached_pl.title,
                             declared_total=cached_pl.declared_total,
                             tracks=tracks,
-                            natives=ordered_natives,
-                            profiles=ordered_profiles,
-                            sim=sim,
+                            ordered_natives=ordered_natives,
+                            ordered_profiles=ordered_profiles,
                             provider_key=provider_key,
                             native_cache_hits=len(tracks),
                             ai_cache_hits=ai_hits,
-                            anchor_song_ids=anchor_ids,
-                            anchor_song_pairs=anchor_pairs,
-                            baseline_ambiguous=ambiguous,
-                            added_since_baseline=added_cnt,
-                            removed_since_baseline=removed_cnt,
+                            saved_state=saved_state,
                             cached_at=cached_pl.updated_at,
                         )
                         state.loaded[dirid] = ctx
 
-                        default_mode = (
-                            SortMode.INCREMENTAL_INSERT if added_cnt > 0 else SortMode.SMOOTH_FLOW
-                        )
-                        res = get_or_compute_sort(ctx, mode=default_mode)
+                        res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
                         return confirmable_preview(state, session, ctx, res, load_source="sqlite")
 
         if state.demo_mode:
@@ -382,7 +321,6 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 raise HTTPException(status_code=400, detail="该歌单为空，无需排序。")
 
             tracks = [TrackMeta.from_song(s) for s in songs]
-            song_ids = [s.id for s in songs]
 
             def _on_progress(stage: str, current: int, total: int, message: str) -> None:
                 db.check_session(session)
@@ -443,35 +381,20 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     raise HTTPException(409, "加载请求已失效。")
                 saved_state = db.get_playlist_state(dirid)
 
-            anchor_ids = saved_state.song_ids if saved_state else None
-            anchor_pairs = saved_state.song_pairs if saved_state else None
-            added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
-                [(t.song_id, t.song_type) for t in tracks],
-                anchor_ids,
-                anchor_pairs,
-            )
-
             prog.stage = "computing"
             prog.message = "正在计算融合相似度矩阵..."
-            sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
-
-            ctx = LoadedPlaylistContext(
+            ctx = build_loaded_playlist_context(
                 dirid=resolved_pl.dirid,
                 tid=resolved_pl.tid,
                 title=resolved_pl.title,
                 declared_total=declared_total,
                 tracks=tracks,
-                natives=ordered_natives,
-                profiles=ordered_profiles,
-                sim=sim,
+                ordered_natives=ordered_natives,
+                ordered_profiles=ordered_profiles,
                 provider_key=provider_key,
                 native_cache_hits=native_hits,
                 ai_cache_hits=ai_hits,
-                anchor_song_ids=anchor_ids,
-                anchor_song_pairs=anchor_pairs,
-                baseline_ambiguous=ambiguous,
-                added_since_baseline=added_cnt,
-                removed_since_baseline=removed_cnt,
+                saved_state=saved_state,
                 cached_at=cached_at,
                 degraded_native_count=degraded_count,
             )
@@ -479,10 +402,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             prog.stage = "done"
             prog.message = "加载完成"
 
-            default_mode = (
-                SortMode.INCREMENTAL_INSERT if added_cnt > 0 else SortMode.SMOOTH_FLOW
-            )
-            res = get_or_compute_sort(ctx, mode=default_mode)
+            res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
             return confirmable_preview(state, session, ctx, res, load_source="cloud")
         except PlaylistSafetyError as exc:
             prog.stage = "error"

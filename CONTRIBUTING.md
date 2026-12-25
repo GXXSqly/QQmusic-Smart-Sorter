@@ -38,24 +38,30 @@ uv pip install --python ./.venv/bin/python -e ".[all,dev]"
 
 ```text
 src/qqmusic_smart_sorter/
-├── cli.py / workflow.py     # Typer + Rich CLI 入口（委托给 services/）
+├── domain.py                # 零外部依赖纯领域规则（8类版本识别、标签/歌词清洗、安全异常）
+├── cli.py / workflow.py     # Typer CLI 入口与异步流程编排（委托给 services/）
+├── cli_views.py             # 纯 Rich 终端表格与面板渲染层
 ├── launcher.py              # Windows / macOS 0.8s 极速无黑框启动器
 ├── auth/                    # OS 钥匙串分片加密存储 & 三通道扫码登录
-├── qqmusic/                 # SafeQQMusicClient（限速、四道安全锁、8类版本识别）
+├── qqmusic/                 # SafeQQMusicClient（限速、完整分页、四道安全锁）
 ├── providers/               # 统一 BYOK 抽象层（Gemini / OpenAI 兼容 / NativeOnly）
-├── storage/                 # SQLite 永久缓存（多账号隔离）与 JSON 快照管理
+├── storage/                 # SQLite 模块化缓存（schema/account/song/playlist_store + operations/snapshots）
 ├── sorting/                 # 四路融合相似度矩阵 S(i,j) + 7 种确定性算法
 ├── services/                # CLI 与 Web 共享的单一事实业务层
-│   ├── models.py            # 共享 DTO、歌单防歧义选择器与排序记忆化
-│   ├── playlist_service.py  # 富化、指纹巡检、四道安全锁写回、快照还原、版本补全
+│   ├── models.py            # 共享 DTO、多重集差异比对、防歧义选择器与排序记忆化
+│   ├── playlist_loader.py   # 上下文装配、封面回填、拖拽评估、6模式对比与演示巡检
+│   ├── playlist_service.py  # 富化、指纹巡检、版本与语义向量增量补全
+│   ├── writeback.py         # 同步/撤销唯一目标确认、备份、回读校验与只读恢复
 │   ├── sort_proof.py        # 非循环「排序前后实证对比」客观指标与 Top 3 案例
 │   ├── qr_session.py        # 网页端异步三通道扫码会话管理
 │   └── settings_service.py  # 脱敏 `.env` 原子读写与 AI 连通性探测
-└── web/                     # 轻量化 FastAPI 路由 + 零构建原生 ES Module 前端
+└── web/                     # 轻量化 FastAPI 薄路由 + 零构建原生 ES Module 前端
     ├── app.py / state.py / lifecycle.py / schemas.py / serializers.py
     ├── routes/              # auth / settings / lifecycle / playlists / sort / cache
-    └── static/              # index.html + styles.css + js/*.js（零 npm / 零构建）
+    └── static/              # index.html + styles.css + js/{app,track_table,queue_bar,proof_modal,modals,...}.js
 ```
+
+> 详细模块边界与依赖约束见 [docs/MODULE_BOUNDARIES.md](docs/MODULE_BOUNDARIES.md)。
 
 > **前端原则**：本项目刻意保持零 npm / 零构建工具链（原生 ES Module + 纯 CSS），确保 Python 环境装完即跑与 <100 MB 超轻内存，请勿引入重型前端构建框架。
 

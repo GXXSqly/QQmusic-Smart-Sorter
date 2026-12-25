@@ -100,5 +100,5 @@
 
 ### 实施与后续演进
 
-1. 本轮 01～07 已完成本地编码与全量测试/Windows 打包验证（macOS 新包待后续在 Mac 真机独立验证）。进入下一步渐进式架构重构前仍保持本地提交，未经用户亲测明确许可绝不推送。
+1. 本轮 01～07 与渐进式架构重构（`ADR-029`）均已完成本地编码与验证：抽离纯领域层 `domain.py` 切断 `sorting/` 与 `storage/` 对 `qqmusic/` 的反向依赖；将 `storage/cache.py` 拆分为 `schema/account_store/song_store/playlist_store` 四仓储；抽离 `services/playlist_loader.py` 精简 Web 路由；将 `workflow.py` 渲染层拆至 `cli_views.py`；将前端 `app.js`/`modals.js` 拆出 `proof_modal.js`、`queue_bar.js`、`track_table.js`，并在 [docs/MODULE_BOUNDARIES.md](MODULE_BOUNDARIES.md) 明确模块边界与后续并行优化文件归属（macOS 新包待后续在 Mac 真机独立验证；未经用户亲测明确许可绝不推送）。
 2. **阶段 D（按需选修进阶）**：无头 Google Colab 声学特征补充（纯音乐/电音真实 BPM 与调性）、可选轻量 MCP Server、UI 四路权重微调滑块。

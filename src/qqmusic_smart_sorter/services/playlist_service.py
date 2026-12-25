@@ -14,11 +14,9 @@ from collections.abc import Callable, Sequence
 from qqmusic_api.models.base import Song
 
 from ..config import AIProviderMode, Settings
+from ..domain import detect_song_version
 from ..providers import FeatureProvider, SongMusicProfile, SongNativeFeatures, create_provider
-from ..qqmusic import (
-    SafeQQMusicClient,
-    detect_song_version,
-)
+from ..qqmusic import SafeQQMusicClient
 from ..qqmusic.client import validate_complete
 from ..storage import SongCacheDB
 from .models import (
@@ -29,6 +27,7 @@ from .models import (
     VersionBackfillOutcome,
     compute_track_baseline_diff,
 )
+from .playlist_loader import backfill_missing_covers
 
 ProgressCallback = Callable[[str, int, int, str], None]
 
@@ -92,16 +91,7 @@ async def enrich_playlist_tracks(
     ordered_natives = [native_map[s.id] for s in songs]
 
     # Backfill missing cover_url for songs cached prior to cover_url support (0 extra API calls)
-    cover_updates: list[SongNativeFeatures] = []
-    for idx, t in enumerate(tracks):
-        if not ordered_natives[idx].cover_url and t.cover_url:
-            updated = ordered_natives[idx].model_copy(update={"cover_url": t.cover_url})
-            ordered_natives[idx] = updated
-            native_map[t.song_id] = updated
-            if not updated.fetch_degraded:
-                cover_updates.append(updated)
-    if cover_updates:
-        db.upsert_native(cover_updates)
+    backfill_missing_covers(tracks, ordered_natives, db, native_map=native_map)
 
     provider_key = provider.cache_key
     profile_map = {} if refresh_ai else db.get_profile_map(song_ids, provider_key)

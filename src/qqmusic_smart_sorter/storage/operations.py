@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from uuid import uuid4
 
-from ..qqmusic.client import PlaylistSafetyError
+from ..domain import PlaylistSafetyError
 from .cache import SongCacheDB
 
 Session = tuple[int, int]

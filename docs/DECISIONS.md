@@ -191,3 +191,17 @@
   2. 本地基线表 `playlist_last_state` 增量新增 `song_pairs_json` 列持久化 `(song_id, song_type)`，新增/移除计数与增量配对改用多重集计次与同类出现次序稳定配对（修复 `AB↔ABB` 漏计）；旧版仅含 ID 的基线在遇到同 ID 异类型曲目时标为 `baseline_ambiguous` 并保留原记录，提示重建基线。无基线跨位锁位不再抛出 `RuntimeError`，而是遵守锁位并提示冲突锁位可一键解除。
   3. 写回与恢复严格在 `journal.record(op.key, "local")` 落库成功后再置位 `local=True`；只读核验明确区分 `still_source`（仍是源序）、`third_order`（第三种顺序）、`cloud_drifted_after_verify`（核验后外部再变动）与 `network_error`（网络失败不可解除），仅在核验成功确认冲突且用户显式确认后通过 `journal.dismiss()` 解除写入暂停（绝不自动重试云端写入）。旧版无归属 v1 快照在列表中标明「归属不明 · 仅只读查看」，后台仍保持 409 禁写。
 - **被否决方案**：① 在写回恢复发现冲突时自动重试 `SeqSonglist`；② 沿用 `set` 集合差值忽略重复曲目与 `song_type`；③ 删除或覆盖归属不清的旧版快照与有歧义旧基线。
+
+
+---
+
+### ADR-029：渐进式架构解耦——纯领域层、SQLite 分仓储、共享装载服务、CLI 视图层与前端 ES 模块细化（2026-12-26）
+
+- **背景**：完成 P0/P1 安全与可靠性整改后，代码库仍存在五处结构性债：① `sorting/similarity.py` 与 `storage/cache.py` 反向导入 `qqmusic/client.py` 仅为了复用纯版本识别与安全异常；② `storage/cache.py`（983 行）混杂建表迁移、账号归档、曲库检索与歌单缓存四类职责；③ `web/routes/{playlists,sort,cache}.py` 内联了上下文拼装、拖拽评分、6 模式对比、演示巡检与重复的后台补全模板；④ `workflow.py`（1,110 行）混杂异步流程与 500+ 行 Rich 渲染；⑤ `web/static/js/{app,modals}.js`（1,027 / 709 行）耦合多块独立 UI 状态与弹窗。
+- **决定**：保持既有技术栈（Python + FastAPI + SQLite + 零构建原生 ES 模块）与全部外部接口/行为不变，分 5 步渐进拆分：
+  1. 新建零依赖 `domain.py` 承载 `PlaylistSafetyError`、`FAVORITES_DIRID`、`VERSION_LABELS`、`detect_song_version`、`clean_official_labels`、`extract_lyric_snippet`（`qqmusic` 保留兼容重导出），用 AST 单测守卫 `sorting/` 与 `storage/` 永不回流依赖 `qqmusic/`；
+  2. 将 `storage/cache.py` 拆分为 `storage/{schema,account_store,song_store,playlist_store}.py`，`SongCacheDB` 保留门面组合与 100% 原签名；
+  3. 新建 `services/playlist_loader.py` 统一收口封面回填、上下文装配、自定义拖拽评分、6 模式对比、演示差异巡检与写回后上下文同步，薄化 `web/routes/{playlists,sort,cache}.py`；
+  4. 将 `workflow.py` 中的纯 Rich 渲染抽离为 `cli_views.py`，并收拢 CLI 歌单读取共用辅助函数；
+  5. 将前端拆出 `proof_modal.js`、`queue_bar.js`、`track_table.js`，并新增 `docs/MODULE_BOUNDARIES.md` 明确后续并行推进体验、性能与工程规范优化的文件修改边界。
+- **被否决方案**：① 引入前端构建框架或 ORM 重写存储层；② 破坏既有 `SongCacheDB`、`qqmusic` 或 `workflow` 公开/测试兼容导入路径。

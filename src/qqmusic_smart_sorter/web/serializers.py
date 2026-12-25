@@ -5,10 +5,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from ..qqmusic import (
-    FAVORITES_DIRID,
-    detect_song_version,
-)
+from ..domain import FAVORITES_DIRID, detect_song_version
 from ..services import MODE_LABELS, LoadedPlaylistContext
 from ..services.writeback import prepare
 from ..sorting import SortResult

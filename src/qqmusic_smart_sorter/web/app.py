@@ -20,7 +20,7 @@ from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
 from ..config import Settings, get_settings
-from ..qqmusic import PlaylistSafetyError
+from ..domain import PlaylistSafetyError
 from ..runtime_paths import get_asset_path, get_static_dir
 from ..services import create_demo_sandbox_workspace
 from .routes import (

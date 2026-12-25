@@ -15,8 +15,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from ..domain import detect_song_version
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from ..qqmusic.client import detect_song_version
 
 
 def _semantic_similarity_matrix(

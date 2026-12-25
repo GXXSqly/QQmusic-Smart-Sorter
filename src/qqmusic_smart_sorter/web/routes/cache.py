@@ -1,7 +1,8 @@
-"""Cached songs library, incremental AI version backfill, and snapshot undo routes."""
+"""Cached songs library, incremental AI version/embedding backfill, and snapshot undo routes."""
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -22,6 +23,65 @@ from ..state import StudioState
 def build_cache_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["cache"])
     db_path = state.db_path
+
+    def _active_secrets() -> list[str]:
+        return [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
+
+    def _invalidate_loaded_for_songs(song_ids: set[int]) -> None:
+        for dirid in list(state.loaded.keys()):
+            if any(t.song_id in song_ids for t in state.loaded[dirid].tracks):
+                state.loaded.pop(dirid, None)
+
+    async def _run_backfill_job(
+        *,
+        conflict_detail: str,
+        start_message: str,
+        error_action: str,
+        guard_settings_change: bool,
+        runner: Callable[[SongCacheDB, Callable[[int, int, str], None]], Awaitable[Any]],
+        on_done: Callable[[Any], None],
+    ) -> Any:
+        if state.version_backfill_lock.locked():
+            raise HTTPException(status_code=409, detail=conflict_detail)
+
+        cfg = state.settings
+        prog = state.version_backfill_progress
+
+        def _on_progress(current: int, total: int, message: str) -> None:
+            if guard_settings_change and state.settings is not cfg:
+                raise ValueError("设置已变化，请重新开始补全。")
+            prog.stage = "running"
+            prog.current = current
+            prog.total = total
+            prog.message = message
+
+        async with state.version_backfill_lock:
+            prog.running = True
+            prog.stage = "starting"
+            prog.current = 0
+            prog.total = 0
+            prog.message = start_message
+            try:
+                with SongCacheDB(db_path) as db:
+                    outcome = await runner(db, _on_progress)
+                on_done(outcome)
+            except ValueError as exc:
+                safe_msg = format_safe_upstream_error(exc, extra_secrets=_active_secrets())
+                prog.stage = "error"
+                prog.message = safe_msg
+                raise HTTPException(status_code=400, detail=safe_msg) from exc
+            except Exception as exc:
+                safe_msg = format_safe_upstream_error(
+                    exc, action=error_action, extra_secrets=_active_secrets()
+                )
+                prog.stage = "error"
+                prog.message = safe_msg
+                raise HTTPException(status_code=500, detail=safe_msg) from exc
+            finally:
+                prog.running = False
+
+        _invalidate_loaded_for_songs(outcome.updated_song_ids)
+        return outcome
 
     @router.get("/api/cache/songs")
     async def list_cache_songs(
@@ -101,63 +161,28 @@ def build_cache_router(state: StudioState) -> APIRouter:
     async def refresh_missing_versions(
         req: RefreshVersionsRequest | None = None,
     ) -> dict[str, Any]:
-        if state.version_backfill_lock.locked():
-            raise HTTPException(
-                status_code=409,
-                detail="已有版本识别补全任务正在进行中，请等待当前进度完成。",
-            )
-
         override_mode = req.provider if req is not None else None
-        cfg = state.settings
         prog = state.version_backfill_progress
 
-        def _on_progress(current: int, total: int, message: str) -> None:
-            if state.settings is not cfg:
-                raise ValueError("设置已变化，请重新开始补全。")
-            prog.stage = "running"
-            prog.current = current
-            prog.total = total
-            prog.message = message
+        def _done(outcome: Any) -> None:
+            prog.stage = "done"
+            prog.current = outcome.updated_count
+            prog.total = outcome.updated_count
+            prog.message = outcome.message
 
-        async with state.version_backfill_lock:
-            prog.running = True
-            prog.stage = "starting"
-            prog.current = 0
-            prog.total = 0
-            prog.message = "正在扫描缺少 AI 版本识别的旧缓存曲目..."
-            try:
-                with SongCacheDB(db_path) as db:
-                    outcome = await refresh_missing_version_profiles(
-                        state.settings,
-                        db,
-                        override_mode=override_mode,
-                        on_progress=_on_progress,
-                    )
-                prog.stage = "done"
-                prog.current = outcome.updated_count
-                prog.total = outcome.updated_count
-                prog.message = outcome.message
-            except ValueError as exc:
-                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
-                safe_msg = format_safe_upstream_error(exc, extra_secrets=secrets)
-                prog.stage = "error"
-                prog.message = safe_msg
-                raise HTTPException(status_code=400, detail=safe_msg) from exc
-            except Exception as exc:
-                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
-                safe_msg = format_safe_upstream_error(
-                    exc, action="增量补全版本识别失败", extra_secrets=secrets
-                )
-                prog.stage = "error"
-                prog.message = safe_msg
-                raise HTTPException(status_code=500, detail=safe_msg) from exc
-            finally:
-                prog.running = False
-
-        for dirid in list(state.loaded.keys()):
-            if any(t.song_id in outcome.updated_song_ids for t in state.loaded[dirid].tracks):
-                state.loaded.pop(dirid, None)
-
+        outcome = await _run_backfill_job(
+            conflict_detail="已有版本识别补全任务正在进行中，请等待当前进度完成。",
+            start_message="正在扫描缺少 AI 版本识别的旧缓存曲目...",
+            error_action="增量补全版本识别失败",
+            guard_settings_change=True,
+            runner=lambda db, cb: refresh_missing_version_profiles(
+                state.settings,
+                db,
+                override_mode=override_mode,
+                on_progress=cb,
+            ),
+            on_done=_done,
+        )
         return {
             "ok": outcome.ok,
             "updated_count": outcome.updated_count,
@@ -182,60 +207,29 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 "embedding_dim": 768,
                 "message": "体验沙盒内置曲库已完整包含 768 维真实语义向量，无需补全。",
             }
-        if state.version_backfill_lock.locked():
-            raise HTTPException(
-                status_code=409,
-                detail="已有缓存补全任务正在进行中，请等待当前进度完成。",
-            )
 
         override_mode = req.provider if req is not None else None
         prog = state.version_backfill_progress
 
-        def _on_progress(current: int, total: int, message: str) -> None:
-            prog.stage = "running"
-            prog.current = current
-            prog.total = total
-            prog.message = message
+        def _done(outcome: Any) -> None:
+            prog.stage = "done" if outcome.ok else "error"
+            prog.current = outcome.updated_count
+            prog.total = outcome.updated_count + outcome.remaining_missing
+            prog.message = outcome.message
 
-        async with state.version_backfill_lock:
-            prog.running = True
-            prog.stage = "starting"
-            prog.current = 0
-            prog.total = 0
-            prog.message = "正在扫描缺少语义向量的缓存曲目..."
-            try:
-                with SongCacheDB(db_path) as db:
-                    outcome = await refresh_missing_embeddings(
-                        state.settings,
-                        db,
-                        override_mode=override_mode,
-                        on_progress=_on_progress,
-                    )
-                prog.stage = "done" if outcome.ok else "error"
-                prog.current = outcome.updated_count
-                prog.total = outcome.updated_count + outcome.remaining_missing
-                prog.message = outcome.message
-            except ValueError as exc:
-                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
-                safe_msg = format_safe_upstream_error(exc, extra_secrets=secrets)
-                prog.stage = "error"
-                prog.message = safe_msg
-                raise HTTPException(status_code=400, detail=safe_msg) from exc
-            except Exception as exc:
-                secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
-                safe_msg = format_safe_upstream_error(
-                    exc, action="增量补全语义向量失败", extra_secrets=secrets
-                )
-                prog.stage = "error"
-                prog.message = safe_msg
-                raise HTTPException(status_code=500, detail=safe_msg) from exc
-            finally:
-                prog.running = False
-
-        for dirid in list(state.loaded.keys()):
-            if any(t.song_id in outcome.updated_song_ids for t in state.loaded[dirid].tracks):
-                state.loaded.pop(dirid, None)
-
+        outcome = await _run_backfill_job(
+            conflict_detail="已有缓存补全任务正在进行中，请等待当前进度完成。",
+            start_message="正在扫描缺少语义向量的缓存曲目...",
+            error_action="增量补全语义向量失败",
+            guard_settings_change=False,
+            runner=lambda db, cb: refresh_missing_embeddings(
+                state.settings,
+                db,
+                override_mode=override_mode,
+                on_progress=cb,
+            ),
+            on_done=_done,
+        )
         return {
             "ok": outcome.ok,
             "updated_count": outcome.updated_count,
@@ -250,9 +244,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
     async def delete_cache_song(song_id: int) -> dict[str, Any]:
         with SongCacheDB(db_path) as db:
             deleted = db.delete_song_cache(song_id)
-        for dirid in list(state.loaded.keys()):
-            if any(t.song_id == song_id for t in state.loaded[dirid].tracks):
-                state.loaded.pop(dirid, None)
+        _invalidate_loaded_for_songs({song_id})
         return {"ok": deleted, "song_id": song_id}
 
     @router.get("/api/snapshots")
@@ -295,7 +287,9 @@ def build_cache_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/snapshots/{snapshot_id}/preview")
     @router.post("/api/snapshots/{snapshot_id}/undo")
-    async def undo_snapshot(snapshot_id: str, req: UndoSnapshotRequest, request: Request) -> dict[str, Any]:
+    async def undo_snapshot(
+        snapshot_id: str, req: UndoSnapshotRequest, request: Request
+    ) -> dict[str, Any]:
         session = state.begin_session(require_login=True)
         try:
             snapshot = SnapshotManager(state.settings.snapshot_dir).load_snapshot(snapshot_id)
@@ -312,12 +306,16 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 if request.url.path.endswith("/preview"):
                     return await prepare_undo(client, journal, snapshot, req.allow_diff)
                 op = journal.get(req.operation_id)
-                if (op.plan["undo"] != snapshot.snapshot_id or op.dirid != snapshot.dirid
-                        or op.tid != snapshot.tid or op.plan["params"]["allow_diff"] != req.allow_diff):
+                if (
+                    op.plan["undo"] != snapshot.snapshot_id
+                    or op.dirid != snapshot.dirid
+                    or op.tid != snapshot.tid
+                    or op.plan["params"]["allow_diff"] != req.allow_diff
+                ):
                     raise HTTPException(409, "还原目标已变化，请重新确认。")
                 result, live = await execute(client, journal, state.settings.snapshot_dir, op)
                 if live is not None:
-                    state.catalog_by_dirid = {p.dirid:p for p in db.load_playlist_catalog()}
+                    state.catalog_by_dirid = {p.dirid: p for p in db.load_playlist_catalog()}
                     state.loaded.pop(op.dirid, None)
                 return result
 

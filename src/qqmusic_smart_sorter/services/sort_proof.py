@@ -18,8 +18,8 @@ from typing import Any
 
 import numpy as np
 
+from ..domain import detect_song_version
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from ..qqmusic.client import detect_song_version
 from ..sorting import evaluate_order_smoothness
 from .models import TrackMeta
 
