@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from secrets import randbelow
 
 from qqmusic_api import Credential
 from qqmusic_api.models.base import Song
@@ -15,20 +16,20 @@ from .auth import KeyringCredentialStore, load_or_refresh_credential
 from .config import AIProviderMode, Settings, SortMode
 from .providers import SongMusicProfile, SongNativeFeatures, create_provider
 from .qqmusic import SafeQQMusicClient
+from .qqmusic.client import PlaylistSafetyError, validate_complete
 from .services import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
     TrackMeta,
-    apply_playlist_order_safe,
     build_sort_proof_report,
-    compute_undo_restore_pairs,
     enrich_playlist_tracks,
     patrol_playlists_diff,
     select_playlist,
-    undo_snapshot_safe,
 )
+from .services.writeback import execute, prepare, prepare_undo
 from .sorting import SortResult, compute_fusion_similarity_matrix, sort_playlist
 from .storage import PlaylistSnapshot, SnapshotManager, SongCacheDB
+from .storage.operations import Journal
 
 # Keep backwards-compatible alias for existing tests and callers
 _select_playlist = select_playlist
@@ -88,6 +89,8 @@ async def list_playlists_workflow(settings: Settings, *, console: Console) -> No
     """Read-only display of all user-created playlists + local SQLite cache stats."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
+        session = account_db.activate(cred.musicid)
 
     async with SafeQQMusicClient(
         cred,
@@ -98,7 +101,7 @@ async def list_playlists_workflow(settings: Settings, *, console: Console) -> No
         playlists = await client.list_created_playlists()
 
     valid_pls = [pl for pl in playlists if not pl.invalid]
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as db, db.atomic(session):
         db.save_playlist_catalog(
             [(pl.dirid, pl.id, pl.title, pl.songnum, pl.update_time) for pl in valid_pls]
         )
@@ -148,7 +151,6 @@ async def check_ai_workflow(
         language="国语",
         pub_time="2003-07-31",
         official_labels=["华语流行", "校园怀旧"],
-        lyric_snippet="故事的小黄花 / 从出生那年就飘着 / 童年的荡秋千 / 随记忆一直晃到现在",
     )
     enriched = await provider.enrich_profiles([sample])
     prof = enriched[0]
@@ -322,6 +324,7 @@ async def _enrich_with_rich_progress(
             tracks=tracks,
             db=db,
             provider=provider,
+            include_lyric=include_lyric,
             fetch_native_fn=lambda s: client.fetch_song_native_features(
                 s,
                 include_related_playlists=True,
@@ -340,6 +343,7 @@ async def sort_playlist_workflow(
     mode: SortMode = SortMode.SMOOTH_FLOW,
     override_provider: AIProviderMode | None = None,
     apply: bool = False,
+    operation_id: str = "",
     new_top_count: int = 0,
     shuffle_seed: int | None = None,
     lock_specs: Sequence[str] = (),
@@ -348,11 +352,14 @@ async def sort_playlist_workflow(
     include_lyric: bool = True,
     loop_closure: bool | None = None,
     console: Console,
-) -> SortResult:
+) -> SortResult | None:
     """Full sort pipeline backed by shared `services/`: fetch -> cache/enrich -> sort -> dry-run/apply."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
-    provider = create_provider(settings, override_mode=override_provider)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
+        session = account_db.activate(cred.musicid)
+    if apply and not operation_id:
+        raise PlaylistSafetyError("请先预览，再用预览给出的 --operation 操作号确认。")
 
     async with SafeQQMusicClient(
         cred,
@@ -362,6 +369,21 @@ async def sort_playlist_workflow(
     ) as client:
         playlists = await client.list_created_playlists()
         target_pl = select_playlist(playlists, playlist_selector)
+        if apply:
+            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+                journal = Journal(db, session)
+                op = journal.get(operation_id)
+                if (op.plan["undo"] or op.dirid != target_pl.dirid or op.tid != target_pl.id
+                        or op.plan["mode"] != mode.value):
+                    raise PlaylistSafetyError("歌单或模式与预览不符，请重新预览。")
+                outcome, _ = await execute(client, journal, settings.snapshot_dir, op)
+                if not outcome["ok"]:
+                    raise PlaylistSafetyError(outcome["message"] + f" qmss recover {op.dirid}")
+                console.print(outcome["message"])
+                return None
+        provider = create_provider(settings, override_mode=override_provider)
+        if mode == SortMode.SMART_SHUFFLE and shuffle_seed is None:
+            shuffle_seed = randbelow(2**31)
         console.print(
             f"已定位目标歌单：[bold cyan]{target_pl.title}[/bold cyan] "
             f"(dirid={target_pl.dirid}, tid={target_pl.id}, 宣称曲目数={target_pl.songnum})"
@@ -371,28 +393,22 @@ async def sort_playlist_workflow(
             songlist_id=target_pl.id,
             dirid=target_pl.dirid,
         )
+        validate_complete(detail_resp.total, songs)
         if not songs:
             raise RuntimeError("该歌单目前为空，无需排序。")
-
-        if len(songs) != detail_resp.total:
-            console.print(
-                f"[bold yellow]⚠ 安全警告：歌单宣称 total={detail_resp.total} 首，"
-                f"实际分页读取到 {len(songs)} 首。为防 SeqSonglist 打乱未提交曲目，将禁止写回！[/bold yellow]"
-            )
-            if apply:
-                raise RuntimeError("曲目总数校验未通过，已中止 --apply 写回以保护歌单完整。")
 
         tracks = [TrackMeta.from_song(s) for s in songs]
 
         with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            db.save_playlist_tracks_cache(
-                dirid=target_pl.dirid,
-                tid=target_pl.id,
-                title=target_pl.title,
-                declared_total=detail_resp.total,
-                tracks=[t.to_dict() for t in tracks],
-                cloud_update_time=target_pl.update_time,
-            )
+            with db.atomic(session):
+                db.save_playlist_tracks_cache(
+                    dirid=target_pl.dirid,
+                    tid=target_pl.id,
+                    title=target_pl.title,
+                    declared_total=detail_resp.total,
+                    tracks=[t.to_dict() for t in tracks],
+                    cloud_update_time=target_pl.update_time,
+                )
 
             (
                 ordered_natives,
@@ -408,7 +424,7 @@ async def sort_playlist_workflow(
                 provider=provider,
                 refresh_native=refresh_native,
                 refresh_ai=refresh_ai,
-                include_lyric=include_lyric,
+                include_lyric=include_lyric and settings.include_lyric,
                 console=console,
             )
             if degraded_count > 0:
@@ -453,55 +469,13 @@ async def sort_playlist_workflow(
                 console=console,
             )
 
-            if not apply:
-                console.print(
-                    Panel.fit(
-                        "[bold yellow]当前为默认 --dry-run 安全预演模式，未修改云端歌单。[/bold yellow]\n"
-                        "若对上述听感顺序满意，请追加 [bold green]--apply[/bold green] 执行原地安全同步：\n"
-                        f"  [bold].\\.venv\\Scripts\\qmss.exe sort dir:{target_pl.dirid} --mode {mode.value} --apply[/bold]\n"
-                        "（写回前会自动在 snapshots/ 生成原始顺序备份，随时支持 `qmss undo` 一键还原）",
-                        border_style="yellow",
-                    )
-                )
-                return result
-
-            reordered_tracks = [tracks[i] for i in result.ordered_indices]
-            outcome = await apply_playlist_order_safe(
-                client=client,
-                db=db,
-                snapshot_dir=settings.snapshot_dir,
-                dirid=target_pl.dirid,
-                tid=target_pl.id,
-                title=target_pl.title,
-                mode_value=mode.value,
-                provider_key=provider.cache_key,
-                target_tracks=reordered_tracks,
-                score_before=result.score_before,
-                score_after=result.score_after,
-                known_cloud_update_time=target_pl.update_time,
-            )
-
-            if outcome.snapshot_path:
-                console.print(f"[green]已自动保存原始顺序快照：[/green]{outcome.snapshot_path}")
-
-            if not outcome.changed:
-                console.print(f"[green]{outcome.message}[/green]")
-            elif outcome.ok:
-                console.print(
-                    Panel.fit(
-                        f"[bold green]✅ {outcome.message}[/bold green]\n"
-                        f"• 手机/电脑 QQ 音乐官方 App 刷新歌单「{target_pl.title}」即可生效。\n"
-                        f"• 如需随时一键恢复原顺序，执行：\n"
-                        f"  [bold].\\.venv\\Scripts\\qmss.exe undo {outcome.snapshot_id} --apply[/bold]",
-                        border_style="green",
-                    )
-                )
-            else:
-                console.print(
-                    f"[bold red]⚠ {outcome.message}[/bold red]"
-                    f"（如需还原，请立即运行：`qmss undo {outcome.snapshot_id} --apply`）"
-                )
-
+            key = prepare(Journal(db, session), target_pl.dirid, target_pl.id, tracks,
+                          result.ordered_indices, mode=mode.value, provider=provider.cache_key,
+                          before=result.score_before, after=result.score_after,
+                          params={"locked_positions":locked_positions, "new_top_count":new_top_count,
+                                  "shuffle_seed":shuffle_seed, "loop_closure":result.loop_closure})
+            console.print("预演完成，未修改云端。确认这版顺序请执行")
+            console.print(f"qmss sort dir:{target_pl.dirid} --mode {mode.value} --apply --operation {key}")
             return result
 
 
@@ -514,7 +488,11 @@ def list_snapshots_workflow(
 ) -> list[PlaylistSnapshot]:
     """List locally saved playlist order snapshots."""
     mgr = SnapshotManager(settings.snapshot_dir)
-    snaps = mgr.list_snapshots(dirid=dirid, limit=limit)
+    cred = KeyringCredentialStore(service_name=settings.keyring_service_name,
+                                  account_name=settings.keyring_account_name).load()
+    snaps = mgr.list_snapshots(dirid=dirid, limit=limit, owner=cred.musicid if cred else 0)
+    if mgr.damaged_count:
+        console.print("[yellow]部分快照损坏，已跳过。[/yellow]")
     if not snaps:
         console.print("[yellow]snapshots/ 目录下暂无历史快照。[/yellow]")
         return []
@@ -547,6 +525,7 @@ async def undo_snapshot_workflow(
     *,
     snapshot_id: str,
     apply: bool = False,
+    operation_id: str = "",
     allow_diff: bool = False,
     console: Console,
 ) -> bool:
@@ -554,6 +533,8 @@ async def undo_snapshot_workflow(
     mgr = SnapshotManager(settings.snapshot_dir)
     snapshot = mgr.load_snapshot(snapshot_id)
     cred = await _require_credential(settings, console)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
+        session = account_db.activate(cred.musicid)
 
     async with SafeQQMusicClient(
         cred,
@@ -561,51 +542,39 @@ async def undo_snapshot_workflow(
         delay_max=settings.request_delay_max,
         device_path=settings.device_cache_path,
     ) as client:
-        if not apply:
-            _, current_songs = await client.get_playlist_all_songs(
-                songlist_id=snapshot.tid,
-                dirid=snapshot.dirid,
-            )
-            _, diff_note = compute_undo_restore_pairs(
-                current_songs,
-                snapshot,
-                allow_diff=allow_diff,
-            )
-            console.print(
-                Panel.fit(
-                    f"[bold cyan]回滚目标快照：{snapshot.snapshot_id}[/bold cyan]\n"
-                    f"• 歌单：{snapshot.playlist_title} (dirid={snapshot.dirid}, tid={snapshot.tid})\n"
-                    f"• 快照时间：{snapshot.created_at}（原排序模式：{snapshot.mode}）\n"
-                    f"• 校验状态：{diff_note}",
-                    border_style="cyan",
-                )
-            )
-            console.print(
-                "[yellow]当前为 --dry-run 预演，未修改云端。确认回滚请追加 `--apply`：[/yellow]\n"
-                f"  [bold].\\.venv\\Scripts\\qmss.exe undo {snapshot.snapshot_id} --apply[/bold]"
-            )
-            return True
-
         with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            outcome = await undo_snapshot_safe(
-                client=client,
-                db=db,
-                snapshot=snapshot,
-                allow_diff=allow_diff,
-            )
-        console.print(
-            Panel.fit(
-                f"[bold cyan]回滚目标快照：{snapshot.snapshot_id}[/bold cyan]\n"
-                f"• 歌单：{snapshot.playlist_title} (dirid={snapshot.dirid}, tid={snapshot.tid})\n"
-                f"• 校验状态：{outcome.diff_note}",
-                border_style="cyan",
-            )
-        )
-        if outcome.ok:
-            console.print(f"[bold green]✅ {outcome.message}[/bold green]")
-            return True
-        console.print(f"[bold red]⚠ {outcome.message}[/bold red]")
-        return False
+            journal = Journal(db, session)
+            if not apply:
+                preview = await prepare_undo(client, journal, snapshot, allow_diff)
+                console.print(preview["message"])
+                console.print(" → ".join(preview["titles"]), markup=False)
+                flag = " --allow-diff" if allow_diff else ""
+                console.print(f"qmss undo {snapshot.snapshot_id}{flag} --apply --operation {preview['operation_id']}")
+                return True
+            op = journal.get(operation_id)
+            if (snapshot.owner != session[0] or snapshot.snapshot_id != op.plan["undo"]
+                    or op.plan["params"]["allow_diff"] != allow_diff or op.tid != snapshot.tid
+                    or op.dirid != snapshot.dirid):
+                raise PlaylistSafetyError("快照或还原选项已变化，请重新预览。")
+            result, _ = await execute(client, journal, settings.snapshot_dir, op)
+            console.print(result["message"])
+            if not result["ok"]:
+                console.print(f"qmss recover {op.dirid}")
+            return result["ok"]
+
+
+async def recover_workflow(settings: Settings, dirid: int, console: Console):
+    cred = await _require_credential(settings, console)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+        journal = Journal(db, db.activate(cred.musicid))
+        key = journal.pending(dirid)
+        if not key:
+            raise PlaylistSafetyError("没有待核验的操作。")
+        async with SafeQQMusicClient(cred, delay_min=settings.request_delay_min,
+                delay_max=settings.request_delay_max, device_path=settings.device_cache_path) as client:
+            result, _ = await execute(client, journal, settings.snapshot_dir, journal.get(key), recover=True)
+            console.print(result["message"])
+            return result["ok"]
 
 
 async def compare_playlist_workflow(
@@ -621,6 +590,8 @@ async def compare_playlist_workflow(
     """Fetch a playlist ONCE, enrich/hit cache ONCE, and compare all 6 full-playlist modes side-by-side."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
+        session = account_db.activate(cred.musicid)
     provider = create_provider(settings, override_mode=override_provider)
 
     async with SafeQQMusicClient(
@@ -634,19 +605,21 @@ async def compare_playlist_workflow(
         detail_resp, songs = await client.get_playlist_all_songs(
             songlist_id=target_pl.id, dirid=target_pl.dirid
         )
+        validate_complete(detail_resp.total, songs)
         if not songs:
             raise RuntimeError("该歌单目前为空，无法对比排序模式。")
 
         tracks = [TrackMeta.from_song(s) for s in songs]
         with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            db.save_playlist_tracks_cache(
-                dirid=target_pl.dirid,
-                tid=target_pl.id,
-                title=target_pl.title,
-                declared_total=detail_resp.total,
-                tracks=[t.to_dict() for t in tracks],
-                cloud_update_time=target_pl.update_time,
-            )
+            with db.atomic(session):
+                db.save_playlist_tracks_cache(
+                    dirid=target_pl.dirid,
+                    tid=target_pl.id,
+                    title=target_pl.title,
+                    declared_total=detail_resp.total,
+                    tracks=[t.to_dict() for t in tracks],
+                    cloud_update_time=target_pl.update_time,
+                )
             ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
                 client=client,
                 songs=songs,
@@ -655,7 +628,7 @@ async def compare_playlist_workflow(
                 provider=provider,
                 refresh_native=False,
                 refresh_ai=False,
-                include_lyric=include_lyric,
+                include_lyric=include_lyric and settings.include_lyric,
                 console=console,
             )
 
@@ -731,6 +704,8 @@ async def proof_playlist_workflow(
     """Read-only empirical sort proof report powered by shared `services.build_sort_proof_report`."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
+        session = account_db.activate(cred.musicid)
     provider = create_provider(settings, override_mode=override_provider)
 
     async with SafeQQMusicClient(
@@ -744,19 +719,21 @@ async def proof_playlist_workflow(
         detail_resp, songs = await client.get_playlist_all_songs(
             songlist_id=target_pl.id, dirid=target_pl.dirid
         )
+        validate_complete(detail_resp.total, songs)
         if not songs:
             raise RuntimeError("该歌单目前为空，无法生成排序实证对比。")
 
         tracks = [TrackMeta.from_song(s) for s in songs]
         with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            db.save_playlist_tracks_cache(
-                dirid=target_pl.dirid,
-                tid=target_pl.id,
-                title=target_pl.title,
-                declared_total=detail_resp.total,
-                tracks=[t.to_dict() for t in tracks],
-                cloud_update_time=target_pl.update_time,
-            )
+            with db.atomic(session):
+                db.save_playlist_tracks_cache(
+                    dirid=target_pl.dirid,
+                    tid=target_pl.id,
+                    title=target_pl.title,
+                    declared_total=detail_resp.total,
+                    tracks=[t.to_dict() for t in tracks],
+                    cloud_update_time=target_pl.update_time,
+                )
             ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
                 client=client,
                 songs=songs,
@@ -765,7 +742,7 @@ async def proof_playlist_workflow(
                 provider=provider,
                 refresh_native=False,
                 refresh_ai=False,
-                include_lyric=True,
+                include_lyric=settings.include_lyric,
                 console=console,
             )
             anchor_song_ids: list[int] | None = None
@@ -954,6 +931,8 @@ async def diff_playlists_workflow(
     """Patrol tracked playlists with shared `(songnum, update_time)` fingerprint skip."""
     settings.ensure_local_dirs()
     cred = await _require_credential(settings, console)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
+        session = account_db.activate(cred.musicid)
 
     with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
         tracked = db.list_playlist_states()
@@ -970,7 +949,7 @@ async def diff_playlists_workflow(
             delay_max=settings.request_delay_max,
             device_path=settings.device_cache_path,
         ) as client:
-            patrol = await patrol_playlists_diff(client, db)
+            patrol = await patrol_playlists_diff(client, db, session=session)
 
     table = Table(
         title=(

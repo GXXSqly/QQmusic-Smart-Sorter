@@ -182,10 +182,11 @@ class WebQRAuthManager:
                 return
 
             store = self._store_factory()
-            store.save(credential)
             account_changed = False
             if on_authenticated is not None:
                 account_changed = bool(await on_authenticated(credential))
+            else:
+                store.save(credential)
 
             summary = summarize_credential(credential)
             session.auth = {
@@ -204,9 +205,9 @@ class WebQRAuthManager:
                 session.message = "已取消本次扫码登录。"
             raise
         except Exception as exc:
-            logger.warning("Web QR login session %s failed: %s", session.session_id, exc)
+            logger.warning("Web QR login session %s failed: %s", session.session_id, type(exc).__name__)
             session.status = "error"
-            session.message = f"扫码登录出现异常：{exc}"
+            session.message = "扫码登录出现异常，请重新扫码。"
         finally:
             if self._active_session_id == session.session_id:
                 self._active_session_id = None

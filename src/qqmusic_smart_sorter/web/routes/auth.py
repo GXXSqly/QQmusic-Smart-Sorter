@@ -82,9 +82,9 @@ def build_auth_router(state: StudioState) -> APIRouter:
                 on_authenticated=state.on_login_authenticated,
             )
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail="扫码登录失败，请检查登录方式与网络。") from exc
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"获取 QQ 音乐登录二维码失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail="扫码登录失败，请检查登录方式与网络。") from exc
 
     @router.get("/api/auth/qr/{session_id}")
     async def poll_qr_login(session_id: str) -> dict[str, Any]:

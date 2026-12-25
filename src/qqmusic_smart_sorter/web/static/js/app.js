@@ -124,10 +124,13 @@ async function init() {
   }
 }
 
+let catalogVersion = 0;
 async function loadPlaylists({ forceCloud = false } = {}) {
+  const version = ++catalogVersion;
   try {
     const url = forceCloud ? '/api/playlists?force_cloud=true' : '/api/playlists';
     const data = await api(url);
+    if (version !== catalogVersion) return;
     state.playlists = data.playlists || [];
     document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     updateCacheIndicators(data.cache_stats);
@@ -208,7 +211,7 @@ function renderQueueProgressRibbon() {
   ribbon.innerHTML = `
     <div class="queue-ribbon-text">
       <span class="badge new-tag">新歌连处理 ${pos}/${total}</span>
-      <span>正在预览「<strong>${escapeHtml(curItem.title)}</strong>」的 +${curItem.added_count} 首新歌精准插空；确认同步后将自动跳往下一个待处理歌单。</span>
+      <span>正在预览「<strong>${escapeHtml(curItem.title)}</strong>」，新增 ${curItem.added_count} 首，当前模式为 ${escapeHtml(state.preview.mode_label)}。确认同步后将自动跳往下一个待处理歌单。</span>
     </div>
     <div style="display:flex;gap:8px;flex-shrink:0;">
       ${hasMore ? '<button class="btn sm" type="button" onclick="skipQueueNext()">跳过 → 下一个</button>' : ''}
@@ -300,6 +303,7 @@ function renderPlaylists() {
 }
 
 async function runDiffPatrol({ fromLogin = false } = {}) {
+  const version = ++catalogVersion;
   const btn = document.getElementById('diffBtn');
   btn.disabled = true;
   btn.textContent = fromLogin ? '登录成功，正在同步新账号歌单...' : '正在同步云端并检查新歌...';
@@ -308,6 +312,7 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
       method: 'POST',
       body: JSON.stringify({ active_dirid: state.currentDirid }),
     });
+    if (version !== catalogVersion) return;
     if (Array.isArray(data.playlists)) {
       state.playlists = data.playlists;
       document.getElementById('tabPlCount').textContent = String(state.playlists.length);
@@ -397,14 +402,37 @@ async function selectPlaylist(dirid) {
     if (!ok) return;
   }
   state.currentDirid = dirid;
+  state.preview = null;
+  document.getElementById('editorView').style.display = 'none';
   state.lockedPositions = {};
   switchWorkspaceTab('playlists');
   renderPlaylists();
   await reloadCurrentPlaylist(false);
 }
 
+let requestVersion = 0;
+function beginPreview() {
+  document.getElementById('applyBtn').disabled = true;
+  closeModal('applyModal');
+  return ++requestVersion;
+}
+
+function acceptPreview(data, version) {
+  if (version !== requestVersion || data.dirid !== state.currentDirid) return false;
+  state.preview = data;
+  state.currentMode = data.mode;
+  state.loopClosure = Boolean(data.loop_closure);
+  state.lockedPositions = { ...data.locked_positions };
+  const button = document.getElementById('applyBtn');
+  button.disabled = false;
+  button.textContent = data.pending ? '只读核验上次操作' : '应用新顺序到 QQ 音乐';
+  renderEditor();
+  return true;
+}
+
 async function reloadCurrentPlaylist(forceCloud = false) {
   if (state.currentDirid === null) return;
+  const version = beginPreview();
   const dirid = state.currentDirid;
   const provider = document.getElementById('providerSelect').value;
   document.getElementById('emptyState').style.display = 'none';
@@ -417,16 +445,14 @@ async function reloadCurrentPlaylist(forceCloud = false) {
       method: 'POST',
       body: JSON.stringify({ provider, force_cloud: Boolean(forceCloud) }),
     });
-    state.currentMode = data.mode;
-    state.loopClosure = Boolean(data.loop_closure);
-    state.preview = data;
+    if (!acceptPreview(data, version)) return;
     stopProgressPolling();
-    renderEditor();
     if (data.degraded_native_count > 0) {
       showToast(`提示：有 ${data.degraded_native_count} 首曲目原生信号抓取受限，未写入永久缓存，下次加载会自动重试。`);
     }
     api('/api/status').then(st => updateCacheIndicators(st.cache_stats)).catch(() => {});
   } catch (err) {
+    if (version !== requestVersion) return;
     stopProgressPolling();
     showToast(err.message, true);
     if (err.status === 401) {
@@ -456,6 +482,7 @@ async function reshuffle() {
 
 async function refreshPreview() {
   if (state.currentDirid === null) return;
+  const version = beginPreview();
   try {
     const data = await api(`/api/playlists/${state.currentDirid}/preview`, {
       method: 'POST',
@@ -466,10 +493,9 @@ async function refreshPreview() {
         loop_closure: state.loopClosure,
       }),
     });
-    state.loopClosure = Boolean(data.loop_closure);
-    state.preview = data;
-    renderEditor();
+    acceptPreview(data, version);
   } catch (err) {
+    if (version !== requestVersion) return;
     showToast(err.message, true);
   }
 }
@@ -751,6 +777,7 @@ async function onRowDrop(evt, targetIdx) {
   }
   state.lockedPositions = syncedLocks;
 
+  const version = beginPreview();
   try {
     const data = await api(`/api/playlists/${state.currentDirid}/evaluate_custom`, {
       method: 'POST',
@@ -761,9 +788,9 @@ async function onRowDrop(evt, targetIdx) {
         loop_closure: state.loopClosure,
       }),
     });
-    state.preview = data;
-    renderEditor();
+    acceptPreview(data, version);
   } catch (err) {
+    if (version !== requestVersion) return;
     showToast(err.message, true);
   }
 }
@@ -792,6 +819,13 @@ setSettingsSavedHandler(async (_updated, providerChanged) => {
 });
 
 setAuthChangedHandler(async (loggedIn, auth) => {
+  ++requestVersion;
+  ++catalogVersion;
+  stopProgressPolling();
+  closeModal('applyModal');
+  closeModal('snapshotsModal');
+  state.playlists = [];
+  renderPlaylists();
   if (!loggedIn) {
     state.currentDirid = null;
     state.preview = null;

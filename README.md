@@ -283,7 +283,11 @@ qmss ui --app --auto-exit  # 可选独立无地址栏窗口 + 关窗 14 秒自�
 
 ## CLI 命令行速查
 
-所有核心能力同样通过共享服务层完整提供给 `qmss` 命令行（默认全部为安全 `--dry-run` 只读预演）：
+同一歌单的新预览会让旧操作号失效。若显示待核验，先重新打开歌单并点击「只读核验上次操作」。云端与确认目标不一致时继续暂停写入，保留备份。旧快照没有明确账号归属时仅供本地查看。
+
+歌词默认开启。使用外部 AI 时，分析与版本补全可能发送歌曲资料、最多 140 字歌词及 4 个关联歌单标题。设置中关闭歌词或配置 `QMSS_INCLUDE_LYRIC=false` 可跳过抓取并排除旧片段，保留本地缓存。单次排序可加 `--no-lyric`。原生模式不调用外部 AI。更换兼容接口地址或路径后请重新填写密钥。
+
+所有核心能力同样通过共享服务层完整提供给 `qmss` 命令行（排序和还原默认只预演，确认时使用预览给出的操作号）：
 
 ```bash
 qmss ui                                     # 启动本地 Web Studio (127.0.0.1:8799)
@@ -294,13 +298,15 @@ qmss check-ai                               # 单曲实测当前 AI 引擎连通
 qmss playlists                              # 只读列出全部自建歌单与本地基线状态
 qmss compare dir:53                         # 单次读取 1 秒横向对比全部 6 种听歌模式
 qmss proof dir:53 --mode smooth_flow        # 输出非循环「排序前后实证对比」报告
-qmss sort dir:53 --mode smooth_flow         # 安全预演 (--dry-run)，支持 --lock 14:1 与 --loop/--no-loop
-qmss sort dir:53 --mode smooth_flow --apply # 经过 4 道安全锁校验 + 自动快照后原地同步云端
+qmss sort dir:53 --mode smooth_flow         # 安全预演，支持 --lock 14:1 与 --loop/--no-loop
+qmss sort dir:53 --mode smooth_flow --apply --operation <operation_id>  # 同步刚才预览的顺序
 qmss diff                                   # 时间戳指纹秒筛巡检所有已整理歌单的新增/删除变化
 qmss cache --backfill-versions              # 查看本地 SQLite 曲库 / 按需增量补全旧缓存版本识别
 qmss cache --backfill-embeddings            # 仅补全旧缓存缺失的 768 维语义向量（不重跑大模型打标）
 qmss snapshots                              # 查看历史备份快照列表
-qmss undo <snapshot_id> --apply             # 一键无损还原云端歌单顺序（支持 --allow-diff）
+qmss undo <snapshot_id>                    # 先核对还原顺序，允许差异时两步都加 --allow-diff
+qmss undo <snapshot_id> --apply --operation <operation_id>
+qmss recover 53                            # 仅核验待处理操作，绝不重发排序
 ```
 
 ---

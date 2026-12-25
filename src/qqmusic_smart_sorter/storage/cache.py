@@ -9,12 +9,14 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Sequence
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from uuid import uuid4
 
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from ..qqmusic.client import detect_song_version
+from ..qqmusic.client import PlaylistSafetyError, detect_song_version
 
 
 @dataclass(frozen=True)
@@ -61,11 +63,36 @@ class SongCacheDB:
     """Lightweight SQLite store (zero external dependencies) for global song caching."""
 
     def __init__(self, db_path: Path) -> None:
+        self._atomic = False
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn = sqlite3.connect(str(self.db_path))
-        self._conn.execute("PRAGMA journal_mode=WAL;")
-        self._init_schema()
+        try:
+            self._backup_before_upgrade()
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._init_schema()
+        except BaseException:
+            self._conn.close()
+            raise
+
+    def _backup_before_upgrade(self) -> None:
+        """Include committed WAL pages. An interrupted backup never replaces the live DB."""
+        names = {r[0] for r in self._conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN "
+            "('songs_native','playlist_catalog','playlist_tracks_cache','playlist_last_state','playlist_operations')"
+        )}
+        if not names or "playlist_operations" in names:
+            return
+        dest = self.db_path.with_name(f"{self.db_path.name}.before-operations-{uuid4().hex}.bak")
+        temp = dest.with_suffix(".tmp")
+        try:
+            with closing(sqlite3.connect(temp)) as copy:
+                self._conn.backup(copy)
+                if copy.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                    raise RuntimeError("旧库备份校验失败，升级已停止。")
+            temp.replace(dest)
+        finally:
+            temp.unlink(missing_ok=True)
 
     def _init_schema(self) -> None:
         self._conn.executescript(
@@ -117,6 +144,14 @@ class SongCacheDB:
                 value TEXT NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS playlist_operations (
+                operation TEXT PRIMARY KEY, owner INTEGER NOT NULL, generation INTEGER NOT NULL,
+                dirid INTEGER NOT NULL, tid INTEGER NOT NULL, status TEXT NOT NULL,
+                plan TEXT NOT NULL, snapshot TEXT, result TEXT
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS one_unresolved_write
+                ON playlist_operations(owner, dirid) WHERE status IN ('pending', 'local');
+
             CREATE TABLE IF NOT EXISTS account_playlist_archive (
                 account_id INTEGER PRIMARY KEY,
                 catalog_json TEXT NOT NULL,
@@ -136,7 +171,60 @@ class SongCacheDB:
                 self._conn.execute(
                     f"ALTER TABLE {table} ADD COLUMN cloud_update_time INTEGER NOT NULL DEFAULT 0"
                 )
-        self._conn.commit()
+        self._commit()
+
+    def _commit(self):
+        if not self._atomic:
+            self._conn.commit()
+
+    @contextmanager
+    def atomic(self, session: tuple[int, int] | None = None):
+        """Only short SQLite transactions. Never await network I/O in this block."""
+        if self._atomic:
+            self.check_session(session)
+            yield
+            return
+        self._conn.execute("BEGIN IMMEDIATE")
+        self._atomic = True
+        try:
+            self.check_session(session)
+            yield
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        finally:
+            self._atomic = False
+
+    def session(self) -> tuple[int, int]:
+        row = self._conn.execute(
+            "SELECT (SELECT value FROM app_meta WHERE key='active_account_id'),"
+            "(SELECT value FROM app_meta WHERE key='session_generation')"
+        ).fetchone()
+        return int(row[0] or 0), int(row[1] or 0)
+
+    def check_session(self, expected: tuple[int, int] | None):
+        if expected is not None and self.session() != expected:
+            raise PlaylistSafetyError("账号会话已变化，请重新加载。")
+
+    def renew_session(self):
+        self._conn.execute(
+            "INSERT INTO app_meta VALUES ('session_generation','1') "
+            "ON CONFLICT(key) DO UPDATE SET value=CAST(value AS INTEGER)+1"
+        )
+        self._commit()
+
+    def activate(self, owner: int) -> tuple[int, int]:
+        if owner <= 0:
+            raise PlaylistSafetyError("无法确认账号归属。")
+        with self.atomic():
+            self.switch_active_account(owner)
+            return self.session()
+
+    def check_playlist(self, dirid: int, tid: int):
+        row = self._conn.execute("SELECT tid FROM playlist_catalog WHERE dirid=?", (dirid,)).fetchone()
+        if row and row[0] != tid:
+            raise PlaylistSafetyError("歌单身份已变化，请刷新目录。")
 
     def close(self) -> None:
         self._conn.close()
@@ -183,7 +271,7 @@ class SongCacheDB:
             """,
             rows,
         )
-        self._conn.commit()
+        self._commit()
         return len(rows)
 
     # --- AI / Native structured profiles + embeddings ---
@@ -223,7 +311,7 @@ class SongCacheDB:
             """,
             rows,
         )
-        self._conn.commit()
+        self._commit()
 
     # --- Playlist last-known state (for incremental insert & diffing) ---
 
@@ -248,7 +336,7 @@ class SongCacheDB:
             """,
             (dirid, tid, title, json.dumps([int(x) for x in song_ids]), now),
         )
-        self._conn.commit()
+        self._commit()
 
     def get_playlist_state(self, dirid: int) -> PlaylistStateRecord | None:
         row = self._conn.execute(
@@ -535,7 +623,7 @@ class SongCacheDB:
             """,
             (patched.model_dump_json(), now, int(song_id), provider_key, expected_updated_at),
         )
-        self._conn.commit()
+        self._commit()
         return cur.rowcount == 1
 
     def count_profiles_missing_embedding(self, provider_key: str | None = None) -> int:
@@ -562,7 +650,7 @@ class SongCacheDB:
         """Delete both native signals and AI profiles for one song so it can be re-analyzed."""
         cur1 = self._conn.execute("DELETE FROM songs_native WHERE song_id = ?", (song_id,))
         cur2 = self._conn.execute("DELETE FROM songs_profile WHERE song_id = ?", (song_id,))
-        self._conn.commit()
+        self._commit()
         return (cur1.rowcount + cur2.rowcount) > 0
 
     # --- Instant-load sidebar catalog & playlist track order cache ---
@@ -570,6 +658,9 @@ class SongCacheDB:
     def save_playlist_catalog(self, items: Sequence[tuple[int, ...]]) -> None:
         """Persist `(dirid, tid, title, songnum[, cloud_update_time])` in display order."""
         now = _utc_now_iso()
+        for item in items:
+            for table in ("playlist_last_state", "playlist_tracks_cache"):
+                self._conn.execute(f"DELETE FROM {table} WHERE dirid=? AND tid<>?", (item[0],item[1]))
         self._conn.execute("DELETE FROM playlist_catalog")
         rows = []
         for idx, item in enumerate(items):
@@ -583,7 +674,7 @@ class SongCacheDB:
             """,
             rows,
         )
-        self._conn.commit()
+        self._commit()
 
     def load_playlist_catalog(self) -> list[PlaylistCatalogItem]:
         rows = self._conn.execute(
@@ -612,6 +703,9 @@ class SongCacheDB:
         tracks: Sequence[dict[str, object]],
         cloud_update_time: int = 0,
     ) -> None:
+        if declared_total != len(tracks):
+            raise PlaylistSafetyError("歌单曲目不完整，未缓存。")
+        self.check_playlist(dirid, tid)
         now = _utc_now_iso()
         self._conn.execute(
             """
@@ -637,7 +731,7 @@ class SongCacheDB:
                 int(cloud_update_time),
             ),
         )
-        self._conn.commit()
+        self._commit()
 
     def load_playlist_tracks_cache(self, dirid: int) -> CachedPlaylistTracks | None:
         row = self._conn.execute(
@@ -702,11 +796,11 @@ class SongCacheDB:
                 """,
                 (int(cloud_update_time), now, int(dirid)),
             )
-        self._conn.commit()
+        self._commit()
 
     def invalidate_playlist_tracks_cache(self, dirid: int) -> None:
         self._conn.execute("DELETE FROM playlist_tracks_cache WHERE dirid = ?", (int(dirid),))
-        self._conn.commit()
+        self._commit()
 
     # --- Multi-account playlist isolation (lossless archive & restore per musicid) ---
 
@@ -731,9 +825,16 @@ class SongCacheDB:
             """,
             (str(int(account_id)),),
         )
-        self._conn.commit()
+        self._commit()
 
-    def switch_active_account(
+    def switch_active_account(self, new_account_id: int, *, previous_account_id: int | None = None) -> bool:
+        with self.atomic():
+            changed = self._switch(new_account_id, previous_account_id=previous_account_id)
+            if changed:
+                self.renew_session()
+            return changed
+
+    def _switch(
         self,
         new_account_id: int,
         *,
@@ -750,11 +851,13 @@ class SongCacheDB:
 
         current_id = self.get_active_account_id()
         if current_id is None:
-            if previous_account_id is not None and int(previous_account_id) > 0 and int(previous_account_id) != new_id:
-                current_id = int(previous_account_id)
-            else:
+            # Never attribute unowned legacy playlists to whoever logs in first.
+            if not any(self._conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
+                       for table in ("playlist_catalog", "playlist_tracks_cache", "playlist_last_state")):
                 self.set_active_account_id(new_id)
+                self.renew_session()
                 return False
+            current_id = 0
 
         if current_id == new_id:
             return False
@@ -846,5 +949,5 @@ class SongCacheDB:
             """,
             (str(new_id),),
         )
-        self._conn.commit()
+        self._commit()
         return True

@@ -447,9 +447,19 @@ export async function openCompareModal() {
   }
 }
 
-export function openApplyModal() {
+let confirmedPreview;
+export async function openApplyModal() {
   const p = state.preview;
-  if (!p) return;
+  if (!p || p.dirid !== state.currentDirid || document.getElementById('applyBtn').disabled) return;
+  if (p.pending) {
+    try {
+      const result = await api(`/api/playlists/${p.dirid}/recover`, { method: 'POST' });
+      showToast(result.message, !result.ok);
+      if (result.ok && state.preview === p) await _callbacks.reloadCurrentPlaylist(false);
+    } catch (err) { showToast(err.message, true); }
+    return;
+  }
+  confirmedPreview = p;
   const isDemo = Boolean(state.status && state.status.demo_mode);
   const favNote = p.is_favorites
     ? '<br/>• ♥ 当前目标为系统红心歌单「我喜欢」，写回同样享受全量校验 + 自动快照保护，放心操作。'
@@ -460,6 +470,7 @@ export function openApplyModal() {
   document.getElementById('applySummary').innerHTML = `
     即将把歌单 <strong>「${escapeHtml(p.title)}」</strong>（共 ${p.count} 首）按 <strong>${escapeHtml(p.mode_label)}</strong> 原地同步到 QQ 音乐云端：<br/>
     • 顺滑度变化：<strong>${p.score_before.toFixed(3)} → ${p.score_after.toFixed(3)}</strong>（最弱接缝 <strong>${p.min_seam_before.toFixed(3)} → ${p.min_seam_after.toFixed(3)}</strong>）<br/>
+    • 已锁定 ${Object.keys(p.locked_positions).length} 首，使用这次预览的曲序。<br/>
     • ① 写回前强制实时重拉云端，断言曲目总数与多重集 100% 严格一致；<br/>
     • ② 写回前自动在 <code>snapshots/</code> 落盘完整原顺序 JSON 快照；<br/>
     • ③ 写回后延迟回读云端逐首校验，随时可在右上角「历史快照 / 还原」一键无损恢复。${favNote}${demoNote}
@@ -469,8 +480,9 @@ export function openApplyModal() {
 
 export async function executeApply() {
   const p = state.preview;
-  if (!p) return;
+  if (!p || confirmedPreview !== p || p.dirid !== state.currentDirid) return;
   const btn = document.getElementById('confirmApplyBtn');
+  if (btn.disabled) return;
   btn.disabled = true;
   btn.textContent = '正在备份并同步...';
   try {
@@ -481,10 +493,21 @@ export async function executeApply() {
         ordered_indices: p.ordered_indices,
         score_before: p.score_before,
         score_after: p.score_after,
+        operation_id: p.operation_id,
       }),
     });
     closeModal('applyModal');
     showToast(res.message + (res.snapshot_id ? `（快照：${res.snapshot_id}）` : ''), !res.ok);
+    if (state.preview !== p || p.dirid !== state.currentDirid) return;
+    if (res.replay) {
+      await _callbacks.reloadCurrentPlaylist(false);
+      return;
+    }
+    if (!res.ok) {
+      p.pending = true;
+      document.getElementById('applyBtn').textContent = '只读核验上次操作';
+      return;
+    }
     state.lockedPositions = {};
     delete state.diffsByDirid[p.dirid];
     await _callbacks.refreshPreview();
@@ -511,6 +534,7 @@ export async function openSnapshotsModal() {
   try {
     const data = await api('/api/snapshots');
     const snaps = data.snapshots || [];
+    if (data.damaged_count) showToast("部分历史快照损坏，已跳过。", true);
     if (!snaps.length) {
       body.innerHTML = '<div style="padding:20px;text-align:center;">暂无历史快照记录（同步任意歌单后会自动保存）。</div>';
       return;
@@ -545,13 +569,24 @@ export async function openSnapshotsModal() {
 export async function undoSnapshot(snapshotId) {
   const allowDiffEl = document.getElementById('undoAllowDiffCheck');
   const allowDiff = Boolean(allowDiffEl && allowDiffEl.checked);
-  if (!confirm(`确定要将歌单还原到快照 ${snapshotId} 之前的原始顺序吗？`)) return;
   try {
-    const res = await api(`/api/snapshots/${encodeURIComponent(snapshotId)}/undo`, {
+    const base = '/api/snapshots/' + encodeURIComponent(snapshotId);
+    const preview = await api(base + '/preview', {
+      method: 'POST', body: JSON.stringify({ allow_diff: allowDiff }),
+    });
+    if (!confirm(preview.message + '\n还原顺序为 ' + preview.titles.join(' → ') + '\n确认还原并备份当前顺序吗？')) return;
+    const res = await api(base + '/undo', {
       method: 'POST',
-      body: JSON.stringify({ allow_diff: allowDiff }),
+      body: JSON.stringify({ allow_diff: allowDiff, operation_id: preview.operation_id }),
     });
     showToast(res.message, !res.ok);
+    if (!res.ok) {
+      if (state.preview?.dirid === res.dirid) {
+        state.preview.pending = true;
+        document.getElementById('applyBtn').textContent = '只读核验上次操作';
+      }
+      return;
+    }
     closeModal('snapshotsModal');
     if (state.currentDirid !== null) await _callbacks.reloadCurrentPlaylist(false);
   } catch (err) {

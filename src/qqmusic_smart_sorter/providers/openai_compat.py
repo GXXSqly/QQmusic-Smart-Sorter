@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Sequence
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 
 from .base import FeatureProvider, SongMusicProfile, SongNativeFeatures
 from .native import build_native_profile
@@ -51,6 +51,7 @@ class OpenAICompatibleProvider(FeatureProvider):
         # Local servers (Strata / Ollama) often accept a dummy key when auth is disabled
         self._client = AsyncOpenAI(
             base_url=base_url,
+            http_client=DefaultAsyncHttpxClient(follow_redirects=False),
             api_key=api_key or "local-no-key-required",
         )
 

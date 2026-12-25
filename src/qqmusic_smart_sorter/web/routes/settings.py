@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException
 
 from ...config import AIProviderMode
+from ...providers import format_safe_upstream_error
 from ...services import (
     build_settings_view,
     merge_settings_patch,
@@ -42,6 +43,7 @@ def build_settings_router(state: StudioState) -> APIRouter:
         try:
             new_settings, env_updates = merge_settings_patch(
                 state.settings,
+                include_lyric=req.include_lyric,
                 ai_provider=req.ai_provider,
                 gemini_api_key=req.gemini_api_key,
                 clear_gemini_api_key=req.clear_gemini_api_key,
@@ -59,9 +61,9 @@ def build_settings_router(state: StudioState) -> APIRouter:
             if not state.demo_mode:
                 update_env_file(state.env_path, env_updates)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail="请检查配置值、接口地址和模型设置。") from exc
         except OSError as exc:
-            raise HTTPException(status_code=500, detail=f"写入本地 .env 配置文件失败：{exc}") from exc
+            raise HTTPException(status_code=500, detail="写入本地配置文件失败。") from exc
 
         state.apply_updated_settings(new_settings)
         view = build_settings_view(state.settings, env_path=state.env_path)
@@ -84,6 +86,7 @@ def build_settings_router(state: StudioState) -> APIRouter:
             if req is not None:
                 candidate, _ = merge_settings_patch(
                     state.settings,
+                    include_lyric=req.include_lyric,
                     ai_provider=req.ai_provider,
                     gemini_api_key=req.gemini_api_key,
                     clear_gemini_api_key=req.clear_gemini_api_key,
@@ -120,8 +123,8 @@ def build_settings_router(state: StudioState) -> APIRouter:
                 }
             return await test_ai_provider_connectivity(candidate)
         except ValueError as exc:
-            raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise HTTPException(status_code=400, detail="请检查配置值、接口地址和模型设置。") from exc
         except Exception as exc:
-            raise HTTPException(status_code=502, detail=f"AI 连通性测试失败：{exc}") from exc
+            raise HTTPException(status_code=502, detail=format_safe_upstream_error(exc, action="AI 连通性测试失败")) from exc
 
     return router

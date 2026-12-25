@@ -422,9 +422,11 @@ def test_favorites_dirid_201_supports_guarded_reorder_and_forbids_deletion(tmp_p
         assert pdata["loop_closure"] is True
         assert pdata["loop_seam_after"] is not None
 
+        custom = client.post(f"/api/playlists/{FAVORITES_DIRID}/evaluate_custom",
+                             json={"ordered_indices":[1,2,0]}).json()
         apply_resp = client.post(
             f"/api/playlists/{FAVORITES_DIRID}/apply",
-            json={"mode": "smooth_flow", "ordered_indices": [1, 2, 0], "score_before": 0.5, "score_after": 0.8},
+            json={"operation_id": custom["operation_id"],"mode": "smooth_flow", "ordered_indices": [1, 2, 0], "score_before": 0.5, "score_after": 0.8},
         )
         assert apply_resp.status_code == 200
         body = apply_resp.json()

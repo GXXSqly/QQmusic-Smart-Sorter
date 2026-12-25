@@ -34,6 +34,7 @@ class CompareModesRequest(BaseModel):
 
 
 class ApplySortRequest(BaseModel):
+    operation_id: str = ""
     mode: SortMode = SortMode.SMOOTH_FLOW
     ordered_indices: list[int]
     score_before: float = 0.0
@@ -41,6 +42,7 @@ class ApplySortRequest(BaseModel):
 
 
 class UndoSnapshotRequest(BaseModel):
+    operation_id: str = ""
     allow_diff: bool = False
 
 
@@ -71,6 +73,7 @@ class SortProofRequest(BaseModel):
 
 
 class UpdateSettingsRequest(BaseModel):
+    include_lyric: bool | None = None
     ai_provider: AIProviderMode | None = None
     gemini_api_key: str | None = None
     clear_gemini_api_key: bool = False

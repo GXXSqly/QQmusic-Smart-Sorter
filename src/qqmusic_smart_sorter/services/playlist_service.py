@@ -3,41 +3,38 @@
 Centralizes:
 - Native & AI feature enrichment with SQLite caching and degraded-fetch protection
 - `(songnum, update_time)` fingerprint-skip cloud diff patrol
-- Guarded in-place cloud reorder (`SeqSonglist`) with 4 safety locks & timestamp latching
-- Guarded snapshot undo (exact + `--allow-diff`) with timestamp latching
+- Sync and undo confirmations are handled by services.writeback.
 - Incremental backfill of legacy AI profiles missing `detected_version`
 """
 
 from __future__ import annotations
 
-import asyncio
-import logging
 from collections.abc import Callable, Sequence
-from pathlib import Path
 
 from qqmusic_api.models.base import Song
 
 from ..config import AIProviderMode, Settings
 from ..providers import FeatureProvider, SongMusicProfile, SongNativeFeatures, create_provider
 from ..qqmusic import (
-    PlaylistSafetyError,
     SafeQQMusicClient,
     detect_song_version,
 )
-from ..storage import PlaylistCatalogItem, PlaylistSnapshot, SnapshotManager, SnapshotSongEntry, SongCacheDB
+from ..qqmusic.client import validate_complete
+from ..storage import SongCacheDB
 from .models import (
-    ApplySortOutcome,
     DiffPatrolResult,
     EmbeddingBackfillOutcome,
     PlaylistDiffItem,
     TrackMeta,
-    UndoSnapshotOutcome,
     VersionBackfillOutcome,
 )
 
-logger = logging.getLogger(__name__)
-
 ProgressCallback = Callable[[str, int, int, str], None]
+
+
+def provider_inputs(songs: Sequence[SongNativeFeatures], include_lyric: bool) -> list[SongNativeFeatures]:
+    return [s.model_copy(update={"lyric_snippet": s.lyric_snippet if include_lyric else "",
+                                 "fetch_errors": []}) for s in songs]
 
 
 async def enrich_playlist_tracks(
@@ -47,6 +44,7 @@ async def enrich_playlist_tracks(
     db: SongCacheDB,
     provider: FeatureProvider,
     fetch_native_fn: Callable[[Song], object],
+    include_lyric: bool = True,
     refresh_native: bool = False,
     refresh_ai: bool = False,
     on_progress: ProgressCallback | None = None,
@@ -69,6 +67,7 @@ async def enrich_playlist_tracks(
     degraded_count = 0
 
     if missing_native_songs:
+        preserved = db.get_native_map(song_ids) if refresh_native and not include_lyric else {}
         batch: list[SongNativeFeatures] = []
         total_missing = len(missing_native_songs)
         for idx, s in enumerate(missing_native_songs, start=1):
@@ -79,6 +78,9 @@ async def enrich_playlist_tracks(
             if feat.fetch_degraded:
                 degraded_count += 1
             else:
+                if s.id in preserved:
+                    feat = feat.model_copy(update={"lyric_snippet": preserved[s.id].lyric_snippet})
+                    native_map[s.id] = feat
                 batch.append(feat)
             if len(batch) >= 5:
                 db.upsert_native(batch)
@@ -117,7 +119,7 @@ async def enrich_playlist_tracks(
                 len(missing_ai),
                 f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
             )
-        new_profiles = await provider.enrich_profiles(missing_ai)
+        new_profiles = await provider.enrich_profiles(provider_inputs(missing_ai, include_lyric))
         cacheable_profiles = [
             p for p in new_profiles if not native_map[p.song_id].fetch_degraded
         ]
@@ -129,34 +131,11 @@ async def enrich_playlist_tracks(
     return ordered_natives, ordered_profiles, native_hits, ai_hits, degraded_count
 
 
-async def latch_cloud_update_time(
-    client: SafeQQMusicClient,
-    db: SongCacheDB,
-    dirid: int,
-    *,
-    fallback: int = 0,
-) -> tuple[int, list[PlaylistCatalogItem]]:
-    """Refresh cloud catalog once after a write-back to latch the exact post-write `update_time`."""
-    try:
-        playlists = await client.list_created_playlists()
-        valid_pls = [p for p in playlists if not p.invalid]
-        db.save_playlist_catalog(
-            [(p.dirid, p.id, p.title, p.songnum, p.update_time) for p in valid_pls]
-        )
-        saved_cat = db.load_playlist_catalog()
-        for item in saved_cat:
-            if item.dirid == dirid and item.cloud_update_time > 0:
-                return item.cloud_update_time, saved_cat
-        return fallback, saved_cat
-    except Exception as exc:
-        logger.warning("Failed to latch post-write cloud_update_time for dirid=%s: %s", dirid, exc)
-        return fallback, db.load_playlist_catalog()
-
-
 async def patrol_playlists_diff(
     client: SafeQQMusicClient,
     db: SongCacheDB,
     *,
+    session: tuple[int,int] | None = None,
     active_dirid: int | None = None,
     loaded_song_ids_by_dirid: dict[int, list[int]] | None = None,
 ) -> DiffPatrolResult:
@@ -164,6 +143,8 @@ async def patrol_playlists_diff(
 
     Used by BOTH Web `/api/diff` and CLI `qmss diff`.
     """
+    session = session or db.session()
+    db.check_session(session)
     tracked_map = db.list_playlist_states()
     cached_tracks_map = db.load_all_playlist_tracks_cache()
     loaded_ids = loaded_song_ids_by_dirid or {}
@@ -196,6 +177,8 @@ async def patrol_playlists_diff(
         cached = cached_tracks_map.get(dirid)
         fingerprint_unchanged = (
             cached is not None
+            and cached.tid == pl.id
+            and cached.declared_total == len(cached.tracks)
             and cached.cloud_update_time > 0
             and pl.update_time > 0
             and cached.cloud_update_time == pl.update_time
@@ -211,6 +194,7 @@ async def patrol_playlists_diff(
                 songlist_id=pl.id,
                 dirid=pl.dirid,
             )
+            validate_complete(detail_resp.total, current_songs)
             fetched_changed += 1
             track_metas = [TrackMeta.from_song(s) for s in current_songs]
             fresh_tracks_by_dirid[dirid] = (
@@ -233,7 +217,7 @@ async def patrol_playlists_diff(
                     active_changed = True
 
         saved = tracked_map.get(dirid)
-        if saved is not None:
+        if saved is not None and saved.tid == pl.id:
             old_set = set(saved.song_ids)
             cur_set = set(cur_ids)
             added = [cur_names.get(sid, "") for sid in cur_ids if sid not in old_set]
@@ -251,40 +235,41 @@ async def patrol_playlists_diff(
                 )
             )
 
-    db.save_playlist_catalog(
-        [(pl.dirid, pl.id, pl.title, pl.songnum, pl.update_time) for pl in valid]
-    )
-    saved_catalog = db.load_playlist_catalog()
-
-    changed_dirids: set[int] = set()
-    for dirid, (tid, title, declared_total, cloud_ut, track_metas) in fresh_tracks_by_dirid.items():
-        db.save_playlist_tracks_cache(
-            dirid=dirid,
-            tid=tid,
-            title=title,
-            declared_total=declared_total,
-            tracks=[t.to_dict() for t in track_metas],
-            cloud_update_time=cloud_ut,
+    with db.atomic(session):
+        db.save_playlist_catalog(
+            [(pl.dirid, pl.id, pl.title, pl.songnum, pl.update_time) for pl in valid]
         )
-        if dirid in loaded_ids and loaded_ids[dirid] != [t.song_id for t in track_metas]:
-            changed_dirids.add(dirid)
+        saved_catalog = db.load_playlist_catalog()
 
-    invalidated_dirids: set[int] = set()
-    for pl in valid:
-        if pl.dirid in fresh_tracks_by_dirid:
-            continue
-        cached_pl = cached_tracks_map.get(pl.dirid)
-        if cached_pl is None:
-            continue
-        songnum_drifted = len(cached_pl.tracks) != pl.songnum
-        time_drifted = (
-            cached_pl.cloud_update_time > 0
-            and pl.update_time > 0
-            and cached_pl.cloud_update_time != pl.update_time
-        )
-        if songnum_drifted or time_drifted:
-            db.invalidate_playlist_tracks_cache(pl.dirid)
-            invalidated_dirids.add(pl.dirid)
+        changed_dirids: set[int] = set()
+        for dirid, (tid, title, declared_total, cloud_ut, track_metas) in fresh_tracks_by_dirid.items():
+            db.save_playlist_tracks_cache(
+                dirid=dirid,
+                tid=tid,
+                title=title,
+                declared_total=declared_total,
+                tracks=[t.to_dict() for t in track_metas],
+                cloud_update_time=cloud_ut,
+            )
+            if dirid in loaded_ids and loaded_ids[dirid] != [t.song_id for t in track_metas]:
+                changed_dirids.add(dirid)
+
+        invalidated_dirids: set[int] = set()
+        for pl in valid:
+            if pl.dirid in fresh_tracks_by_dirid:
+                continue
+            cached_pl = cached_tracks_map.get(pl.dirid)
+            if cached_pl is None:
+                continue
+            songnum_drifted = len(cached_pl.tracks) != pl.songnum
+            time_drifted = (
+                cached_pl.cloud_update_time > 0
+                and pl.update_time > 0
+                and cached_pl.cloud_update_time != pl.update_time
+            )
+            if songnum_drifted or time_drifted:
+                db.invalidate_playlist_tracks_cache(pl.dirid)
+                invalidated_dirids.add(pl.dirid)
 
     return DiffPatrolResult(
         saved_catalog=saved_catalog,
@@ -294,277 +279,6 @@ async def patrol_playlists_diff(
         fetched_count=fetched_changed,
         skipped_count=skipped_unchanged,
         active_changed=active_changed,
-    )
-
-
-async def apply_playlist_order_safe(
-    *,
-    client: SafeQQMusicClient,
-    db: SongCacheDB,
-    snapshot_dir: Path,
-    dirid: int,
-    tid: int,
-    title: str,
-    mode_value: str,
-    provider_key: str,
-    target_tracks: Sequence[TrackMeta],
-    score_before: float,
-    score_after: float,
-    known_cloud_update_time: int = 0,
-) -> ApplySortOutcome:
-    """Execute 4-lock guarded in-place cloud sync and latch updated `cloud_update_time`."""
-    target_pairs = [(t.song_id, t.song_type) for t in target_tracks]
-
-    detail_resp, live_songs = await client.get_playlist_all_songs(songlist_id=tid, dirid=dirid)
-    if len(live_songs) != detail_resp.total:
-        raise PlaylistSafetyError(
-            f"歌单总数校验未通过（宣称 {detail_resp.total}，实读 {len(live_songs)}），已中止写回。"
-        )
-
-    live_pairs = [(s.id, s.type) for s in live_songs]
-    if sorted(live_pairs) != sorted(target_pairs):
-        raise PlaylistSafetyError(
-            "云端歌单曲目在预览后发生了增删变化，请先重新同步云端曲目后再执行写回。"
-        )
-
-    if live_pairs == target_pairs:
-        live_ids = [s.id for s in live_songs]
-        live_metas = [TrackMeta.from_song(s) for s in live_songs]
-        latched_ut = known_cloud_update_time
-        saved_cat: list[PlaylistCatalogItem] = []
-        if latched_ut <= 0:
-            prev_cache = db.load_playlist_tracks_cache(dirid)
-            if prev_cache is not None and prev_cache.cloud_update_time > 0:
-                latched_ut = prev_cache.cloud_update_time
-        if latched_ut <= 0:
-            latched_ut, saved_cat = await latch_cloud_update_time(client, db, dirid, fallback=0)
-        db.save_playlist_state(dirid=dirid, tid=tid, title=title, song_ids=live_ids)
-        db.save_playlist_tracks_cache(
-            dirid=dirid,
-            tid=tid,
-            title=title,
-            declared_total=detail_resp.total,
-            tracks=[t.to_dict() for t in live_metas],
-            cloud_update_time=latched_ut,
-        )
-        return ApplySortOutcome(
-            ok=True,
-            changed=False,
-            message="云端顺序已与目标完全一致，已更新本地基线（新歌标识已归档）。",
-            verified_count=len(live_ids),
-            total=len(live_ids),
-            cloud_update_time=latched_ut,
-            verified_tracks=live_metas,
-            saved_catalog=saved_cat,
-        )
-
-    snap_mgr = SnapshotManager(snapshot_dir)
-    snapshot, snap_path = snap_mgr.create_snapshot(
-        dirid=dirid,
-        tid=tid,
-        playlist_title=title,
-        mode=mode_value,
-        provider_key=provider_key,
-        before_songs=[
-            SnapshotSongEntry(
-                song_id=s.id,
-                song_type=s.type,
-                song_mid=s.mid,
-                title=s.name,
-                singers=[sg.name for sg in s.singer if sg.name],
-            )
-            for s in live_songs
-        ],
-        after_songs=[
-            SnapshotSongEntry(
-                song_id=t.song_id,
-                song_type=t.song_type,
-                song_mid=t.song_mid,
-                title=t.title,
-                singers=list(t.singers),
-            )
-            for t in target_tracks
-        ],
-        score_before=score_before,
-        score_after=score_after,
-    )
-
-    ok = await client.reorder_songs_safe(
-        dirid=dirid,
-        tid=tid,
-        current_songs=live_pairs,
-        target_songs=target_pairs,
-    )
-    if not ok:
-        raise RuntimeError(
-            f"QQ 音乐 SeqSonglist 接口返回失败（快照已保留：{snapshot.snapshot_id}）。"
-        )
-
-    await asyncio.sleep(1.5)
-    verified_detail, verified_songs = await client.get_playlist_all_songs(
-        songlist_id=tid,
-        dirid=dirid,
-    )
-    verified_ids = [s.id for s in verified_songs]
-    expected_ids = [t.song_id for t in target_tracks]
-    verified = verified_ids == expected_ids
-
-    latched_ut = 0
-    saved_cat = []
-    verified_metas = [TrackMeta.from_song(s) for s in verified_songs]
-    if verified:
-        latched_ut, saved_cat = await latch_cloud_update_time(client, db, dirid, fallback=0)
-        db.save_playlist_state(dirid=dirid, tid=tid, title=title, song_ids=verified_ids)
-        db.save_playlist_tracks_cache(
-            dirid=dirid,
-            tid=tid,
-            title=title,
-            declared_total=verified_detail.total,
-            tracks=[t.to_dict() for t in verified_metas],
-            cloud_update_time=latched_ut,
-        )
-
-    return ApplySortOutcome(
-        ok=verified,
-        changed=True,
-        snapshot_id=snapshot.snapshot_id,
-        snapshot_path=str(snap_path),
-        verified_count=len(verified_ids),
-        total=len(expected_ids),
-        cloud_update_time=latched_ut,
-        verified_tracks=verified_metas,
-        saved_catalog=saved_cat,
-        message=(
-            f"已同步至 QQ 音乐云端并回读验证一致（{len(verified_ids)}/{len(expected_ids)}）！"
-            if verified
-            else "写回已提交，但回读顺序存在差异，请检查或使用快照还原。"
-        ),
-    )
-
-
-def compute_undo_restore_pairs(
-    current_songs: Sequence[Song],
-    snapshot: PlaylistSnapshot,
-    *,
-    allow_diff: bool,
-) -> tuple[list[tuple[int, int]], str]:
-    """Compute exact target `(song_id, song_type)` sequence to restore a snapshot."""
-    current_pairs = [(s.id, s.type) for s in current_songs]
-    snap_pairs = [e.as_pair() for e in snapshot.before_songs]
-
-    if sorted(current_pairs) == sorted(snap_pairs):
-        return snap_pairs, "云端曲目集合与快照 100% 一致，可无损恢复原顺序。"
-
-    snap_id_set = {e.song_id for e in snapshot.before_songs}
-    cur_id_set = {s.id for s in current_songs}
-    added_cnt = len(cur_id_set - snap_id_set)
-    removed_cnt = len(snap_id_set - cur_id_set)
-    if not allow_diff:
-        raise PlaylistSafetyError(
-            f"自快照创建以来，歌单曲目已发生增删（新增 {added_cnt} 首、移除 {removed_cnt} 首）。"
-            "若确认保留新增曲目在顶部并恢复其余曲目顺序，请启用允许差异还原（`--allow-diff`）。"
-        )
-
-    cur_by_id: dict[int, list[Song]] = {}
-    for s in current_songs:
-        cur_by_id.setdefault(s.id, []).append(s)
-
-    used: dict[int, int] = {}
-    surviving: list[tuple[int, int]] = []
-    for entry in snapshot.before_songs:
-        matches = cur_by_id.get(entry.song_id, [])
-        u = used.get(entry.song_id, 0)
-        if u < len(matches):
-            surviving.append((matches[u].id, matches[u].type))
-            used[entry.song_id] = u + 1
-
-    added: list[tuple[int, int]] = []
-    for s in current_songs:
-        u = used.get(s.id, 0)
-        if u > 0:
-            used[s.id] = u - 1
-        else:
-            added.append((s.id, s.type))
-
-    restore_pairs = added + surviving
-    diff_note = (
-        f"已启用差异还原：保留 {len(added)} 首新增曲目在顶部，"
-        f"按快照恢复其余 {len(surviving)} 首曲目顺序。"
-    )
-    return restore_pairs, diff_note
-
-
-async def undo_snapshot_safe(
-    *,
-    client: SafeQQMusicClient,
-    db: SongCacheDB,
-    snapshot: PlaylistSnapshot,
-    allow_diff: bool = False,
-) -> UndoSnapshotOutcome:
-    """Restore a playlist from `snapshot` with verification and `cloud_update_time` latching."""
-    _, current_songs = await client.get_playlist_all_songs(
-        songlist_id=snapshot.tid,
-        dirid=snapshot.dirid,
-    )
-    current_pairs = [(s.id, s.type) for s in current_songs]
-    restore_pairs, diff_note = compute_undo_restore_pairs(
-        current_songs,
-        snapshot,
-        allow_diff=allow_diff,
-    )
-
-    ok = await client.reorder_songs_safe(
-        dirid=snapshot.dirid,
-        tid=snapshot.tid,
-        current_songs=current_pairs,
-        target_songs=restore_pairs,
-    )
-    if not ok:
-        raise RuntimeError("SeqSonglist 还原返回失败。")
-
-    await asyncio.sleep(1.5)
-    verified_detail, verified_songs = await client.get_playlist_all_songs(
-        songlist_id=snapshot.tid,
-        dirid=snapshot.dirid,
-    )
-    actual_ids = [s.id for s in verified_songs]
-    matched = actual_ids == [p[0] for p in restore_pairs]
-
-    latched_ut = 0
-    saved_cat: list[PlaylistCatalogItem] = []
-    if matched:
-        latched_ut, saved_cat = await latch_cloud_update_time(
-            client, db, snapshot.dirid, fallback=0
-        )
-        verified_metas = [TrackMeta.from_song(s) for s in verified_songs]
-        db.save_playlist_state(
-            dirid=snapshot.dirid,
-            tid=snapshot.tid,
-            title=snapshot.playlist_title,
-            song_ids=actual_ids,
-        )
-        db.save_playlist_tracks_cache(
-            dirid=snapshot.dirid,
-            tid=snapshot.tid,
-            title=snapshot.playlist_title,
-            declared_total=verified_detail.total,
-            tracks=[t.to_dict() for t in verified_metas],
-            cloud_update_time=latched_ut,
-        )
-
-    return UndoSnapshotOutcome(
-        ok=matched,
-        snapshot_id=snapshot.snapshot_id,
-        dirid=snapshot.dirid,
-        playlist_title=snapshot.playlist_title,
-        diff_note=diff_note,
-        cloud_update_time=latched_ut,
-        saved_catalog=saved_cat,
-        message=(
-            f"已将歌单「{snapshot.playlist_title}」还原至快照顺序并回读一致！"
-            if matched
-            else "回滚完成但云端回读不完全一致，请在 App 内核对。"
-        ),
     )
 
 
@@ -632,7 +346,7 @@ async def refresh_missing_version_profiles(
                 total,
                 f"正在由 AI 识别第 {start + 1}~{end} / {total} 首曲目的精细版本（每批自动存盘）...",
             )
-        refreshed_chunk = await ai_provider.enrich_profiles(chunk)
+        refreshed_chunk = await ai_provider.enrich_profiles(provider_inputs(chunk, settings.include_lyric))
         db.upsert_profiles(refreshed_chunk, provider_key)
 
         for prof in refreshed_chunk:

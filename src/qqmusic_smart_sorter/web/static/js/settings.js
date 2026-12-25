@@ -41,6 +41,7 @@ function collectSettingsDraft() {
   const provider = document.getElementById('setAiProvider').value;
   const payload = {
     ai_provider: provider,
+    include_lyric: document.getElementById('setIncludeLyric').checked,
     gemini_model: (document.getElementById('setGeminiModel').value || '').trim() || undefined,
     gemini_embedding_model: (document.getElementById('setGeminiEmbedding').value || '').trim() || undefined,
     gemini_thinking_level: document.getElementById('setThinkingLevel').value,
@@ -70,6 +71,7 @@ export async function openSettingsModal() {
   try {
     const s = await api('/api/settings');
     _loadedSettings = s;
+    document.getElementById('setIncludeLyric').checked = s.include_lyric !== false;
     document.getElementById('setAiProvider').value = s.ai_provider || 'gemini_ai_studio';
     document.getElementById('setGeminiModel').value = s.gemini_model || 'gemini-4-neon';
     document.getElementById('setGeminiEmbedding').value = s.gemini_embedding_model || 'gemini-embedding-2';
@@ -89,13 +91,19 @@ export async function openSettingsModal() {
     document.getElementById('setGcpProject').value = s.google_cloud_project || '';
     document.getElementById('setGcpLocation').value = s.google_cloud_location || 'us-central1';
 
-    document.getElementById('setOpenaiBaseUrl').value = s.openai_base_url || '';
+    const address = document.getElementById('setOpenaiBaseUrl');
+    address.value = s.openai_base_url || '';
+    address.oninput = () => {
+      const field = document.getElementById('setOpenaiKey');
+      field.value = '';
+      field.placeholder = '地址变更后请重新填写，本地免密服务可留空';
+    };
     document.getElementById('setOpenaiModel').value = s.openai_model || '';
     document.getElementById('setOpenaiEmbedding').value = s.openai_embedding_model || '';
     const oaKeyInput = document.getElementById('setOpenaiKey');
     oaKeyInput.value = '';
     oaKeyInput.placeholder = s.has_openai_api_key
-      ? `已保存：${s.openai_api_key_masked}（留空保持不变）`
+      ? `已保存：${s.openai_api_key_masked}（地址不变时留空保留）`
       : '可选（Ollama / 本地模型可留空，云端接口填入 API Key）';
     document.getElementById('setClearOpenaiKey').checked = false;
     document.getElementById('setClearOpenaiWrap').style.display = s.has_openai_api_key ? 'inline-flex' : 'none';

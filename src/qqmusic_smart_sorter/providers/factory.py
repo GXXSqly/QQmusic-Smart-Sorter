@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from ..config import AIProviderMode, Settings
+from ..config import AIProviderMode, Settings, endpoint_identity
 from .base import FeatureProvider
 from .native import NativeOnlyProvider
 
@@ -36,7 +36,8 @@ def create_provider(
 
         return OpenAICompatibleProvider(
             base_url=settings.openai_base_url or "",
-            api_key=settings.openai_api_key,
+            api_key=(settings.openai_api_key if settings.openai_key_endpoint ==
+                     endpoint_identity(settings.openai_base_url) else None),
             model=settings.openai_model or "",
             embedding_model=settings.openai_embedding_model,
         )

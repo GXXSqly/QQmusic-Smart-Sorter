@@ -2,26 +2,27 @@
 
 from __future__ import annotations
 
+from secrets import randbelow
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
 
 from ...config import SortMode
-from ...qqmusic import PlaylistSafetyError
 from ...services import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
-    apply_playlist_order_safe,
     build_sort_proof_report,
     get_or_compute_sort,
 )
+from ...services.writeback import execute, identities
 from ...sorting import (
     SortResult,
     compute_fusion_similarity_matrix,
     default_loop_closure_for_mode,
     evaluate_order_smoothness,
 )
-from ...storage import SnapshotManager, SnapshotSongEntry, SongCacheDB
+from ...storage import SongCacheDB
+from ...storage.operations import Journal
 from ..schemas import (
     ApplySortRequest,
     CompareModesRequest,
@@ -29,7 +30,7 @@ from ..schemas import (
     PreviewSortRequest,
     SortProofRequest,
 )
-from ..serializers import serialize_preview
+from ..serializers import confirmable_preview
 from ..state import StudioState
 
 
@@ -39,9 +40,12 @@ def build_sort_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/playlists/{dirid}/preview")
     async def preview_sort(dirid: int, req: PreviewSortRequest) -> dict[str, Any]:
+        session = state.begin_session()
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
+        if req.mode == SortMode.SMART_SHUFFLE and req.shuffle_seed is None:
+            req.shuffle_seed = randbelow(2**31)
         try:
             res = get_or_compute_sort(
                 ctx,
@@ -53,12 +57,13 @@ def build_sort_router(state: StudioState) -> APIRouter:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return serialize_preview(ctx, res, load_source="memory")
+        return confirmable_preview(state, session, ctx, res, load_source="memory", params=req.model_dump(mode="json"))
 
     @router.post("/api/playlists/{dirid}/evaluate_custom")
     async def evaluate_custom_order(
         dirid: int, req: EvaluateCustomOrderRequest
     ) -> dict[str, Any]:
+        session = state.begin_session()
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
@@ -97,6 +102,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
             for k, v in req.locked_positions.items()
             if 0 <= int(k) < n and 0 <= int(v) < n
         }
+        if len(cleaned_locks) != len(req.locked_positions):
+            raise HTTPException(400, "锁定位置超出歌单范围。")
         res = SortResult(
             mode=req.base_mode,
             ordered_indices=custom_order,
@@ -113,13 +120,14 @@ def build_sort_router(state: StudioState) -> APIRouter:
             inserted_indices=inserted_indices,
             locked_positions=cleaned_locks,
         )
-        payload = serialize_preview(ctx, res, load_source="memory")
+        payload = confirmable_preview(state, session, ctx, res, load_source="memory", params=req.model_dump(mode="json"))
         payload["is_custom_order"] = True
         payload["mode_label"] = f"{MODE_LABELS.get(req.base_mode, req.base_mode.value)}（已手动微调）"
         return payload
 
     @router.post("/api/playlists/{dirid}/proof")
     async def sort_proof(dirid: int, req: SortProofRequest) -> dict[str, Any]:
+        state.begin_session()
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
@@ -169,6 +177,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/playlists/{dirid}/compare")
     async def compare_modes(dirid: int, req: CompareModesRequest) -> dict[str, Any]:
+        state.begin_session()
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先加载目标歌单。")
@@ -210,148 +219,53 @@ def build_sort_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/playlists/{dirid}/apply")
     async def apply_sort(dirid: int, req: ApplySortRequest) -> dict[str, Any]:
-        ctx = state.loaded.get(dirid)
-        if ctx is None:
-            raise HTTPException(status_code=404, detail="请先加载并预览歌单后再执行同步。")
-
-        n = len(ctx.tracks)
-        if len(req.ordered_indices) != n or sorted(req.ordered_indices) != list(range(n)):
-            raise HTTPException(status_code=400, detail="提交的曲目索引不是合法全排列，已拒绝写回。")
-
-        reordered_tracks = [ctx.tracks[i] for i in req.ordered_indices]
-        if state.demo_mode:
-            if req.ordered_indices == list(range(n)):
-                return {
-                    "ok": True,
-                    "changed": False,
-                    "cloud_update_time": 0,
-                    "message": "（沙盒演练）当前曲序与目标顺序完全一致，无需重复写回。",
-                }
-            snap_mgr = SnapshotManager(state.settings.snapshot_dir)
-            before_entries = [
-                SnapshotSongEntry(
-                    song_id=t.song_id,
-                    song_type=t.song_type,
-                    song_mid=t.song_mid,
-                    title=t.title,
-                    singers=list(t.singers),
-                )
-                for t in ctx.tracks
-            ]
-            after_entries = [
-                SnapshotSongEntry(
-                    song_id=t.song_id,
-                    song_type=t.song_type,
-                    song_mid=t.song_mid,
-                    title=t.title,
-                    singers=list(t.singers),
-                )
-                for t in reordered_tracks
-            ]
-            snap, _ = snap_mgr.create_snapshot(
-                dirid=ctx.dirid,
-                tid=ctx.tid,
-                playlist_title=ctx.title,
-                mode=req.mode.value,
-                provider_key=ctx.provider_key,
-                before_songs=before_entries,
-                after_songs=after_entries,
-                score_before=req.score_before,
-                score_after=req.score_after,
-            )
-            with SongCacheDB(db_path) as db:
-                db.save_playlist_tracks_cache(
-                    dirid=ctx.dirid,
-                    tid=ctx.tid,
-                    title=ctx.title,
-                    declared_total=n,
-                    tracks=[t.to_dict() for t in reordered_tracks],
-                    cloud_update_time=0,
-                )
-                db.save_playlist_state(
-                    dirid=ctx.dirid,
-                    tid=ctx.tid,
-                    title=ctx.title,
-                    song_ids=[t.song_id for t in reordered_tracks],
-                )
-            ctx.tracks = list(reordered_tracks)
-            ctx.natives = [ctx.natives[i] for i in req.ordered_indices]
-            ctx.profiles = [ctx.profiles[i] for i in req.ordered_indices]
-            ctx.sim = compute_fusion_similarity_matrix(ctx.natives, ctx.profiles)
-            ctx.anchor_song_ids = [t.song_id for t in ctx.tracks]
-            ctx.added_since_baseline = 0
-            ctx.removed_since_baseline = 0
-            ctx.sort_cache.clear()
-            return {
-                "ok": True,
-                "changed": True,
-                "cloud_update_time": 0,
-                "snapshot_id": snap.snapshot_id,
-                "verified_count": n,
-                "total": n,
-                "message": "（沙盒演练）已通过 4 道安全锁模拟写回并自动生成快照！可点右上角「历史快照 / 还原」体验一键无损恢复。",
-            }
-
-        known_ut = 0
-        cat_item = state.catalog_by_dirid.get(ctx.dirid)
-        if cat_item is not None and cat_item.cloud_update_time > 0:
-            known_ut = cat_item.cloud_update_time
-
+        session = state.begin_session(require_login=True)
         async with state.io_lock:
-            client = await state.ensure_healthy_client_for_write()
-            try:
-                with SongCacheDB(db_path) as db:
-                    outcome = await apply_playlist_order_safe(
-                        client=client,
-                        db=db,
-                        snapshot_dir=state.settings.snapshot_dir,
-                        dirid=ctx.dirid,
-                        tid=ctx.tid,
-                        title=ctx.title,
-                        mode_value=req.mode.value,
-                        provider_key=ctx.provider_key,
-                        target_tracks=reordered_tracks,
-                        score_before=req.score_before,
-                        score_after=req.score_after,
-                        known_cloud_update_time=known_ut,
-                    )
-            except PlaylistSafetyError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except RuntimeError as exc:
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
-            except Exception as exc:
-                raise HTTPException(status_code=502, detail=f"QQ 音乐云端写回失败（已中止且未损坏歌单）：{exc}") from exc
+            with SongCacheDB(db_path) as db:
+                journal = Journal(db, session)
+                ctx = state.loaded.get(dirid)
+                if ctx and sorted(req.ordered_indices) != list(range(len(ctx.tracks))):
+                    raise HTTPException(400, "目标不是合法全排列。")
+                op = journal.get(req.operation_id)
+                if (op.dirid != dirid or op.plan["undo"] or op.plan["mode"] != req.mode.value
+                        or op.plan["order"] != req.ordered_indices):
+                    raise HTTPException(409, "确认目标不一致，请重新预览。")
+                if op.status == "preview" and (ctx is None or ctx.operation_id != op.key
+                        or ctx.tid != op.tid or identities(ctx.tracks) != op.plan["source"]):
+                    raise HTTPException(409, "预览已过期，请重新加载。")
+                client = None if state.demo_mode else await state.ensure_healthy_client_for_write()
+                result, live = await execute(client, journal, state.settings.snapshot_dir, op)
+                if live is not None:
+                    state.catalog_by_dirid = {p.dirid:p for p in db.load_playlist_catalog()}
+                    if ctx is not None and ctx.operation_id == op.key and state.loaded.get(dirid) is ctx:
+                        order = op.plan["order"]
+                        ctx.tracks = live
+                        ctx.natives = [ctx.natives[i] for i in order]
+                        ctx.profiles = [ctx.profiles[i] for i in order]
+                        ctx.sim = compute_fusion_similarity_matrix(ctx.natives, ctx.profiles)
+                        ctx.anchor_song_ids = [t.song_id for t in live]
+                        ctx.added_since_baseline = ctx.removed_since_baseline = 0
+                        ctx.sort_cache.clear()
+                        ctx.operation_id = ""
+                    else:
+                        state.loaded.pop(dirid, None)
+                return result
 
-        if outcome.saved_catalog:
-            state.catalog_by_dirid = {pl.dirid: pl for pl in outcome.saved_catalog}
-
-        if outcome.ok:
-            if outcome.changed:
-                ctx.tracks = list(outcome.verified_tracks)
-                ctx.natives = [ctx.natives[i] for i in req.ordered_indices]
-                ctx.profiles = [ctx.profiles[i] for i in req.ordered_indices]
-                ctx.sim = compute_fusion_similarity_matrix(ctx.natives, ctx.profiles)
-            else:
-                ctx.tracks = list(outcome.verified_tracks)
-            ctx.anchor_song_ids = [t.song_id for t in ctx.tracks]
-            ctx.added_since_baseline = 0
-            ctx.removed_since_baseline = 0
-            ctx.sort_cache.clear()
-
-        payload: dict[str, Any] = {
-            "ok": outcome.ok,
-            "changed": outcome.changed,
-            "cloud_update_time": outcome.cloud_update_time,
-            "message": outcome.message,
-        }
-        if outcome.changed:
-            payload.update(
-                {
-                    "snapshot_id": outcome.snapshot_id,
-                    "verified_count": outcome.verified_count,
-                    "total": outcome.total,
-                }
-            )
-        return payload
+    @router.post("/api/playlists/{dirid}/recover")
+    async def recover(dirid: int):
+        session = state.begin_session(require_login=True)
+        async with state.io_lock:
+            with SongCacheDB(db_path) as db:
+                journal = Journal(db, session)
+                key = journal.pending(dirid)
+                if not key:
+                    raise HTTPException(409, "没有待核验操作，请重新加载。")
+                client = None if state.demo_mode else await state.get_client()
+                result, live = await execute(client, journal, state.settings.snapshot_dir,
+                                              journal.get(key), recover=True)
+                if live is not None:
+                    state.loaded.pop(dirid, None)
+                    state.catalog_by_dirid.clear()
+                return result
 
     return router

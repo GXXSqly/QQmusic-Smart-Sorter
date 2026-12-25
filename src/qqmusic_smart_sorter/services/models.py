@@ -111,6 +111,7 @@ class LoadedPlaylistContext:
     removed_since_baseline: int = 0
     cached_at: str = ""
     degraded_native_count: int = 0
+    operation_id: str = ""
     sort_cache: dict[tuple[Any, ...], SortResult] = field(default_factory=dict)
 
 

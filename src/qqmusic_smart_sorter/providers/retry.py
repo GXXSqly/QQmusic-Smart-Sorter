@@ -57,12 +57,6 @@ def format_safe_upstream_error(
         return f"{action}：请求超时，请检查网络连接或代理设置。"
     if isinstance(exc, ConnectionError):
         return f"{action}：网络连接失败，请检查网络或端点地址。"
-    # For local validation / contract RuntimeErrors without HTTP bodies, still redact aggressively
-    if isinstance(exc, (ValueError, RuntimeError)):
-        safe_msg = redact_secret_text(str(exc), extra_secrets=extra_secrets)
-        if len(safe_msg) > 180:
-            safe_msg = safe_msg[:180] + "..."
-        return f"{action}：{safe_msg}" if safe_msg else f"{action}（{exc_name}）。"
     return f"{action}（{exc_name}），详细排查请检查 API 配置与网络连接。"
 
 _RETRYABLE_STATUS_CODES = {408, 429, 500, 502, 503, 504}
@@ -162,7 +156,7 @@ async def async_retry_with_backoff(
                 "%s failed with transient error (%s: %s); retrying (%d/%d) in %.2fs",
                 op_name,
                 type(exc).__name__,
-                redact_secret_text(str(exc)),
+                _extract_status_code(exc),
                 attempt + 1,
                 attempts,
                 delay,

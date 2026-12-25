@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from enum import StrEnum
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -32,13 +33,26 @@ class SortMode(StrEnum):
     INCREMENTAL_INSERT = "incremental_insert"
 
 
+def endpoint_identity(value: str | None) -> str:
+    """Keep the service path case-sensitive. Never accept embedded credentials."""
+    if not value:
+        return ""
+    if any(c.isspace() or ord(c) < 32 or c in "\\?#$" for c in value):
+        raise ValueError("接口地址包含不支持的字符。")
+    url = urlsplit(value)
+    if url.scheme not in ("https", "http") or not url.hostname or url.username is not None:
+        raise ValueError("请填写不含账号、密钥和参数的 HTTP(S) 地址。")
+    port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
+    return f"{url.scheme}://{url.hostname}:{port}{url.path.removesuffix('/')}"
+
+
 class Settings(BaseSettings):
     """Runtime settings for qqmusic_smart_sorter."""
 
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
-        extra="ignore",
+        extra="ignore", hide_input_in_errors=True,
     )
 
     # AI provider selection (BYOK)
@@ -59,6 +73,8 @@ class Settings(BaseSettings):
     google_cloud_location: str = Field(default="us-central1", alias="GOOGLE_CLOUD_LOCATION")
 
     # OpenAI-compatible endpoint (DeepSeek / OpenAI / Qwen / Ollama / local Strata)
+    include_lyric: bool = Field(default=True, alias="QMSS_INCLUDE_LYRIC")
+    openai_key_endpoint: str | None = Field(default=None, alias="QMSS_OPENAI_KEY_ENDPOINT")
     openai_base_url: str | None = Field(default=None, alias="QMSS_OPENAI_BASE_URL")
     openai_api_key: str | None = Field(default=None, alias="QMSS_OPENAI_API_KEY")
     openai_model: str | None = Field(default=None, alias="QMSS_OPENAI_MODEL")
@@ -81,6 +97,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_delay_range(self) -> Settings:
+        identity = endpoint_identity(self.openai_base_url)
+        if self.openai_key_endpoint is None:
+            self.openai_key_endpoint = identity
+        if not identity or self.openai_key_endpoint != identity:
+            self.openai_api_key = None
         if self.request_delay_max < self.request_delay_min:
             self.request_delay_max = self.request_delay_min
         return self

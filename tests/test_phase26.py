@@ -532,6 +532,7 @@ def _seed_playlist_db(
         )
 
     with SongCacheDB(db_path) as db:
+        db.activate(12345)
         db.save_playlist_catalog(
             [(fake_client.dirid, fake_client.tid, fake_client.title, len(fake_client.songs), fake_client.update_time)]
         )
@@ -624,11 +625,16 @@ def test_web_diff_fingerprint_skip_apply_latch_and_undo_allow_diff(
         )
         assert r_bad_perm.status_code == 400
 
+        def confirmation(order):
+            r = client.post("/api/playlists/54/evaluate_custom", json={"ordered_indices": order})
+            assert r.is_success
+            return r.json()["operation_id"]
+
         # 4) Safety lock: total mismatch / truncation rejected (409)
         fake_cloud.declared_total_override = 99
         r_trunc = client.post(
             "/api/playlists/54/apply",
-            json={"mode": "smooth_flow", "ordered_indices": [3, 2, 1, 0]},
+            json={"mode": "smooth_flow", "ordered_indices": [3, 2, 1, 0], "operation_id": confirmation([3, 2, 1, 0])},
         )
         assert r_trunc.status_code == 409
         fake_cloud.declared_total_override = None
@@ -636,7 +642,7 @@ def test_web_diff_fingerprint_skip_apply_latch_and_undo_allow_diff(
         # 5) Unchanged order apply preserves existing cloud_update_time (never resets to 0!)
         r_noop = client.post(
             "/api/playlists/54/apply",
-            json={"mode": "smooth_flow", "ordered_indices": [0, 1, 2, 3]},
+            json={"mode": "smooth_flow", "ordered_indices": [0, 1, 2, 3], "operation_id": confirmation([0, 1, 2, 3])},
         )
         assert r_noop.status_code == 200
         assert r_noop.json()["changed"] is False
@@ -651,6 +657,7 @@ def test_web_diff_fingerprint_skip_apply_latch_and_undo_allow_diff(
             json={
                 "mode": "smooth_flow",
                 "ordered_indices": [3, 0, 1, 2],
+                "operation_id": confirmation([3, 0, 1, 2]),
                 "score_before": 0.4,
                 "score_after": 0.7,
             },
@@ -689,11 +696,13 @@ def test_web_diff_fingerprint_skip_apply_latch_and_undo_allow_diff(
         assert d3["diffs"][0]["added_titles"] == ["新歌D"]
 
         # 9) Undo without allow_diff MUST be blocked (409) because song 504 was added
-        r_undo_blocked = client.post(f"/api/snapshots/{snap_id}/undo", json={"allow_diff": False})
+        r_undo_blocked = client.post(f"/api/snapshots/{snap_id}/preview", json={"allow_diff": False})
         assert r_undo_blocked.status_code == 409
 
         # 10) Undo WITH allow_diff=True keeps new song 504 at top, restores [501, 502, 502, 503], AND latches update_time!
-        r_undo_ok = client.post(f"/api/snapshots/{snap_id}/undo", json={"allow_diff": True})
+        preview = client.post(f"/api/snapshots/{snap_id}/preview", json={"allow_diff": True}).json()
+        r_undo_ok = client.post(f"/api/snapshots/{snap_id}/undo",
+                                json={"allow_diff": True,"operation_id":preview["operation_id"]})
         assert r_undo_ok.status_code == 200
         undo_body = r_undo_ok.json()
         assert undo_body["ok"] is True

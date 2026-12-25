@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from ..config import AIProviderMode, Settings
+from ..config import AIProviderMode, Settings, endpoint_identity
 from ..providers import SongNativeFeatures, create_provider
 
 VALID_THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
@@ -125,6 +125,7 @@ def update_env_file(env_path: Path, updates: dict[str, str]) -> None:
 def build_settings_view(settings: Settings, *, env_path: Path) -> dict[str, Any]:
     """Build a browser-safe settings snapshot (all secrets strictly masked)."""
     return {
+        "include_lyric": settings.include_lyric,
         "ai_provider": settings.ai_provider.value,
         "provider_label": PROVIDER_LABELS.get(settings.ai_provider, settings.ai_provider.value),
         "provider_chip": format_provider_chip_text(settings),
@@ -151,6 +152,7 @@ def build_settings_view(settings: Settings, *, env_path: Path) -> dict[str, Any]
 def merge_settings_patch(
     current: Settings,
     *,
+    include_lyric: bool | None = None,
     ai_provider: AIProviderMode | None = None,
     gemini_api_key: str | None = None,
     clear_gemini_api_key: bool = False,
@@ -167,10 +169,14 @@ def merge_settings_patch(
 ) -> tuple[Settings, dict[str, str]]:
     """Validate and merge a settings update patch into a new `Settings` + `.env` diff map.
 
-    Empty secret fields preserve the existing secret unless `clear_*_api_key=True`.
+    An empty key is retained only for the same endpoint unless `clear_*_api_key=True`.
     """
     updates_model: dict[str, Any] = {}
     env_updates: dict[str, str] = {}
+
+    if include_lyric is not None:
+        updates_model["include_lyric"] = include_lyric
+        env_updates["QMSS_INCLUDE_LYRIC"] = str(include_lyric).lower()
 
     if ai_provider is not None:
         updates_model["ai_provider"] = ai_provider
@@ -224,10 +230,18 @@ def merge_settings_patch(
         updates_model["openai_base_url"] = cleaned or None
         env_updates["QMSS_OPENAI_BASE_URL"] = cleaned
 
-    if clear_openai_api_key:
+    endpoint = endpoint_identity(updates_model.get("openai_base_url", current.openai_base_url))
+    changed = endpoint != current.openai_key_endpoint
+    if openai_base_url is not None or openai_api_key or clear_openai_api_key:
+        updates_model["openai_key_endpoint"] = endpoint
+        env_updates["QMSS_OPENAI_KEY_ENDPOINT"] = endpoint
+
+    if clear_openai_api_key or (changed and not (openai_api_key or "").strip()):
         updates_model["openai_api_key"] = None
         env_updates["QMSS_OPENAI_API_KEY"] = ""
     elif openai_api_key is not None and openai_api_key.strip() != "":
+        if not endpoint:
+            raise ValueError("保存密钥前请先指定服务地址。")
         cleaned = sanitize_env_value(openai_api_key)
         updates_model["openai_api_key"] = cleaned
         env_updates["QMSS_OPENAI_API_KEY"] = cleaned
@@ -260,7 +274,6 @@ def build_connectivity_sample_track() -> SongNativeFeatures:
         language="国语",
         pub_time="2003-07-31",
         official_labels=["华语流行", "校园怀旧"],
-        lyric_snippet="故事的小黄花 / 从出生那年就飘着 / 童年的荡秋千 / 随记忆一直晃到现在",
     )
 
 

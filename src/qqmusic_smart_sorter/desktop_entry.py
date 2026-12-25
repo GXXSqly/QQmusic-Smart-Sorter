@@ -15,7 +15,6 @@ import argparse
 import multiprocessing
 import os
 import tempfile
-import traceback
 from pathlib import Path
 
 from . import __version__
@@ -144,20 +143,20 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         return 0
     except Exception as exc:
-        tb = traceback.format_exc()
+        reason = type(exc).__name__
         try:
             log_path.parent.mkdir(parents=True, exist_ok=True)
             with open(log_path, "a", encoding="utf-8") as fh:
-                fh.write(f"\n[FATAL] {exc}\n{tb}\n")
+                fh.write(f"\n[FATAL] {reason}\n")
         except OSError:
             pass
         if is_headless:
             show_fatal_error_dialog(
                 "QQ 音乐智能理歌台启动失败",
-                f"启动本地工作台时遇到错误：{exc}\n\n详细日志已保存至：\n{log_path}",
+                f"启动本地工作台时遇到错误：{reason}\n\n详细日志已保存至：\n{log_path}",
             )
         else:
-            print(f"\n启动失败：{exc}")
+            print(f"\n启动失败：{reason}")
         return 1
 
 

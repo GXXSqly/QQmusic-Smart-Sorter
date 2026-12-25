@@ -420,6 +420,10 @@
         </select>
       </div>
 
+      <div class="settings-section-box">
+        <label class="inline-check"><input type="checkbox" id="setIncludeLyric" checked /> 抓取歌词并允许 AI 分析歌词片段</label>
+        <p>外部 AI 分析和版本补全可能发送歌曲资料、最多 140 字歌词及 4 个关联歌单标题。关闭并保存后，后续分析跳过歌词，保留本地缓存。原生模式不调用外部 AI。</p>
+      </div>
       <!-- Gemini AI Studio Key -->
       <div id="setGroupGeminiStudio" class="settings-section-box" style="display:flex;flex-direction:column;gap:10px;">
         <div class="field-group">
@@ -491,7 +495,7 @@
           </div>
         </div>
         <div class="field-group">
-          <label class="field-label" for="setOpenaiKey">API Key（本地 Ollama / Strata 可留空）</label>
+          <label class="field-label" for="setOpenaiKey">API Key（换地址或服务路径后需重新填写，留空将解绑旧密钥。本地模型可留空）</label>
           <input id="setOpenaiKey" class="search-input" type="password" autocomplete="off" placeholder="留空保持不变" />
           <label id="setClearOpenaiWrap" class="inline-check" style="display:none;">
             <input type="checkbox" id="setClearOpenaiKey" />

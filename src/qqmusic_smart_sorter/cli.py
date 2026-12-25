@@ -19,6 +19,9 @@ from .auth import (
 )
 from .config import AIProviderMode, SortMode, get_settings
 from .phase0 import cleanup_last_phase0_playlist, run_phase0_verification
+from .providers import format_safe_upstream_error
+from .qqmusic import PlaylistSafetyError
+from .storage import SongCacheDB
 from .workflow import (
     check_ai_workflow,
     compare_playlist_workflow,
@@ -26,6 +29,7 @@ from .workflow import (
     list_playlists_workflow,
     list_snapshots_workflow,
     proof_playlist_workflow,
+    recover_workflow,
     sort_playlist_workflow,
     undo_snapshot_workflow,
 )
@@ -94,9 +98,12 @@ def login(
             )
         )
     except Exception as exc:
-        console.print(f"[bold red]登录失败：[/bold red]{exc}")
+        console.print(f"[bold red]登录失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
+    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db:
+        db.activate(cred.musicid)
+        db.renew_session()
     summary = summarize_credential(cred)
     console.print(
         f"[bold green]登录成功！[/bold green] musicid={summary.musicid} "
@@ -137,6 +144,8 @@ def logout() -> None:
     """Delete saved QQ Music credential from the local OS keyring."""
     store = _build_store()
     removed = store.delete()
+    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db:
+        db.renew_session()
     if removed:
         console.print(f"[green]已从本机钥匙串（{store.backend_description()}）清除登录凭证。[/green]")
     else:
@@ -159,7 +168,7 @@ def check_ai(
     try:
         asyncio.run(check_ai_workflow(settings, override_provider=provider, console=console))
     except Exception as exc:
-        console.print(f"[bold red]AI Provider 校验失败：[/bold red]{exc}")
+        console.print(f"[bold red]AI Provider 校验失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
 
@@ -170,7 +179,7 @@ def playlists() -> None:
     try:
         asyncio.run(list_playlists_workflow(settings, console=console))
     except Exception as exc:
-        console.print(f"[bold red]获取歌单列表失败：[/bold red]{exc}")
+        console.print(f"[bold red]获取歌单列表失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
 
@@ -199,10 +208,11 @@ def sort(
             help="Override AI provider (gemini_ai_studio / gemini_vertex / openai_compatible / native_only).",
         ),
     ] = None,
+    operation: str = typer.Option("", "--operation", help="Confirmation ID from the preview."),
     apply: bool = typer.Option(
         False,
         "--apply",
-        help="Write the sorted order back to QQ Music cloud via SeqSonglist (defaults to safe --dry-run).",
+        help="Confirm a preview with --operation (default is preview only).",
     ),
     new_count: int = typer.Option(
         0,
@@ -236,7 +246,7 @@ def sort(
     no_lyric: bool = typer.Option(
         False,
         "--no-lyric",
-        help="Skip fetching lyric snippets when populating native signals.",
+        help="Skip fetching and sending lyrics, including cached snippets.",
     ),
     loop: bool | None = typer.Option(
         None,
@@ -254,6 +264,7 @@ def sort(
                 mode=mode,
                 override_provider=provider,
                 apply=apply,
+                operation_id=operation,
                 new_top_count=new_count,
                 shuffle_seed=seed,
                 lock_specs=lock or (),
@@ -264,8 +275,11 @@ def sort(
                 console=console,
             )
         )
+    except PlaylistSafetyError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1) from None
     except Exception as exc:
-        console.print(f"[bold red]歌单排序失败：[/bold red]{exc}")
+        console.print(f"[bold red]歌单排序失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
 
@@ -303,7 +317,7 @@ def compare(
             )
         )
     except Exception as exc:
-        console.print(f"[bold red]模式对比失败：[/bold red]{exc}")
+        console.print(f"[bold red]模式对比失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
 
@@ -363,7 +377,7 @@ def proof(
             )
         )
     except Exception as exc:
-        console.print(f"[bold red]排序实证对比失败：[/bold red]{exc}")
+        console.print(f"[bold red]排序实证对比失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
 
@@ -381,7 +395,7 @@ def diff(
     try:
         asyncio.run(diff_playlists_workflow(settings, show_all=all_playlists, console=console))
     except Exception as exc:
-        console.print(f"[bold red]歌单变更巡检失败：[/bold red]{exc}")
+        console.print(f"[bold red]歌单变更巡检失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
 
@@ -602,11 +616,27 @@ def snapshots(
 
 
 @app.command()
+def recover(dirid: int) -> None:
+    """Check an interrupted sync or restore without sending a reorder."""
+    try:
+        ok = asyncio.run(recover_workflow(get_settings(), dirid, console))
+    except PlaylistSafetyError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1) from None
+    except Exception as exc:
+        console.print(format_safe_upstream_error(exc, action="核验失败"))
+        raise typer.Exit(1) from None
+    if not ok:
+        raise typer.Exit(1)
+
+
+@app.command()
 def undo(
     snapshot_id: str = typer.Argument(
         ...,
         help="Snapshot ID to restore (run `qmss snapshots` to list available IDs).",
     ),
+    operation: str = typer.Option("", "--operation", help="Confirmation ID from the preview."),
     apply: bool = typer.Option(
         False,
         "--apply",
@@ -626,6 +656,7 @@ def undo(
                 settings,
                 snapshot_id=snapshot_id,
                 apply=apply,
+                operation_id=operation,
                 allow_diff=allow_diff,
                 console=console,
             )
@@ -633,8 +664,11 @@ def undo(
         raise typer.Exit(code=0 if ok else 1)
     except typer.Exit:
         raise
+    except PlaylistSafetyError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(1) from None
     except Exception as exc:
-        console.print(f"[bold red]回滚失败：[/bold red]{exc}")
+        console.print(f"[bold red]回滚失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
 
@@ -781,5 +815,5 @@ def verify_phase0(
     except typer.Exit:
         raise
     except Exception as exc:
-        console.print(f"[bold red]Phase 0 验真异常中止：[/bold red]{exc}")
+        console.print(f"[bold red]Phase 0 验真异常中止：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc

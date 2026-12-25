@@ -220,6 +220,11 @@ def extract_lyric_snippet(
     return snippet[:max_chars]
 
 
+def validate_complete(total: int, songs: Sequence[Song]) -> None:
+    if total != len(songs) or any(s.id <= 0 or s.type is None for s in songs):
+        raise PlaylistSafetyError("歌单总数或曲目标识校验失败，请重新加载完整歌单。")
+
+
 def validate_reorder_permutation(
     current_songs: Sequence[tuple[int, int]],
     target_songs: Sequence[tuple[int, int]],
@@ -405,6 +410,8 @@ class SafeQQMusicClient:
                 )
             if first_resp is None:
                 first_resp = resp
+            if resp.total != first_resp.total:
+                raise PlaylistSafetyError("分页期间歌单总数变化，请刷新。")
             all_songs.extend(resp.songs)
 
             if not resp.hasmore or len(resp.songs) == 0 or len(all_songs) >= resp.total:
@@ -412,7 +419,12 @@ class SafeQQMusicClient:
             page += 1
 
         assert first_resp is not None
+        validate_complete(first_resp.total, all_songs)
         return first_resp, all_songs
+
+    @property
+    def account_id(self) -> int:
+        return self._credential.musicid
 
     async def reorder_songs_safe(
         self,
@@ -421,10 +433,13 @@ class SafeQQMusicClient:
         tid: int,
         current_songs: Sequence[tuple[int, int]],
         target_songs: Sequence[tuple[int, int]],
+        before_send: Callable[[], None] | None = None,
     ) -> bool:
         """Safely invoke `SeqSonglist` after verifying exact multiset equality."""
         validate_reorder_permutation(current_songs, target_songs)
         await self._polite_pause()
+        if before_send is not None:
+            before_send()
         return await self.raw.songlist.reorder_songs(
             dirid=dirid,
             song_info=list(target_songs),
@@ -475,17 +490,17 @@ class SafeQQMusicClient:
                         op_name,
                         song_id,
                         type(exc).__name__,
-                        exc,
+                        "transient",
                         wait,
                     )
                     if wait > 0.0:
                         await asyncio.sleep(wait)
                     continue
-                err = f"{op_name}: {type(exc).__name__}: {exc}"
+                err = f"{op_name}: {type(exc).__name__}"
                 logger.warning("Native endpoint %s transient failure for song_id=%s: %s", op_name, song_id, err)
                 return (None, err, True)
             except Exception as exc:
-                err = f"{op_name}: {type(exc).__name__}: {exc}"
+                err = f"{op_name}: {type(exc).__name__}"
                 logger.warning("Native endpoint %s failed for song_id=%s: %s", op_name, song_id, err)
                 return (None, err, False)
         return (None, f"{op_name}: exhausted retries", True)
@@ -680,7 +695,7 @@ class SafeQQMusicClient:
             languages = [item.value for item in detail.lan if item.value]
             pub_times = [item.value for item in detail.pub_time if item.value]
         except Exception as exc:
-            errors.append(f"get_detail: {type(exc).__name__}: {exc}")
+            errors.append(f"get_detail: {type(exc).__name__}")
 
         # 2) song.get_labels (Official style/mood tags)
         try:
@@ -688,7 +703,7 @@ class SafeQQMusicClient:
             labels_resp = await self.raw.song.get_labels(song.id)
             official_labels = [lbl.tag_txt for lbl in labels_resp.labels if lbl.tag_txt]
         except Exception as exc:
-            errors.append(f"get_labels: {type(exc).__name__}: {exc}")
+            errors.append(f"get_labels: {type(exc).__name__}")
 
         # 3) song.get_similar_song (Official similar-song graph)
         try:
@@ -716,7 +731,7 @@ class SafeQQMusicClient:
                     if txt:
                         similar_tags.append(str(txt))
         except Exception as exc:
-            errors.append(f"get_similar_song: {type(exc).__name__}: {exc}")
+            errors.append(f"get_similar_song: {type(exc).__name__}")
 
         return SongNativeSignalReport(
             song_id=song.id,

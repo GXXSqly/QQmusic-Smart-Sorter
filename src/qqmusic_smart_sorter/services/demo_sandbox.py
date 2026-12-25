@@ -651,6 +651,7 @@ def _seed_demo_snapshots(
 
     demo_snaps = [
         PlaylistSnapshot(
+            owner=0,
             snapshot_id=f"{DEMO_NEW_SONGS_DIRID}_{(now - timedelta(days=2)).strftime('%Y%m%d-%H%M%S')}_smooth_flow",
             dirid=DEMO_NEW_SONGS_DIRID,
             tid=880009003,
@@ -664,6 +665,7 @@ def _seed_demo_snapshots(
             after_songs=_entries([9602, 9601, 9603, 9606, 9605, 9604]),
         ),
         PlaylistSnapshot(
+            owner=0,
             snapshot_id=f"{DEMO_MIX_DIRID}_{(now - timedelta(days=5)).strftime('%Y%m%d-%H%M%S')}_style_blocks",
             dirid=DEMO_MIX_DIRID,
             tid=880009002,

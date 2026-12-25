@@ -1,0 +1,108 @@
+"""Durable confirmations and cross-process exclusion for one local library."""
+
+import json
+import os
+from contextlib import contextmanager
+from dataclasses import dataclass
+from uuid import uuid4
+
+from ..qqmusic.client import PlaylistSafetyError
+from .cache import SongCacheDB
+
+Session = tuple[int, int]
+
+
+@dataclass(frozen=True)
+class Operation:
+    key: str
+    dirid: int
+    tid: int
+    status: str
+    plan: dict
+    snapshot: str | None
+    result: dict | None
+
+
+class Journal:
+    def __init__(self, db: SongCacheDB, session: Session):
+        self.db = db
+        self.session = session
+        self.sql = db._conn.execute
+
+    def prepare(self, dirid: int, tid: int, plan: dict) -> str:
+        key = uuid4().hex
+        with self.db.atomic(self.session):
+            self.db.check_playlist(dirid, tid)
+            self.sql(
+                "DELETE FROM playlist_operations WHERE owner=? AND dirid=? AND status='preview'",
+                (self.session[0], dirid),
+            )
+            self.sql(
+                "INSERT INTO playlist_operations(operation,owner,generation,dirid,tid,status,plan) "
+                "VALUES(?,?,?,?,?,'preview',?)",
+                (key, *self.session, dirid, tid, json.dumps(plan)),
+            )
+        return key
+
+    def pending(self, dirid: int) -> str | None:
+        row = self.sql(
+            "SELECT operation FROM playlist_operations WHERE owner=? AND dirid=? AND status IN ('pending','local')",
+            (self.session[0], dirid),
+        ).fetchone()
+        return row[0] if row else None
+
+    def get(self, key: str) -> Operation:
+        self.db.check_session(self.session)
+        row = self.sql(
+            "SELECT generation,dirid,tid,status,plan,snapshot,result FROM playlist_operations "
+            "WHERE operation=? AND owner=?",
+            (key, self.session[0]),
+        ).fetchone()
+        if not row or (row[3] == "preview" and row[0] != self.session[1]):
+            raise PlaylistSafetyError("确认已失效或缺少操作号，请刷新并重新预览。")
+        return Operation(
+            key, row[1], row[2], row[3], json.loads(row[4]), row[5], json.loads(row[6]) if row[6] else None
+        )
+
+    def claim(self, key: str, snapshot: str | None):
+        with self.db.atomic(self.session):
+            op = self.get(key)
+            self.db.check_playlist(op.dirid, op.tid)
+            if op.status != "preview" or self.pending(op.dirid):
+                raise PlaylistSafetyError("已有操作待核验，请先检查云端状态。")
+            self.sql("UPDATE playlist_operations SET status='pending',snapshot=? WHERE operation=?", (snapshot, key))
+            self.db.update_playlist_catalog_entry(dirid=op.dirid, cloud_update_time=0)
+            self.sql("UPDATE playlist_tracks_cache SET cloud_update_time=0 WHERE dirid=?", (op.dirid,))
+
+    def record(self, key: str, status: str, result: dict | None = None):
+        with self.db.atomic(self.session):
+            op = self.get(key)
+            if op.status not in ("pending", "local"):
+                raise PlaylistSafetyError("操作状态已改变。")
+            self.sql(
+                "UPDATE playlist_operations SET status=?,result=? WHERE operation=?", (status, json.dumps(result), key)
+            )
+            if status == "done":
+                self.sql(
+                    "DELETE FROM playlist_operations WHERE owner=? AND dirid=? AND status='preview'",
+                    (self.session[0], op.dirid),
+                )
+
+    @contextmanager
+    def exclusive(self, dirid: int):
+        """OS releases the advisory lock on process death. The SQL claim survives."""
+        path = self.db.db_path.with_suffix(f".{self.session[0]}.{dirid}.lock")
+        with path.open("a+b") as stream:
+            stream.seek(0)
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise PlaylistSafetyError("歌单正在核验或同步，请稍后查询结果。") from None
+            yield

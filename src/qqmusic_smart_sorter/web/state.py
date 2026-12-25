@@ -106,6 +106,7 @@ class StudioState:
         self._cred_checked_wall: float = 0.0
         self._client_stale: bool = False
         self._force_recheck_cred: bool = False
+        self.account_session: tuple[int,int] | None = None
         self._last_musicid: int | None = None
         self._client: SafeQQMusicClient | None = None
         self.catalog_by_dirid: dict[int, PlaylistCatalogItem] = {}
@@ -143,7 +144,8 @@ class StudioState:
         """Hot-apply updated settings without restarting the server."""
         old = self.settings
         provider_changed = (
-            old.ai_provider != new_settings.ai_provider
+            old.include_lyric != new_settings.include_lyric
+            or old.ai_provider != new_settings.ai_provider
             or old.gemini_model != new_settings.gemini_model
             or old.gemini_embedding_model != new_settings.gemini_embedding_model
             or old.gemini_thinking_level != new_settings.gemini_thinking_level
@@ -192,7 +194,7 @@ class StudioState:
         try:
             cred = store.load()
         except Exception as exc:
-            logger.warning("Unable to read credential from OS keyring (%s): %s", backend, exc)
+            logger.warning("Unable to read credential from OS keyring (%s): %s", backend, type(exc).__name__)
             self._keyring_cred = None
             self._keyring_loaded_at = 0.0
             return None, backend
@@ -240,15 +242,39 @@ class StudioState:
         """Archive/restore per-account playlist tables if the active `musicid` changed."""
         if self.demo_mode or musicid <= 0:
             return False
-        prev_id = self._last_musicid
         with SongCacheDB(self.db_path) as db:
-            changed = db.switch_active_account(musicid, previous_account_id=prev_id)
+            before = db.session()
+            session = db.activate(musicid)
+        changed = (self.account_session is not None and self.account_session != session) or (
+            before[0] != 0 and before != session)
+        self.account_session = session
         self._last_musicid = musicid
         if changed:
+            self._client_stale = True
             self.loaded.clear()
             self.catalog_by_dirid.clear()
             self.progress.clear()
         return changed
+
+    def begin_session(self, *, require_login: bool = False) -> tuple[int, int]:
+        if self.demo_mode:
+            return (0, 0)
+        cred, _ = self.load_keyring_credential(force_reload=True)
+        if cred and cred.musicid > 0:
+            self.ensure_active_account(cred.musicid)
+            assert self.account_session is not None
+            return self.account_session
+        with SongCacheDB(self.db_path) as db:
+            session = db.session()
+        if session[0] or require_login:
+            self.loaded.clear()
+            self.catalog_by_dirid.clear()
+            self.progress.clear()
+            self.account_session = None
+            self._client_stale = True
+            raise HTTPException(401, "请先登录当前账号。")
+        self.account_session = session
+        return session  # Unowned legacy data is read-only.
 
     async def on_login_authenticated(self, credential: Credential) -> bool:
         """Apply freshly scanned credential, switch per-account caches if needed, and reset client."""
@@ -256,6 +282,9 @@ class StudioState:
             await self.close_client()
             now_mono = time.monotonic()
             now_wall = time.time()
+            self.make_store().save(credential)
+            with SongCacheDB(self.db_path) as db:
+                db.renew_session()
             changed = self.ensure_active_account(credential.musicid)
             self._keyring_cred = credential
             self._keyring_loaded_at = now_mono
@@ -279,6 +308,9 @@ class StudioState:
             self._force_recheck_cred = False
             self.loaded.clear()
             self.catalog_by_dirid.clear()
+            self.progress.clear()
+            with SongCacheDB(self.db_path) as db:
+                db.renew_session()
             return self.make_store().delete()
 
     async def _open_fresh_client(self, cred: Credential) -> SafeQQMusicClient:
@@ -339,6 +371,10 @@ class StudioState:
                         status_code=401,
                         detail="QQ 音乐登录态已过期且自动刷新失败，请点击右上角「扫码登录」重新授权。",
                     )
+                if refreshed.musicid != cred.musicid:
+                    raise HTTPException(409, "登录账号变化，请重新加载。")
+                with SongCacheDB(self.db_path) as db:
+                    db.check_session(self.account_session)
                 self.make_store().save(refreshed)
                 self._keyring_cred = refreshed
                 self._keyring_loaded_at = now_mono

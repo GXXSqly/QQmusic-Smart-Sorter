@@ -139,6 +139,7 @@ def test_demo_sandbox_real_pure_mandarin_ost_clustering_and_isolation(
             json={
                 "mode": hero["mode"],
                 "ordered_indices": hero["ordered_indices"],
+                "operation_id": hero["operation_id"],
                 "score_before": hero["score_before"],
                 "score_after": hero["score_after"],
             },
@@ -150,7 +151,8 @@ def test_demo_sandbox_real_pure_mandarin_ost_clustering_and_isolation(
         snaps = client.get("/api/snapshots").json()["snapshots"]
         assert any(s["snapshot_id"] == snap_id for s in snaps)
 
-        undo_res = client.post(f"/api/snapshots/{snap_id}/undo", json={"allow_diff": False}).json()
+        preview = client.post(f"/api/snapshots/{snap_id}/preview", json={}).json()
+        undo_res = client.post(f"/api/snapshots/{snap_id}/undo", json={"operation_id":preview["operation_id"]}).json()
         assert undo_res["ok"] is True
 
         reloaded = client.post(f"/api/playlists/{DEMO_HERO_DIRID}/load", json={}).json()

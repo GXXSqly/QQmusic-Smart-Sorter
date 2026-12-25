@@ -2,22 +2,19 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException, Query, Request
 
-from ...providers import create_provider, format_safe_upstream_error, redact_secret_text
-from ...qqmusic import PlaylistSafetyError
+from ...providers import create_provider, format_safe_upstream_error
 from ...services import (
     DEMO_PROVIDER_KEY,
-    TrackMeta,
-    compute_undo_restore_pairs,
     refresh_missing_embeddings,
     refresh_missing_version_profiles,
-    undo_snapshot_safe,
 )
+from ...services.writeback import execute, prepare_undo
 from ...storage import SnapshotManager, SongCacheDB
+from ...storage.operations import Journal
 from ..schemas import RefreshVersionsRequest, UndoSnapshotRequest
 from ..state import StudioState
 
@@ -35,7 +32,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
     ) -> dict[str, Any]:
         cfg = state.settings
         normalized_scope = "account" if scope.strip().lower() == "account" else "all"
-        cred, _ = state.load_keyring_credential()
+        cred, _ = state.load_keyring_credential(force_reload=True)
         if cred is not None and cred.is_valid():
             state.ensure_active_account(cred.musicid)
         auth_info = state.get_auth_summary()
@@ -50,7 +47,9 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 default_provider_key = None
 
         with SongCacheDB(db_path) as db:
-            account_song_ids = db.get_active_account_song_ids()
+            if cred:
+                db.check_session(state.account_session)
+            account_song_ids = db.get_active_account_song_ids() if state.demo_mode or cred else set()
             song_filter = account_song_ids if normalized_scope == "account" else None
             songs = db.list_cached_songs(
                 search=q,
@@ -109,9 +108,12 @@ def build_cache_router(state: StudioState) -> APIRouter:
             )
 
         override_mode = req.provider if req is not None else None
+        cfg = state.settings
         prog = state.version_backfill_progress
 
         def _on_progress(current: int, total: int, message: str) -> None:
+            if state.settings is not cfg:
+                raise ValueError("设置已变化，请重新开始补全。")
             prog.stage = "running"
             prog.current = current
             prog.total = total
@@ -137,7 +139,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 prog.message = outcome.message
             except ValueError as exc:
                 secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
-                safe_msg = redact_secret_text(str(exc), extra_secrets=secrets)
+                safe_msg = format_safe_upstream_error(exc, extra_secrets=secrets)
                 prog.stage = "error"
                 prog.message = safe_msg
                 raise HTTPException(status_code=400, detail=safe_msg) from exc
@@ -215,7 +217,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 prog.message = outcome.message
             except ValueError as exc:
                 secrets = [s for s in (state.settings.gemini_api_key, state.settings.openai_api_key) if s]
-                safe_msg = redact_secret_text(str(exc), extra_secrets=secrets)
+                safe_msg = format_safe_upstream_error(exc, extra_secrets=secrets)
                 prog.stage = "error"
                 prog.message = safe_msg
                 raise HTTPException(status_code=400, detail=safe_msg) from exc
@@ -259,8 +261,10 @@ def build_cache_router(state: StudioState) -> APIRouter:
         limit: int = Query(default=30, ge=1, le=100),
     ) -> dict[str, Any]:
         mgr = SnapshotManager(state.settings.snapshot_dir)
-        snaps = mgr.list_snapshots(dirid=dirid, limit=limit)
+        owner = state.begin_session()[0]
+        snaps = mgr.list_snapshots(dirid=dirid, limit=limit, owner=owner)
         return {
+            "damaged_count": mgr.damaged_count,
             "snapshots": [
                 {
                     "snapshot_id": s.snapshot_id,
@@ -277,84 +281,32 @@ def build_cache_router(state: StudioState) -> APIRouter:
             ]
         }
 
+    @router.post("/api/snapshots/{snapshot_id}/preview")
     @router.post("/api/snapshots/{snapshot_id}/undo")
-    async def undo_snapshot(snapshot_id: str, req: UndoSnapshotRequest) -> dict[str, Any]:
-        mgr = SnapshotManager(state.settings.snapshot_dir)
+    async def undo_snapshot(snapshot_id: str, req: UndoSnapshotRequest, request: Request) -> dict[str, Any]:
+        session = state.begin_session(require_login=True)
         try:
-            snapshot = mgr.load_snapshot(snapshot_id)
-        except FileNotFoundError as exc:
-            raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-        if state.demo_mode:
-            with SongCacheDB(db_path) as db:
-                cached_pl = db.load_playlist_tracks_cache(snapshot.dirid)
-                if cached_pl is None:
-                    raise HTTPException(status_code=404, detail="沙盒中未找到该快照对应的歌单。")
-                live_tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
-                live_song_stubs = [
-                    SimpleNamespace(id=t.song_id, type=t.song_type) for t in live_tracks
-                ]
-                try:
-                    target_pairs, _note = compute_undo_restore_pairs(
-                        live_song_stubs,  # type: ignore[arg-type]
-                        snapshot,
-                        allow_diff=req.allow_diff,
-                    )
-                except PlaylistSafetyError as exc:
-                    raise HTTPException(status_code=409, detail=str(exc)) from exc
-                buckets: dict[tuple[int, int], list[TrackMeta]] = {}
-                for t in live_tracks:
-                    buckets.setdefault((t.song_id, t.song_type), []).append(t)
-                restored_tracks = [buckets[pair].pop(0) for pair in target_pairs]
-                db.save_playlist_tracks_cache(
-                    dirid=snapshot.dirid,
-                    tid=snapshot.tid,
-                    title=snapshot.playlist_title,
-                    declared_total=len(restored_tracks),
-                    tracks=[t.to_dict() for t in restored_tracks],
-                    cloud_update_time=0,
-                )
-                db.save_playlist_state(
-                    dirid=snapshot.dirid,
-                    tid=snapshot.tid,
-                    title=snapshot.playlist_title,
-                    song_ids=[t.song_id for t in restored_tracks],
-                )
-            state.loaded.pop(snapshot.dirid, None)
-            return {
-                "ok": True,
-                "snapshot_id": snapshot.snapshot_id,
-                "playlist_title": snapshot.playlist_title,
-                "cloud_update_time": 0,
-                "message": f"（沙盒演练）已将「{snapshot.playlist_title}」一键无损还原到快照前顺序！",
-            }
-
+            snapshot = SnapshotManager(state.settings.snapshot_dir).load_snapshot(snapshot_id)
+        except FileNotFoundError:
+            raise HTTPException(404, "找不到快照。") from None
+        except (ValueError, OSError):
+            raise HTTPException(409, "快照损坏或无法读取，未还原。") from None
+        if snapshot.owner != session[0]:
+            raise HTTPException(409, "无法确认快照归属，仅可只读查看。")
         async with state.io_lock:
-            client = await state.ensure_healthy_client_for_write()
-            try:
-                with SongCacheDB(db_path) as db:
-                    outcome = await undo_snapshot_safe(
-                        client=client,
-                        db=db,
-                        snapshot=snapshot,
-                        allow_diff=req.allow_diff,
-                    )
-            except PlaylistSafetyError as exc:
-                raise HTTPException(status_code=409, detail=str(exc)) from exc
-            except RuntimeError as exc:
-                raise HTTPException(status_code=502, detail=str(exc)) from exc
-
-        if outcome.saved_catalog:
-            state.catalog_by_dirid = {pl.dirid: pl for pl in outcome.saved_catalog}
-        if outcome.ok:
-            state.loaded.pop(snapshot.dirid, None)
-
-        return {
-            "ok": outcome.ok,
-            "snapshot_id": outcome.snapshot_id,
-            "playlist_title": outcome.playlist_title,
-            "cloud_update_time": outcome.cloud_update_time,
-            "message": outcome.message,
-        }
+            with SongCacheDB(db_path) as db:
+                journal = Journal(db, session)
+                client = None if state.demo_mode else await state.ensure_healthy_client_for_write()
+                if request.url.path.endswith("/preview"):
+                    return await prepare_undo(client, journal, snapshot, req.allow_diff)
+                op = journal.get(req.operation_id)
+                if (op.plan["undo"] != snapshot.snapshot_id or op.dirid != snapshot.dirid
+                        or op.tid != snapshot.tid or op.plan["params"]["allow_diff"] != req.allow_diff):
+                    raise HTTPException(409, "还原目标已变化，请重新确认。")
+                result, live = await execute(client, journal, state.settings.snapshot_dir, op)
+                if live is not None:
+                    state.catalog_by_dirid = {p.dirid:p for p in db.load_playlist_catalog()}
+                    state.loaded.pop(op.dirid, None)
+                return result
 
     return router

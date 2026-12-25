@@ -14,11 +14,13 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
 from ..config import Settings, get_settings
+from ..qqmusic import PlaylistSafetyError
 from ..runtime_paths import get_asset_path, get_static_dir
 from ..services import create_demo_sandbox_workspace
 from .routes import (
@@ -71,6 +73,14 @@ def create_web_app(
     )
     app.state.studio = state
 
+    @app.exception_handler(PlaylistSafetyError)
+    async def unsafe(_request: Request, exc: PlaylistSafetyError):
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request: Request, _exc: RequestValidationError):
+        return JSONResponse({"detail": "请求参数无效，请检查输入。"}, status_code=422)
+
     @app.middleware("http")
     async def _track_requests_and_no_cache(request: Request, call_next):
         path = request.url.path
@@ -79,6 +89,12 @@ def create_web_app(
             state.in_flight_requests += 1
         try:
             response = await call_next(request)
+        except Exception:
+            # Never let SDK exception bodies reach the ASGI traceback or HTTP client.
+            if not path.startswith("/api/"):
+                raise
+            return JSONResponse({"detail": "请求未完成，请检查连接。如涉及同步，请先核验云端结果。"},
+                                status_code=500)
         finally:
             if not is_lifecycle:
                 state.in_flight_requests = max(0, state.in_flight_requests - 1)

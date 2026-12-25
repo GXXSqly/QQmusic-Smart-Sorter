@@ -26,14 +26,10 @@ from .models import (
     select_playlist,
 )
 from .playlist_service import (
-    apply_playlist_order_safe,
-    compute_undo_restore_pairs,
     enrich_playlist_tracks,
-    latch_cloud_update_time,
     patrol_playlists_diff,
     refresh_missing_embeddings,
     refresh_missing_version_profiles,
-    undo_snapshot_safe,
 )
 from .qr_session import QRLoginSession, WebQRAuthManager
 from .settings_service import (
@@ -76,17 +72,14 @@ __all__ = [
     "VALID_THINKING_LEVELS",
     "VersionBackfillOutcome",
     "WebQRAuthManager",
-    "apply_playlist_order_safe",
     "build_connectivity_sample_track",
     "build_settings_view",
     "build_sort_proof_report",
     "compute_baseline_diff",
-    "compute_undo_restore_pairs",
     "create_demo_sandbox_workspace",
     "enrich_playlist_tracks",
     "format_provider_chip_text",
     "get_or_compute_sort",
-    "latch_cloud_update_time",
     "make_demo_qr_data_url",
     "mask_secret",
     "merge_settings_patch",
@@ -97,6 +90,5 @@ __all__ = [
     "refresh_missing_version_profiles",
     "select_playlist",
     "test_ai_provider_connectivity",
-    "undo_snapshot_safe",
     "update_env_file",
 ]

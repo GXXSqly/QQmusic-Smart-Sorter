@@ -10,8 +10,10 @@ from ..qqmusic import (
     detect_song_version,
 )
 from ..services import MODE_LABELS, LoadedPlaylistContext
+from ..services.writeback import prepare
 from ..sorting import SortResult
 from ..storage import PlaylistCatalogItem
+from ..storage.operations import Journal
 
 
 def serialize_catalog_items(
@@ -37,6 +39,21 @@ def serialize_catalog_items(
             }
         )
     return items
+
+
+def confirmable_preview(state, session, ctx, result, *, load_source, params=None):
+    from ..storage import SongCacheDB
+    payload = serialize_preview(ctx, result, load_source=load_source)
+    with SongCacheDB(state.db_path) as db:
+        journal = Journal(db, session)
+        ctx.operation_id = prepare(
+            journal, ctx.dirid, ctx.tid, ctx.tracks, result.ordered_indices,
+            mode=result.mode.value, provider=ctx.provider_key, before=result.score_before,
+            after=result.score_after, params={**(params or {}), "loop_closure": result.loop_closure,
+                                               "locked_positions": result.locked_positions})
+        payload["operation_id"] = ctx.operation_id
+        payload["pending"] = bool(journal.pending(ctx.dirid))
+    return payload
 
 
 def serialize_preview(
