@@ -267,9 +267,14 @@ jobs:
                 --generate-notes
             fi
           else
+            set -euo pipefail
             TAG="$DRAFT_TAG"
+            git check-ref-format "refs/tags/$TAG"
+            git ls-remote --tags origin "refs/tags/$TAG" "refs/tags/$TAG^{}" > tag_refs.txt
+            python3 scripts/release_guard.py tag --refs tag_refs.txt --tag "$TAG" --expected-sha "$GITHUB_SHA"
             gh release create "$TAG" release_assets/* \
               --repo "${{ github.repository }}" \
+              --target "$GITHUB_SHA" \
               --draft \
               --prerelease \
               --title "QQ 音乐智能理歌台 $TAG (Private Draft Preview)" \

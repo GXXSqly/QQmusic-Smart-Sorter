@@ -18,7 +18,6 @@ export function configureModalCallbacks(cbs) {
 }
 
 let confirmedPreview;
-let pendingRecoverContext = null;
 let pendingUndoPreview = null;
 const _pendingDetailByDirid = {};
 
@@ -160,16 +159,47 @@ function buildApplyMovesHtml(p) {
   return `<div class="apply-moves-list">${items}${extra}</div>`;
 }
 
+function currentRecovery(ctx) {
+  return ctx && state.recovery === ctx && state.preview === ctx.preview
+    && state.currentDirid === ctx.dirid && ctx.preview.operation_id === ctx.previewId
+    && state.status?.auth?.musicid === ctx.account;
+}
+
+function showRecovery(ctx, result) {
+  ctx.operation_id = result.operation_id;
+  ctx.conflict_token = result.conflict_token;
+  const diff = result.cloud_diff || {};
+  const positions = (diff.changed_positions || []).map(item => {
+    const titles = [item.previous, item.title || '此位置已无曲目', item.next]
+      .filter(Boolean).map(escapeHtml).join(' → ');
+    return `<div>第 ${Number(item.position)} 位及邻曲 · ${titles}</div>`;
+  }).join('');
+  const snap = result.snapshot_id ? `<p>已保留写前快照 <code>${escapeHtml(result.snapshot_id)}</code></p>` : '';
+  setInlineError('recoverInlineError', '');
+  document.getElementById('recoverSummary').innerHTML = `
+    <strong>「${escapeHtml(diff.playlist_title || ctx.preview.title)}」 · ${escapeHtml(conflictKindLabel(result.conflict_kind))}</strong>
+    <p>${escapeHtml(result.message)}</p>
+    <p>云端共 ${Number(diff.live_count)} 首，较目标新增 ${Number(diff.added_count)} 首、移除 ${Number(diff.removed_count)} 首。</p>
+    <div style="max-height:28vh;overflow:auto">${positions}</div>${snap}
+    <p>解除暂停后可重新预览。此次操作不会重试或修改云端。</p>`;
+  document.getElementById('recoverModal').style.display = 'flex';
+}
+
 export async function openApplyModal() {
   const p = state.preview;
   if (!p || p.dirid !== state.currentDirid || document.getElementById('applyBtn').disabled) return;
   if (p.pending) {
     const applyBtn = document.getElementById('applyBtn');
+    const ctx = { preview: p, dirid: p.dirid, previewId: p.operation_id, account: state.status?.auth?.musicid };
+    state.recovery = ctx;
     const prevBtnText = applyBtn.textContent;
     applyBtn.disabled = true;
     applyBtn.textContent = '正在只读核验云端...';
     try {
-      const result = await api(`/api/playlists/${p.dirid}/recover`, { method: 'POST', body: '{}' });
+      const result = await api(`/api/playlists/${p.dirid}/recover`, {
+        method: 'POST', body: JSON.stringify({ preview_id: ctx.previewId }),
+      });
+      if (!currentRecovery(ctx)) return;
       if (result.ok) {
         delete _pendingDetailByDirid[p.dirid];
         showToast(result.message, false);
@@ -179,32 +209,19 @@ export async function openApplyModal() {
       }
       renderPendingWriteBanner(p, result.message);
       if (result.can_dismiss) {
-        pendingRecoverContext = {
-          dirid: p.dirid,
-          operation_id: result.operation_id,
-          conflict_token: result.conflict_token || '',
-        };
-        const diff = result.cloud_diff || {};
-        const snapLine = result.snapshot_id
-          ? `<br/>• 已保留写前快照：<code>${escapeHtml(result.snapshot_id)}</code>（解除暂停后可在「历史快照 / 还原」中预览还原）`
-          : '';
-        setInlineError('recoverInlineError', '');
-        document.getElementById('recoverSummary').innerHTML = `
-          <strong>冲突类型：</strong>${escapeHtml(conflictKindLabel(result.conflict_kind))}<br/>
-          • ${escapeHtml(result.message)}<br/>
-          • 当前云端共 <strong>${diff.live_count ?? '-'}</strong> 首（较确认目标新增 ${diff.added_count ?? 0} 首、移除 ${diff.removed_count ?? 0} 首、位移 ${diff.moved_positions ?? 0} 处）${snapLine}<br/>
-          • <strong>安全保证：</strong>解除暂停<strong>绝不会</strong>自动重试或修改云端，仅恢复本歌单的只读刷新与重新预览。
-        `;
-        document.getElementById('recoverModal').style.display = 'flex';
+        showRecovery(ctx, result);
         return;
       }
       showToast(result.message, true);
     } catch (err) {
+      if (!currentRecovery(ctx)) return;
       renderPendingWriteBanner(p, `只读核验失败：${err.message}`);
       showToast(err.message, true);
     } finally {
-      applyBtn.disabled = false;
-      applyBtn.textContent = state.preview && state.preview.pending ? '只读核验上次操作' : prevBtnText;
+      if (currentRecovery(ctx)) {
+        applyBtn.disabled = false;
+        applyBtn.textContent = prevBtnText;
+      }
     }
     return;
   }
@@ -298,8 +315,11 @@ export async function executeApply() {
 }
 
 export async function confirmDismissRecover() {
-  if (!pendingRecoverContext) return;
-  const ctx = pendingRecoverContext;
+  const ctx = state.recovery;
+  if (!currentRecovery(ctx) || !ctx.conflict_token || !ctx.operation_id) {
+    closeModal('recoverModal');
+    return;
+  }
   const btn = document.getElementById('confirmDismissRecoverBtn');
   if (btn.disabled) return;
   setInlineError('recoverInlineError', '');
@@ -310,25 +330,16 @@ export async function confirmDismissRecover() {
       method: 'POST',
       body: JSON.stringify({
         acknowledge_conflict: true,
+        preview_id: ctx.previewId,
         operation_id: ctx.operation_id,
         conflict_token: ctx.conflict_token || '',
       }),
     });
+    if (!currentRecovery(ctx)) return;
     if (!res.ok) {
       if (res.conflict_changed && res.can_dismiss) {
         // Cloud changed after the user looked: keep paused and show the NEW difference.
-        pendingRecoverContext = {
-          dirid: ctx.dirid,
-          operation_id: res.operation_id,
-          conflict_token: res.conflict_token || '',
-        };
-        const diff = res.cloud_diff || {};
-        document.getElementById('recoverSummary').innerHTML = `
-          <strong>冲突类型：</strong>${escapeHtml(conflictKindLabel(res.conflict_kind))}<br/>
-          • ${escapeHtml(res.message)}<br/>
-          • 最新云端共 <strong>${diff.live_count ?? '-'}</strong> 首（较确认目标新增 ${diff.added_count ?? 0} 首、移除 ${diff.removed_count ?? 0} 首、位移 ${diff.moved_positions ?? 0} 处）<br/>
-          • <strong>安全保证：</strong>暂停仍保持，未修改云端。确认新的差异后可再次解除。
-        `;
+        showRecovery(ctx, res);
       }
       setInlineError('recoverInlineError', res.message || '未能解除暂停，请稍后重试。');
       showToast(res.message, true);
@@ -336,12 +347,12 @@ export async function confirmDismissRecover() {
     }
     delete _pendingDetailByDirid[ctx.dirid];
     closeModal('recoverModal');
-    pendingRecoverContext = null;
     showToast(res.message, false);
     if (state.currentDirid === ctx.dirid) {
       await _callbacks.reloadCurrentPlaylist(true);
     }
   } catch (err) {
+    if (!currentRecovery(ctx)) return;
     setInlineError('recoverInlineError', `解除暂停失败：${err.message}`);
     showToast(err.message, true);
   } finally {

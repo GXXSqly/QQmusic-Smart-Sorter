@@ -212,6 +212,12 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 key = journal.pending(dirid)
                 if not key:
                     raise HTTPException(409, "没有待核验操作，请重新加载。")
+                if req and req.preview_id:
+                    preview = journal.get(req.preview_id)
+                    if preview.dirid != dirid or preview.tid != journal.get(key).tid or (
+                        preview.status != "preview" and preview.key != key
+                    ):
+                        raise HTTPException(409, "核验预览已变化，请重新加载。")
                 if acknowledge and req_op_id != key:
                     raise HTTPException(409, "核验操作号不匹配，请先执行只读核验再确认解除暂停。")
                 client = None if state.demo_mode else await state.get_client()

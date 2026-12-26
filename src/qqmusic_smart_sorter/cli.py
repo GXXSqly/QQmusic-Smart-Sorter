@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import contextmanager
 from typing import Annotated, Literal
 
 import typer
@@ -21,6 +22,7 @@ from .config import AIProviderMode, SortMode, get_settings
 from .phase0 import cleanup_last_phase0_playlist, run_phase0_verification
 from .providers import format_safe_upstream_error
 from .qqmusic import PlaylistSafetyError
+from .services import account_service
 from .storage import SongCacheDB
 from .workflow import (
     check_ai_workflow,
@@ -85,8 +87,10 @@ def login(
     ),
 ) -> None:
     """Log in to QQ Music via QR code and save the credential securely in OS keyring."""
-    store = _build_store()
-    try:
+    with _auth_error_boundary("登录失败"):
+        store = _build_store()
+        db_path = get_settings().data_dir / "songs_profile.db"
+        before = account_service.snapshot(db_path, store)
         qr_type = parse_login_type(method)
         cred = asyncio.run(
             qr_login_interactive(
@@ -97,59 +101,56 @@ def login(
                 on_status=console.print,
             )
         )
-    except Exception as exc:
-        console.print(f"[bold red]登录失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
-        raise typer.Exit(code=1) from exc
-
-    # Keyring write + generation bump + account switch share one short account mutex.
-    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db, db.atomic():
-        store.save(cred)
-        db.renew_session()
-        db.activate(cred.musicid)
-    console.print(f"登录凭证已加密保存至本机系统钥匙串（{store.backend_description()}），未写入任何明文文件。")
-    summary = summarize_credential(cred)
+        # Keyring write + generation bump + account switch share one short account mutex.
+        account_service.save_new_login(db_path, store, cred, before)
+        backend = store.backend_description()
+        console.print(f"登录凭证已加密保存至本机系统钥匙串（{backend}），未写入任何明文文件。")
+        summary = summarize_credential(cred)
     console.print(
         f"[bold green]登录成功！[/bold green] musicid={summary.musicid} "
-        f"| 登录方式={summary.login_type_label} | 凭证存储={store.backend_description()}"
+        f"| 登录方式={summary.login_type_label} | 凭证存储={backend}"
     )
+
+
+@contextmanager
+def _auth_error_boundary(action: str):
+    """One error boundary for auth commands: only reviewed fixed messages reach the terminal."""
+    try:
+        yield
+    except typer.Exit:
+        raise
+    except account_service.LoginChangedError as exc:
+        console.print(str(exc), markup=False)
+        raise typer.Exit(code=1) from None
+    except Exception as exc:
+        console.print(f"[bold red]{action}：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        raise typer.Exit(code=1) from None
 
 
 @app.command()
 def whoami() -> None:
     """Verify current credential stored in OS keyring (and auto-refresh if expired)."""
-    settings = get_settings()
-    store = _build_store()
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-        before = db.session()
-    loaded = store.load()
-    cred = asyncio.run(
-        load_or_refresh_credential(
-            store,
-            device_path=settings.device_cache_path,
-            on_status=console.print,
-            persist_refreshed=False,
-        )
-    )
-    if cred is None:
-        console.print("[yellow]当前未登录或本机凭证已失效，请运行 `qmss login` 重新扫码登录。[/yellow]")
-        raise typer.Exit(code=1)
-    if loaded is not None and (loaded.musicid, loaded.musickey) != (cred.musicid, cred.musickey):
-        # Save a refreshed credential only if nobody logged in/out while we were checking.
-        with SongCacheDB(settings.data_dir / "songs_profile.db") as db, db.atomic():
-            current = store.load()
-            still_same = (
-                db.session() == before
-                and current is not None
-                and (current.musicid, current.musickey) == (loaded.musicid, loaded.musickey)
-                and current.musicid == cred.musicid
+    with _auth_error_boundary("登录态校验失败"):
+        settings = get_settings()
+        store = _build_store()
+        cred, _ = asyncio.run(
+            account_service.validate_and_commit(
+                settings.data_dir / "songs_profile.db",
+                store,
+                lambda: load_or_refresh_credential(
+                    store,
+                    device_path=settings.device_cache_path,
+                    on_status=console.print,
+                    persist_refreshed=False,
+                ),
+                activate=False,
             )
-            if still_same:
-                store.save(cred)
-        if not still_same:
-            console.print("[yellow]登录状态在校验期间发生变化，未保存刷新结果，请重新运行。[/yellow]")
+        )
+        if cred is None:
+            console.print("[yellow]当前未登录或本机凭证已失效，请运行 `qmss login` 重新扫码登录。[/yellow]")
             raise typer.Exit(code=1)
-
-    summary = summarize_credential(cred)
+        backend = store.backend_description()
+        summary = summarize_credential(cred)
     table = Table(title="当前本机加密登录态（脱敏视图）", show_header=False)
     table.add_column("Field", style="cyan")
     table.add_column("Value")
@@ -157,19 +158,19 @@ def whoami() -> None:
     table.add_row("encrypt_uin", summary.encrypt_uin_masked)
     table.add_row("登录方式", summary.login_type_label)
     table.add_row("在线校验", "[green]有效[/green]")
-    table.add_row("存储后端", store.backend_description())
+    table.add_row("存储后端", backend)
     console.print(table)
 
 
 @app.command()
 def logout() -> None:
     """Delete saved QQ Music credential from the local OS keyring."""
-    store = _build_store()
-    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db, db.atomic():
-        db.renew_session()
-        removed = store.delete()
+    with _auth_error_boundary("退出登录失败"):
+        store = _build_store()
+        removed = account_service.logout(get_settings().data_dir / "songs_profile.db", store)
+        backend = store.backend_description()
     if removed:
-        console.print(f"[green]已从本机钥匙串（{store.backend_description()}）清除登录凭证。[/green]")
+        console.print(f"[green]已从本机钥匙串（{backend}）清除登录凭证。[/green]")
     else:
         console.print("[yellow]本机钥匙串中当前没有保存的登录凭证。[/yellow]")
 
@@ -474,7 +475,7 @@ def cache(
 ) -> None:
     """Inspect all songs currently cached in local SQLite (`data/songs_profile.db`)."""
     from .services import refresh_missing_embeddings, refresh_missing_version_profiles
-    from .storage import SongCacheDB
+    from .services.privacy import shared_lyric_gate, sync_lyric_privacy
 
     settings = get_settings()
     db_path = settings.data_dir / "songs_profile.db"
@@ -507,6 +508,9 @@ def cache(
                             db,
                             override_mode=provider,
                             on_progress=_on_progress,
+                            lyric_gate=shared_lyric_gate(
+                                db_path, sync_lyric_privacy(db_path, settings.include_lyric)
+                            ),
                         )
                     )
             if outcome.updated_count == 0:
@@ -565,6 +569,7 @@ def cache(
                             db,
                             override_mode=provider,
                             on_progress=_on_emb_progress,
+                            lyric_gate=shared_lyric_gate(db_path, settings.include_lyric),
                         )
                     )
             if not emb_outcome.ok:
@@ -655,8 +660,9 @@ def snapshots(
     ),
 ) -> None:
     """List saved pre-sort playlist snapshots available for `qmss undo`."""
-    settings = get_settings()
-    list_snapshots_workflow(settings, dirid=dirid, limit=limit, console=console)
+    with _auth_error_boundary("读取快照失败"):
+        settings = get_settings()
+        list_snapshots_workflow(settings, dirid=dirid, limit=limit, console=console)
 
 
 @app.command()

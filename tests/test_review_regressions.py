@@ -85,8 +85,10 @@ def test_restart_never_pairs_old_env_key_with_new_file_endpoint(tmp_path, monkey
     )
     assert Settings(_env_file=env3).openai_api_key == "new-B-synthetic"
 
-    # Key + endpoint given together in the same source (explicit legacy setup) still works.
+    # Environment variables can be edited independently. Require an explicit binding.
     monkeypatch.setenv("QMSS_OPENAI_BASE_URL", "https://a.example.test/v1")
+    assert Settings(_env_file=None).openai_api_key is None
+    monkeypatch.setenv("QMSS_OPENAI_KEY_ENDPOINT", "https://a.example.test/v1")
     s4 = Settings(_env_file=None)
     assert s4.openai_api_key == "old-A-synthetic-marker"
     assert s4.openai_key_endpoint == "https://a.example.test:443/v1"
@@ -414,6 +416,11 @@ def test_dismiss_requires_token_for_the_exact_conflict_seen(tmp_path, monkeypatc
             assert client.post(BASE + "apply", json=body).json()["ok"] is False
         seen = client.post(BASE + "recover", json={}).json()
         assert seen["conflict_kind"] == "still_source" and seen["conflict_token"]
+        assert seen["cloud_diff"]["playlist_title"] == cloud.title
+        assert seen["cloud_diff"]["changed_positions"][0] == {
+            "position": 1, "title": "T1", "previous": None, "next": "T2",
+        }
+        assert client.post(BASE + "recover", json={"preview_id": "expired"}).status_code == 409
 
         cloud.songs = [cloud.songs[1], cloud.songs[0], cloud.songs[2]]  # phone edit after the user looked
         stale = client.post(BASE + "recover", json={

@@ -15,6 +15,7 @@ from ...services import (
     format_provider_chip_text,
     make_demo_qr_data_url,
 )
+from ...services.account_service import snapshot
 from ...sorting import default_loop_closure_for_mode
 from ...storage import SongCacheDB
 from ..schemas import StartQRLoginRequest
@@ -77,9 +78,10 @@ def build_auth_router(state: StudioState) -> APIRouter:
             state.demo_qr_sessions[sid] = payload
             return payload
         try:
+            before = snapshot(state.db_path, state.make_store())
             return await state.qr_auth.start_session(
                 method=method,
-                on_authenticated=state.on_login_authenticated,
+                on_authenticated=lambda cred: state.on_login_authenticated(cred, before),
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="扫码登录失败，请检查登录方式与网络。") from exc

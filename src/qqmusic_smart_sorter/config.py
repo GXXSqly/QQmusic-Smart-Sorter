@@ -43,12 +43,12 @@ def endpoint_identity(value: str | None) -> str:
     if url.scheme not in ("https", "http") or not url.hostname or url.username is not None:
         raise ValueError("请填写不含账号、密钥和参数的 HTTP(S) 地址。")
     port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
-    return f"{url.scheme}://{url.hostname}:{port}{url.path.removesuffix('/')}"
+    host = f"[{url.hostname}]" if ":" in url.hostname else url.hostname
+    return f"{url.scheme}://{host}:{port}{url.path.removesuffix('/')}"
 
 
 _KEY_ALIAS = "QMSS_OPENAI_API_KEY"
 _BIND_ALIAS = "QMSS_OPENAI_KEY_ENDPOINT"
-_URL_ALIAS = "QMSS_OPENAI_BASE_URL"
 
 
 class _BoundKeySource(PydanticBaseSettingsSource):
@@ -56,8 +56,9 @@ class _BoundKeySource(PydanticBaseSettingsSource):
 
     The key and the endpoint it is bound to always come from the same source, so an old
     key left in the process environment can never be paired with a newer endpoint written
-    to `.env`. A legacy unbound key is trusted only when that same source also names the
-    endpoint; otherwise it is dropped and the user must bind it again.
+    to `.env`. A key without an explicit binding (`QMSS_OPENAI_KEY_ENDPOINT`) is never
+    auto-bound to whatever address happens to be configured: it is dropped and the user
+    must bind it again (save it in the settings page, or write the binding by hand).
     """
 
     def __init__(self, settings_cls, sources) -> None:
@@ -69,29 +70,29 @@ class _BoundKeySource(PydanticBaseSettingsSource):
 
     def __call__(self) -> dict:
         layers = [dict(source()) for source in self._sources]  # highest priority first
+        # A caller constructing a pair in one call supplies a new binding. Persistent
+        # sources, including process environment variables, require the explicit marker.
+        init = layers[0]
+        if init.get(_KEY_ALIAS) and init.get("QMSS_OPENAI_BASE_URL"):
+            init.setdefault(_BIND_ALIAS, init["QMSS_OPENAI_BASE_URL"])
         merged: dict = {}
         for layer in reversed(layers):
             merged.update(layer)
         merged.pop(_KEY_ALIAS, None)
         merged.pop(_BIND_ALIAS, None)
-        # An explicit binding outranks an unbound legacy key from a higher-priority layer.
+        # An explicit binding outranks an unbound key from a higher-priority layer.
         owner = next((x for x in layers if _BIND_ALIAS in x), None) or next(
             (x for x in layers if _KEY_ALIAS in x), None
         )
         if owner is None:
             return merged
         key = owner.get(_KEY_ALIAS) or None
-        bound = owner.get(_BIND_ALIAS)
-        if bound is None:
-            url_owner = next((x for x in layers if _URL_ALIAS in x), None)
+        try:
+            bound = endpoint_identity(owner.get(_BIND_ALIAS) or "")
+        except ValueError:
             bound = ""
-            if key and url_owner is owner:
-                try:
-                    bound = endpoint_identity(owner.get(_URL_ALIAS))
-                except ValueError:
-                    bound = ""
-            if not bound:
-                key = None
+        if not bound:
+            key = None
         merged[_KEY_ALIAS] = key
         merged[_BIND_ALIAS] = bound
         return merged

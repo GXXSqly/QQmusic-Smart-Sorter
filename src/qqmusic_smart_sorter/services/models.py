@@ -158,6 +158,7 @@ class DiffPatrolResult:
     fetched_count: int
     skipped_count: int
     active_changed: bool
+    stale: bool = False
 
 
 @dataclass(frozen=True)

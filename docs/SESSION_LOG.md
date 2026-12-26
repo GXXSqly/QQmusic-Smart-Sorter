@@ -144,3 +144,10 @@
   2. `services/playlist_service.py:enrich_playlist_tracks` 支持按需 `provider_factory` 懒构造，网页云端重载命中本地 AI 缓存时零创建 SDK 客户端；
   3. `web/static/js/modals.js:undoSnapshot` 在错误分支同步拦截已关闭弹窗的迟到响应。
 - 在 `tests/test_ux_and_integration.py` 补齐连通性探测释放与懒构造提供方回归测试，`scripts/check_all.py`（295/295 pytest、Ruff、11 个 JS 模块语法、uv.lock 与隐私审计）全绿；仅本地提交，未推送。
+
+
+### 2026-12-26 · 第二轮独立审查返修
+
+- 接续未提交改动，对照 `17a2532` 复审的 3 高、5 中、2 低问题，修复配置并发保存、跨进程歌词授权、账号校验、歌单修订和类型、CLI 脱敏、核验弹窗、Gemini 释放与发布草稿提交绑定。详见 ADR-032 和 CURRENT_STATE。
+- 新增 `services/account_service.py`、`services/privacy.py`、`tests/test_second_review.py` 和 `tests/recovery_modal.mjs`。旧测试补齐假钥匙串和按类型抓取，验证未绑定的环境密钥失效及显式绑定后的正常读取。双语说明补充密钥绑定、歌词开关及解除暂停参数。
+- `scripts/check_all.py` 通过，pytest 从 295 增至 317 项。Kettu 离线演示验证设置及只读巡检。未访问真实账号、歌单写入或外部 AI。仅本地提交，后续重新集成、独立审查并验收本版双平台包和远端流程。

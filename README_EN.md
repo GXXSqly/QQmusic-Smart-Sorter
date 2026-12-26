@@ -234,6 +234,10 @@ uv sync --locked --python 3.12 --all-extras
 uv run python scripts/check_all.py
 ```
 
+Web and CLI processes using the same data directory share the lyrics setting. Turning it off stops old tasks before their next request. Requests already sent cannot be recalled. Use Web settings to enable lyrics again.
+
+Re-save older OpenAI-compatible keys in Web settings to bind them to the service URL. For manual setup, supply `QMSS_OPENAI_API_KEY` and `QMSS_OPENAI_KEY_ENDPOINT` in the same source. Set the latter to the full `QMSS_OPENAI_BASE_URL`, including its path. Unbound keys are ignored.
+
 ```bash
 qmss ui                                     # Launch localhost Web Studio (127.0.0.1:8799)
 qmss ui --demo                              # Launch zero-account offline demo sandbox
@@ -254,7 +258,7 @@ qmss snapshots                              # List snapshots (legacy unowned v1 
 qmss undo <snapshot_id>                     # Preview diff first (deleted songs cannot be recovered); pass --allow-diff on both steps if needed
 qmss undo <snapshot_id> --apply --operation <operation_id>
 qmss recover 53                             # Read-only verification of an interrupted operation without resending
-qmss recover 53 --dismiss --operation <operation_id>  # Explicitly lift pause after inspecting a verified conflict (never auto-retries)
+qmss recover 53 --dismiss --operation <operation_id> --token <token>  # Explicitly lift pause after inspecting a verified conflict (never auto-retries)
 
 # Build standalone Windows (.zip) or macOS (.dmg) locally with live smoke test:
 pip install -e ".[all,packaging]"

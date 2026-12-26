@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Sequence
+from datetime import UTC, datetime
 
 from ..domain import PlaylistSafetyError
 from .schema import CachedPlaylistTracks, PlaylistCatalogItem, PlaylistStateRecord, utc_now_iso
@@ -30,9 +31,11 @@ class _PlaylistStoreMixin:
         song_ids: Sequence[int],
         song_pairs: Sequence[tuple[int, int]] | None = None,
     ) -> None:
-        now = utc_now_iso()
+        now = datetime.now(UTC).isoformat(timespec="microseconds")
+        # Types are bound to this exact row (timestamp + IDs): an older build that rewrites only
+        # the 5 legacy columns leaves them stale, and they are then ignored on read.
         pairs_json = (
-            json.dumps([[int(a), int(b)] for a, b in song_pairs])
+            json.dumps({"at": now, "pairs": [[int(a), int(b)] for a, b in song_pairs]})
             if song_pairs is not None
             else None
         )
@@ -49,20 +52,59 @@ class _PlaylistStoreMixin:
             """,
             (dirid, tid, title, json.dumps([int(x) for x in song_ids]), now, pairs_json),
         )
+        self._bump_revision(dirid)
         self._commit()
 
+    # --- Per-playlist local revision (detects stale cloud responses racing newer local writes) ---
+
+    def _bump_revision(self, dirid: int) -> None:
+        self._conn.execute(
+            "INSERT INTO playlist_revision (dirid, rev) VALUES (?, 1) "
+            "ON CONFLICT(dirid) DO UPDATE SET rev = rev + 1",
+            (int(dirid),),
+        )
+
+    def playlist_revisions(self) -> dict[int, int]:
+        return dict(self._conn.execute("SELECT dirid, rev FROM playlist_revision"))
+
+    def check_revision(self, dirid: int, expected: int) -> None:
+        if self.playlist_revision(dirid) != expected:
+            raise PlaylistSafetyError("歌单在读取期间已变化，请重新加载。")
+
+    def check_catalog(self, expected: dict[int, int]) -> None:
+        if self.playlist_revisions() != expected:
+            raise PlaylistSafetyError("歌单目录已变化，请刷新。")
+
+    def playlist_revision(self, dirid: int) -> int:
+        row = self._conn.execute(
+            "SELECT rev FROM playlist_revision WHERE dirid = ?", (int(dirid),)
+        ).fetchone()
+        return int(row[0]) if row else 0
+
     @staticmethod
-    def _parse_song_pairs(raw: str | None) -> list[tuple[int, int]] | None:
+    def _parse_song_pairs(
+        raw: str | None, song_ids: list[int], updated_at: str
+    ) -> list[tuple[int, int]] | None:
+        """Return the type sequence only if it still describes exactly this baseline row."""
         if not raw:
             return None
-        parsed = json.loads(raw)
+        try:
+            parsed = json.loads(raw)
+        except (TypeError, ValueError):
+            return None
+        if isinstance(parsed, dict):
+            if parsed.get("at") != updated_at:
+                return None
+            parsed = parsed.get("pairs")
         if not isinstance(parsed, list):
             return None
-        return [
-            (int(pair[0]), int(pair[1]))
-            for pair in parsed
-            if isinstance(pair, list) and len(pair) >= 2
-        ]
+        try:
+            pairs = [(int(p[0]), int(p[1])) for p in parsed]
+        except (TypeError, ValueError, IndexError, KeyError):
+            return None
+        if [sid for sid, _ in pairs] != list(song_ids):
+            return None
+        return pairs
 
     def get_playlist_state(self, dirid: int) -> PlaylistStateRecord | None:
         row = self._conn.execute(
@@ -72,36 +114,44 @@ class _PlaylistStoreMixin:
         ).fetchone()
         if row is None:
             return None
+        song_ids = [int(x) for x in json.loads(row[3])]
         return PlaylistStateRecord(
             dirid=int(row[0]),
             tid=int(row[1]),
             title=str(row[2]),
-            song_ids=[int(x) for x in json.loads(row[3])],
+            song_ids=song_ids,
             updated_at=str(row[4]),
-            song_pairs=self._parse_song_pairs(row[5]),
+            song_pairs=self._parse_song_pairs(row[5], song_ids, str(row[4])),
         )
 
     def list_playlist_states(self) -> dict[int, PlaylistStateRecord]:
         rows = self._conn.execute(
             "SELECT dirid, tid, title, song_ids_json, updated_at, song_pairs_json FROM playlist_last_state"
         ).fetchall()
-        return {
-            int(row[0]): PlaylistStateRecord(
+        out: dict[int, PlaylistStateRecord] = {}
+        for row in rows:
+            song_ids = [int(x) for x in json.loads(row[3])]
+            out[int(row[0])] = PlaylistStateRecord(
                 dirid=int(row[0]),
                 tid=int(row[1]),
                 title=str(row[2]),
-                song_ids=[int(x) for x in json.loads(row[3])],
+                song_ids=song_ids,
                 updated_at=str(row[4]),
-                song_pairs=self._parse_song_pairs(row[5]),
+                song_pairs=self._parse_song_pairs(row[5], song_ids, str(row[4])),
             )
-            for row in rows
-        }
+        return out
 
     # --- Instant-load sidebar catalog & playlist track order cache ---
 
     def save_playlist_catalog(self, items: Sequence[tuple[int, ...]]) -> None:
         """Persist `(dirid, tid, title, songnum[, cloud_update_time])` in display order."""
         now = utc_now_iso()
+        previous = {p.dirid: (p.tid, p.title, p.songnum, p.cloud_update_time)
+                    for p in self.load_playlist_catalog()}
+        incoming = {p[0]: (p[1], p[2], p[3], p[4] if len(p) > 4 else 0) for p in items}
+        for dirid in previous.keys() | incoming.keys():
+            if previous.get(dirid) != incoming.get(dirid):
+                self._bump_revision(dirid)
         for item in items:
             for table in ("playlist_last_state", "playlist_tracks_cache"):
                 self._conn.execute(
@@ -177,6 +227,7 @@ class _PlaylistStoreMixin:
                 int(cloud_update_time),
             ),
         )
+        self._bump_revision(dirid)
         self._commit()
 
     def load_playlist_tracks_cache(self, dirid: int) -> CachedPlaylistTracks | None:
@@ -242,8 +293,10 @@ class _PlaylistStoreMixin:
                 """,
                 (int(cloud_update_time), now, int(dirid)),
             )
+        self._bump_revision(dirid)
         self._commit()
 
     def invalidate_playlist_tracks_cache(self, dirid: int) -> None:
         self._conn.execute("DELETE FROM playlist_tracks_cache WHERE dirid = ?", (int(dirid),))
+        self._bump_revision(dirid)
         self._commit()

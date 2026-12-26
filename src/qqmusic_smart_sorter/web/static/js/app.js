@@ -337,6 +337,12 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
       state.playlists = data.playlists;
       document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     }
+    if (data.stale) {
+      renderPlaylists();
+      if (data.active_changed) await reloadCurrentPlaylist(false);
+      showToast('巡检期间歌单已更新，已丢弃过期结果，请重新检查云端变化。', true);
+      return;
+    }
     state.diffsByDirid = {};
     let changedCount = 0;
     for (const d of (data.diffs || [])) {
@@ -436,6 +442,7 @@ async function selectPlaylist(dirid) {
 let requestVersion = 0;
 function beginPreview() {
   document.getElementById('applyBtn').disabled = true;
+  closeModal('recoverModal');
   closeModal('applyModal');
   return ++requestVersion;
 }
@@ -797,6 +804,7 @@ setAuthChangedHandler(async (loggedIn, auth) => {
   ++requestVersion;
   ++catalogVersion;
   stopProgressPolling();
+  closeModal('recoverModal');
   closeModal('applyModal');
   closeModal('snapshotsModal');
   state.playlists = [];

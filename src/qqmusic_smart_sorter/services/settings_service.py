@@ -8,9 +8,12 @@ Security invariants:
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
@@ -73,11 +76,77 @@ def _format_env_assignment(key: str, value: str) -> str:
     return f"{key}={cleaned}"
 
 
-def update_env_file(env_path: Path, updates: dict[str, str]) -> None:
-    """Atomically update selected keys in `.env` while preserving comments and other keys."""
-    if not updates:
-        return
+class ConfigConflictError(RuntimeError):
+    """The `.env` file changed since this process read it (another window or instance saved)."""
 
+    def __init__(self) -> None:
+        super().__init__("配置已被其他窗口或实例修改，未保存。已载入最新配置，请检查后重新保存。")
+
+
+def env_fingerprint(env_path: Path) -> str:
+    """Version of the `.env` file as read right now (content hash; `missing` if absent)."""
+    try:
+        return hashlib.sha256(env_path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "missing"
+
+
+@contextmanager
+def env_file_lock(env_path: Path, *, timeout: float = 5.0) -> Iterator[None]:
+    """Keep the inode stable. Closing the file releases the lock even after a crash."""
+    env_path.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + timeout
+    with env_path.with_name(env_path.name + ".lock").open("a+b") as stream:
+        stream.seek(0)
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise ConfigConflictError() from None
+                time.sleep(0.05)
+        yield
+
+
+def update_env_file(
+    env_path: Path,
+    updates: dict[str, str],
+    *,
+    expected_fingerprint: str | None = None,
+    privacy_db: Path | None = None,
+) -> str:
+    """Atomically update selected keys in `.env` while preserving comments and other keys.
+
+    Runs under `env_file_lock`. With `expected_fingerprint`, refuses (ConfigConflictError)
+    when the file changed since it was read, so values from different versions (e.g. an
+    old address with a newer key) can never be stitched together. Returns the new version.
+    """
+    with env_file_lock(env_path):
+        if expected_fingerprint is not None and env_fingerprint(env_path) != expected_fingerprint:
+            raise ConfigConflictError()
+        # Serialize the shared policy and file update. If either write fails, err
+        # on the side of keeping lyrics disabled.
+        from .privacy import set_lyric_privacy
+
+        choice = updates.get("QMSS_INCLUDE_LYRIC")
+        if privacy_db and choice == "false":
+            set_lyric_privacy(privacy_db, False)
+        if updates:
+            _write_env_updates(env_path, updates)
+        if privacy_db and choice == "true":
+            set_lyric_privacy(privacy_db, True)
+        return env_fingerprint(env_path)
+
+
+def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
     clean_updates = {k: sanitize_env_value(v) for k, v in updates.items()}
     env_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -228,23 +297,23 @@ def merge_settings_patch(
         if cleaned and not (cleaned.startswith("http://") or cleaned.startswith("https://")):
             raise ValueError("OpenAI 兼容接口地址必须以 http:// 或 https:// 开头。")
         updates_model["openai_base_url"] = cleaned or None
-        env_updates["QMSS_OPENAI_BASE_URL"] = cleaned
+
 
     endpoint = endpoint_identity(updates_model.get("openai_base_url", current.openai_base_url))
-    changed = endpoint != current.openai_key_endpoint
-    if openai_base_url is not None or openai_api_key or clear_openai_api_key:
-        updates_model["openai_key_endpoint"] = endpoint
-        env_updates["QMSS_OPENAI_KEY_ENDPOINT"] = endpoint
-
-    if clear_openai_api_key or (changed and not (openai_api_key or "").strip()):
-        updates_model["openai_api_key"] = None
-        env_updates["QMSS_OPENAI_API_KEY"] = ""
-    elif openai_api_key is not None and openai_api_key.strip() != "":
-        if not endpoint:
+    new_key = (openai_api_key or "").strip()
+    # Leave the entire group untouched on an unrelated save. Never copy a secret
+    # from the process environment into the file or rebind a key already on disk.
+    if (openai_base_url is not None and endpoint != endpoint_identity(current.openai_base_url)
+            or new_key or clear_openai_api_key):
+        if new_key and not clear_openai_api_key and not endpoint:
             raise ValueError("保存密钥前请先指定服务地址。")
-        cleaned = sanitize_env_value(openai_api_key)
-        updates_model["openai_api_key"] = cleaned
-        env_updates["QMSS_OPENAI_API_KEY"] = cleaned
+        key = "" if clear_openai_api_key else sanitize_env_value(new_key)
+        updates_model.update(openai_key_endpoint=endpoint, openai_api_key=key or None)
+        env_updates.update(
+            QMSS_OPENAI_BASE_URL=updates_model.get("openai_base_url", current.openai_base_url) or "",
+            QMSS_OPENAI_KEY_ENDPOINT=endpoint,
+            QMSS_OPENAI_API_KEY=key,
+        )
 
     if openai_model is not None:
         cleaned = sanitize_env_value(openai_model)

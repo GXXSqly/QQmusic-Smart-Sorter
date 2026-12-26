@@ -102,9 +102,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
     ) -> dict[str, Any]:
         cfg = state.settings
         normalized_scope = "account" if scope.strip().lower() == "account" else "all"
-        cred, _ = state.load_keyring_credential(force_reload=True)
-        if cred is not None and cred.is_valid():
-            state.ensure_active_account(cred.musicid)
+        cred, session = state.sync_account()  # keyring read + activation in one account mutex
         auth_info = state.get_auth_summary()
 
         default_provider_key: str | None = None
@@ -116,9 +114,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
             except Exception:
                 default_provider_key = None
 
-        with SongCacheDB(db_path) as db:
-            if cred:
-                db.check_session(state.account_session)
+        with SongCacheDB(db_path) as db, db.atomic(session):
             account_song_ids = db.get_active_account_song_ids() if state.demo_mode or cred else set()
             song_filter = account_song_ids if normalized_scope == "account" else None
             songs, total_matched = db.list_cached_songs_page(

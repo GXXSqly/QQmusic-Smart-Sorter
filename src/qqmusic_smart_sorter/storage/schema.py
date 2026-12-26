@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 
 @dataclass(frozen=True)
@@ -128,6 +128,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
             cloud_update_time INTEGER NOT NULL DEFAULT 0
         );
 
+        CREATE TABLE IF NOT EXISTS playlist_revision (
+            dirid INTEGER PRIMARY KEY,
+            rev INTEGER NOT NULL
+        );
+
         CREATE TABLE IF NOT EXISTS app_meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
@@ -163,6 +168,16 @@ def init_schema(conn: sqlite3.Connection) -> None:
     }
     if "song_pairs_json" not in state_cols:
         conn.execute("ALTER TABLE playlist_last_state ADD COLUMN song_pairs_json TEXT")
+    # A legacy five-column UPSERT never updates the type metadata. Invalidate it
+    # even if the IDs and the legacy second-resolution timestamp are unchanged.
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS clear_legacy_pairs
+        AFTER UPDATE OF song_ids_json, tid, updated_at ON playlist_last_state
+        WHEN NEW.song_pairs_json IS NOT NULL AND NEW.song_pairs_json = OLD.song_pairs_json
+        BEGIN
+            UPDATE playlist_last_state SET song_pairs_json = NULL WHERE dirid = NEW.dirid;
+        END
+    """)
     archive_cols = {
         row[1] for row in conn.execute("PRAGMA table_info(account_playlist_archive)").fetchall()
     }

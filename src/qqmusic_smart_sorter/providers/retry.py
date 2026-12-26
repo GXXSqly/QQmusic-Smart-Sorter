@@ -41,6 +41,10 @@ def format_safe_upstream_error(
     extra_secrets: Iterable[str] = (),
 ) -> str:
     """Return a browser- and log-safe error summary that NEVER leaks upstream response bodies or keys."""
+    from .send_policy import OutboundCancelled
+
+    if isinstance(exc, OutboundCancelled):
+        return f"{action}：{exc}"  # our own fixed, reviewed wording
     status = _extract_status_code(exc)
     exc_name = type(exc).__name__
     if status in (401, 403):

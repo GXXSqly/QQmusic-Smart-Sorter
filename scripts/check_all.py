@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             for js_file in js_files:
                 _run_step(f"JS syntax ({js_file.name})", [node_bin, "--check", str(js_file)])
+            _run_step("Recovery modal race", [node_bin, str(REPO_ROOT / "tests" / "recovery_modal.mjs")])
         else:
             print("[check] Skipping JS syntax check (`node` not found on PATH)")
 

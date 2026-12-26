@@ -48,6 +48,7 @@ from ..domain import (
     extract_lyric_snippet as extract_lyric_snippet,
 )
 from ..providers.base import SongNativeFeatures
+from ..providers.send_policy import OutboundCancelled, lyrics_allowed_now
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
@@ -350,7 +351,11 @@ class SafeQQMusicClient:
         for attempt in range(attempts + 1):
             try:
                 await self._polite_pause()
+                if op_name == "get_lyric" and not lyrics_allowed_now():
+                    return None, None, False
                 return (await call(), None, False)
+            except OutboundCancelled:
+                raise
             except _AUTH_FATAL_ERRORS:
                 raise
             except _TRANSIENT_FETCH_ERRORS as exc:
@@ -489,7 +494,8 @@ class SafeQQMusicClient:
                 transient_failure = transient_failure or is_transient
 
         # 5) Short lyric snippet (mood/theme context for AI; non-transient API "no lyric" is benign)
-        if include_lyric and song.mid:
+        #    The privacy gate is re-checked right before this request (may raise OutboundCancelled).
+        if include_lyric and song.mid and lyrics_allowed_now():
             lrc_resp, err, is_transient = await self._call_native_endpoint(
                 "get_lyric",
                 song.id,

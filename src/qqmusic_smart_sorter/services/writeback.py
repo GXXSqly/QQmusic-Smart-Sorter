@@ -286,6 +286,16 @@ def _summarize_cloud_diff(live: list[TrackMeta], expected: list[tuple[int, int]]
         "moved_positions": moved_positions,
         "matches_source": matches_source,
         "live_titles_preview": [t.title for t in live[:6]],
+        "changed_positions": [
+            {
+                "position": i + 1,
+                "title": live[i].title if i < len(live) else None,
+                "previous": live[i - 1].title if 0 < i <= len(live) else None,
+                "next": live[i + 1].title if i + 1 < len(live) else None,
+            }
+            for i in range(max(len(live), len(expected)))
+            if i >= len(live) or i >= len(expected) or live_pairs[i] != expected[i]
+        ],
     }
 
 
@@ -380,6 +390,7 @@ async def execute(
                 raise PlaylistSafetyError("云端目录曲目数与详情不一致。")
             if _pairs(live) != expected:
                 cloud_diff = _summarize_cloud_diff(live, expected, op.plan.get("source"))
+                cloud_diff["playlist_title"] = entry[1]
                 if local:
                     conflict_kind = "cloud_drifted_after_verify"
                     msg = (

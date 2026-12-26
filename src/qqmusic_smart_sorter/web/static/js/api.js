@@ -12,6 +12,7 @@ export const state = {
   loopClosure: null,
   chartMode: 'energy',
   preview: null,
+  recovery: null,
   lockedPositions: {},
   shuffleSeed: 42,
   progressTimer: null,
@@ -44,6 +45,11 @@ export function showToast(msg, isError = false) {
 }
 
 export function closeModal(id) {
+  if (id === 'recoverModal') {
+    state.recovery = null;
+    const summary = document.getElementById('recoverSummary');
+    if (summary) summary.textContent = '';
+  }
   const el = document.getElementById(id);
   if (el) el.style.display = 'none';
 }

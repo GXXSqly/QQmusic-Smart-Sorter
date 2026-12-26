@@ -292,6 +292,8 @@ async def test_cli_reuses_unseeded_shuffle_and_handles_late_list(tmp_path, monke
     async def login(*args):
         return Credential(musicid=owner, musickey="dummy")
 
+    monkeypatch.setattr(workflow.KeyringCredentialStore, "load",
+                        lambda _: Credential(musicid=owner, musickey="dummy"))
     monkeypatch.setattr(workflow, "_require_credential", login)
     monkeypatch.setattr(workflow, "SafeQQMusicClient", lambda *a, **kw: MockClient())
     monkeypatch.setattr(asyncio, "sleep", AsyncMock())

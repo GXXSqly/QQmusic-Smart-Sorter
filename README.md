@@ -285,7 +285,9 @@ qmss ui --app --auto-exit  # 可选独立无地址栏窗口 + 关窗 14 秒自�
 
 仅在 `incremental_insert`（增量精准插空）模式下，默认优先保留 QQ 音乐云端最新的老歌相对顺序（保留手机手调），冲突时可在网页切换或通过 `--base-order history` 切回上次整理顺序；其他六种模式及默认模式不变。
 
-歌词默认开启。使用外部 AI 时，分析与版本补全可能发送歌曲资料、最多 140 字歌词及 4 个关联歌单标题。设置中关闭歌词或配置 `QMSS_INCLUDE_LYRIC=false` 可跳过抓取并排除旧片段，保留本地缓存。单次排序可加 `--no-lyric`。原生模式不调用外部 AI。更换兼容接口地址或路径后请重新填写密钥。
+歌词默认开启。使用外部 AI 时，分析与版本补全可能发送歌曲资料、最多 140 字歌词及 4 个关联歌单标题。设置中关闭歌词或配置 `QMSS_INCLUDE_LYRIC=false` 可跳过抓取并排除旧片段，保留本地缓存。单次排序可加 `--no-lyric`。原生模式不调用外部 AI。使用相同数据目录的网页与 CLI 共享歌词开关。关闭后，旧任务会在下一次请求前停止，已发出的请求无法撤回。重新开启请在网页设置中勾选并保存。
+
+更换兼容接口地址或路径后请重新填写密钥。旧版未绑定的密钥会被忽略。在网页设置里重新保存一次即可绑定。手动配置时，请在同一来源填写 `QMSS_OPENAI_API_KEY` 和 `QMSS_OPENAI_KEY_ENDPOINT`，后者填与 `QMSS_OPENAI_BASE_URL` 相同的完整服务地址。
 
 所有核心能力同样通过共享服务层完整提供给 `qmss` 命令行（排序和还原默认只预演，确认时使用预览给出的操作号）：
 
@@ -308,7 +310,7 @@ qmss snapshots                              # 查看历史备份快照列表（�
 qmss undo <snapshot_id>                     # 先核对还原差异与顺序（已删歌曲无法找回），允许差异时两步都加 --allow-diff
 qmss undo <snapshot_id> --apply --operation <operation_id>
 qmss recover 53                             # 只读核验待处理操作，区分冲突类型，绝不重发排序
-qmss recover 53 --dismiss --operation <operation_id>  # 确认冲突差异后显式解除暂停（不自动重试）
+qmss recover 53 --dismiss --operation <operation_id> --token <token>  # 确认冲突差异后显式解除暂停（不自动重试）
 ```
 
 ---

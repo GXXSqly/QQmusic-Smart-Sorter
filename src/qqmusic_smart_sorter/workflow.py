@@ -44,12 +44,14 @@ from .services import (
     FULL_COMPARE_MODES,
     MODE_LABELS,
     TrackMeta,
+    account_service,
     build_sort_proof_report,
     enrich_playlist_tracks,
     patrol_playlists_diff,
     select_playlist,
 )
 from .services.playlist_loader import resolve_compare_loop_closure
+from .services.privacy import shared_lyric_gate, sync_lyric_privacy
 from .services.writeback import execute, prepare, prepare_undo
 from .sorting import SortResult, compute_fusion_similarity_matrix, sort_playlist
 from .storage import PlaylistSnapshot, SnapshotManager, SongCacheDB
@@ -102,19 +104,6 @@ def _credential_store(settings: Settings) -> KeyringCredentialStore:
     )
 
 
-def _same_login(a: Credential | None, b: Credential | None) -> bool:
-    if a is None or b is None:
-        return a is b
-    return (a.musicid, a.musickey) == (b.musicid, b.musickey)
-
-
-def _safe_load(store: KeyringCredentialStore) -> Credential | None:
-    try:
-        return store.load()
-    except Exception:
-        return None
-
-
 async def _require_credential(settings: Settings, console: Console) -> Credential:
     """Validate the stored credential online. Never saves: see `_require_account`."""
     cred = await load_or_refresh_credential(
@@ -131,31 +120,15 @@ async def _require_credential(settings: Settings, console: Console) -> Credentia
 async def _require_account(settings: Settings, console: Console) -> tuple[Credential, tuple[int, int]]:
     """Validate the login, then commit it only if nobody logged in/out meanwhile.
 
-    The account generation and the keyring credential are captured BEFORE validation. After
-    the (slow, networked) check returns, both are re-checked inside the shared short account
-    mutex (SQLite `BEGIN IMMEDIATE`, also used by web/CLI login, logout and refresh). A stale
-    result is never saved to the keyring and never re-activates an old account.
+    Uses the shared account service (`services.account_service`): generation and keyring are
+    captured BEFORE the slow check and re-checked inside the shared account mutex afterwards.
+    A stale result is never saved to the keyring and never re-activates an old account.
     """
     db_path = settings.data_dir / "songs_profile.db"
     store = _credential_store(settings)
-    with SongCacheDB(db_path) as db:
-        before = db.session()
-    loaded = _safe_load(store)
+    before = account_service.snapshot(db_path, store)
     cred = await _require_credential(settings, console)
-    changed = PlaylistSafetyError("登录状态在校验期间发生变化（可能已切换或退出账号），请重新运行命令。")
-    with SongCacheDB(db_path) as db:
-        if db.session() != before:
-            raise changed
-        with db.atomic(before):
-            current = _safe_load(store)
-            if not _same_login(current, loaded):
-                raise changed
-            if current is not None:
-                if current.musicid != cred.musicid:
-                    raise changed
-                if not _same_login(current, cred):
-                    store.save(cred)  # refreshed credential of the very same account
-            session = db.activate(cred.musicid)
+    session = account_service.commit_validated(db_path, store, before, cred)
     return cred, session
 
 
@@ -172,7 +145,11 @@ async def _enrich_with_rich_progress(
     console: Console,
     auth_scope: object | None = None,
     source_scope: object | None = None,
+    settings: Settings | None = None,
 ) -> tuple[list[SongNativeFeatures], list[SongMusicProfile], int, int, int]:
+    if settings is not None:
+        include_lyric = include_lyric and sync_lyric_privacy(db.db_path, settings.include_lyric)
+    lyric_gate = shared_lyric_gate(db.db_path, include_lyric)
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -210,6 +187,7 @@ async def _enrich_with_rich_progress(
             on_progress=_on_progress,
             auth_scope=auth_scope,
             source_scope=source_scope,
+            lyric_gate=lyric_gate,
         )
 
 
@@ -236,6 +214,8 @@ async def list_playlists_workflow(settings: Settings, *, console: Console) -> No
     """Read-only display of all user-created playlists + local SQLite cache stats."""
     settings.ensure_local_dirs()
     cred, session = await _require_account(settings, console)
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+        revisions = db.playlist_revisions()
 
     async with SafeQQMusicClient(
         cred,
@@ -247,6 +227,7 @@ async def list_playlists_workflow(settings: Settings, *, console: Console) -> No
 
     valid_pls = [pl for pl in playlists if not pl.invalid]
     with SongCacheDB(settings.data_dir / "songs_profile.db") as db, db.atomic(session):
+        db.check_catalog(revisions)
         db.save_playlist_catalog(
             [(pl.dirid, pl.id, pl.title, pl.songnum, pl.update_time) for pl in valid_pls]
         )
@@ -340,6 +321,8 @@ async def sort_playlist_workflow(
             if mode == SortMode.SMART_SHUFFLE and shuffle_seed is None:
                 shuffle_seed = randbelow(2**31)
 
+            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+                revisions = db.playlist_revisions()
             target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
                 client,
                 playlist_selector=playlist_selector,
@@ -352,6 +335,7 @@ async def sort_playlist_workflow(
 
             with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
                 with db.atomic(session):
+                    db.check_revision(target_pl.dirid, revisions.get(target_pl.dirid, 0))
                     db.save_playlist_tracks_cache(
                         dirid=target_pl.dirid,
                         tid=target_pl.id,
@@ -360,6 +344,7 @@ async def sort_playlist_workflow(
                         tracks=[t.to_dict() for t in tracks],
                         cloud_update_time=target_pl.update_time,
                     )
+                    revision = db.playlist_revision(target_pl.dirid)
 
                 (
                     ordered_natives,
@@ -379,7 +364,10 @@ async def sort_playlist_workflow(
                     console=console,
                     auth_scope=session,
                     source_scope=("qqmusic_cli", id(client)),
+                    settings=settings,
                 )
+                db.check_session(session)
+                db.check_revision(target_pl.dirid, revision)
                 if degraded_count > 0:
                     console.print(
                         f"[yellow]⚠ 有 {degraded_count} 首歌曲的原生信号抓取遇到瞬时网络/限流异常，"
@@ -463,10 +451,9 @@ def list_snapshots_workflow(
 ) -> list[PlaylistSnapshot]:
     """List locally saved playlist order snapshots."""
     mgr = SnapshotManager(settings.snapshot_dir)
-    cred = KeyringCredentialStore(
-        service_name=settings.keyring_service_name,
-        account_name=settings.keyring_account_name,
-    ).load()
+    cred = account_service.snapshot(
+        settings.data_dir / "songs_profile.db", _credential_store(settings)
+    ).credential
     owner_id = cred.musicid if cred else 0
     snaps = mgr.list_snapshots(dirid=dirid, limit=limit, owner=owner_id, include_unowned=True)
     if mgr.damaged_count:
@@ -605,6 +592,8 @@ async def compare_playlist_workflow(
             delay_max=settings.request_delay_max,
             device_path=settings.device_cache_path,
         ) as client:
+            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+                revisions = db.playlist_revisions()
             target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
                 client,
                 playlist_selector=playlist_selector,
@@ -612,6 +601,7 @@ async def compare_playlist_workflow(
             )
             with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
                 with db.atomic(session):
+                    db.check_revision(target_pl.dirid, revisions.get(target_pl.dirid, 0))
                     db.save_playlist_tracks_cache(
                         dirid=target_pl.dirid,
                         tid=target_pl.id,
@@ -620,6 +610,7 @@ async def compare_playlist_workflow(
                         tracks=[t.to_dict() for t in tracks],
                         cloud_update_time=target_pl.update_time,
                     )
+                    revision = db.playlist_revision(target_pl.dirid)
                 ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
                     client=client,
                     songs=songs,
@@ -632,7 +623,10 @@ async def compare_playlist_workflow(
                     console=console,
                     auth_scope=session,
                     source_scope=("qqmusic_cli", id(client)),
+                    settings=settings,
                 )
+                db.check_session(session)
+                db.check_revision(target_pl.dirid, revision)
     finally:
         await close_provider_quietly(provider)
 
@@ -687,6 +681,8 @@ async def proof_playlist_workflow(
             delay_max=settings.request_delay_max,
             device_path=settings.device_cache_path,
         ) as client:
+            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+                revisions = db.playlist_revisions()
             target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
                 client,
                 playlist_selector=playlist_selector,
@@ -694,6 +690,7 @@ async def proof_playlist_workflow(
             )
             with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
                 with db.atomic(session):
+                    db.check_revision(target_pl.dirid, revisions.get(target_pl.dirid, 0))
                     db.save_playlist_tracks_cache(
                         dirid=target_pl.dirid,
                         tid=target_pl.id,
@@ -702,6 +699,7 @@ async def proof_playlist_workflow(
                         tracks=[t.to_dict() for t in tracks],
                         cloud_update_time=target_pl.update_time,
                     )
+                    revision = db.playlist_revision(target_pl.dirid)
                 ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
                     client=client,
                     songs=songs,
@@ -714,7 +712,10 @@ async def proof_playlist_workflow(
                     console=console,
                     auth_scope=session,
                     source_scope=("qqmusic_cli", id(client)),
+                    settings=settings,
                 )
+                db.check_session(session)
+                db.check_revision(target_pl.dirid, revision)
                 anchor_song_ids: list[int] | None = None
                 anchor_song_pairs: list[tuple[int, int]] | None = None
                 if mode == SortMode.INCREMENTAL_INSERT:
@@ -784,4 +785,6 @@ async def diff_playlists_workflow(
         ) as client:
             patrol = await patrol_playlists_diff(client, db, session=session)
 
+    if patrol.stale:
+        raise PlaylistSafetyError("巡检期间歌单已更新，已丢弃过期结果，请重新巡检。")
     return render_diff_table(patrol, tracked, show_all=show_all, console=console)

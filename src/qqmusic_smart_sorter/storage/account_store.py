@@ -37,6 +37,31 @@ class _AccountStoreMixin:
         )
         self._commit()
 
+    # --- Shared privacy settings (same data dir => every CLI / web process / task sees it) ---
+
+    def lyric_privacy(self) -> tuple[bool | None, int]:
+        """Return `(include_lyric or None if never recorded, version)`."""
+        row = self._conn.execute(
+            "SELECT (SELECT value FROM app_meta WHERE key='privacy_include_lyric'),"
+            "(SELECT value FROM app_meta WHERE key='privacy_version')"
+        ).fetchone()
+        value = None if row[0] is None else row[0] == "1"
+        return value, int(row[1] or 0)
+
+    def set_lyric_privacy(self, include_lyric: bool) -> int:
+        """Record the lyric choice; bumps the version only when the value actually changes."""
+        value, version = self.lyric_privacy()
+        if value is not None and value == bool(include_lyric):
+            return version
+        version += 1
+        self._conn.executemany(
+            "INSERT INTO app_meta (key, value) VALUES (?, ?) "
+            "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [("privacy_include_lyric", "1" if include_lyric else "0"), ("privacy_version", str(version))],
+        )
+        self._commit()
+        return version
+
     def activate(self, owner: int) -> tuple[int, int]:
         if owner <= 0:
             raise PlaylistSafetyError("无法确认账号归属。")

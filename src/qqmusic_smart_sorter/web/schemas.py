@@ -50,6 +50,7 @@ class UndoSnapshotRequest(BaseModel):
 
 
 class RecoverRequest(BaseModel):
+    preview_id: str = ""
     acknowledge_conflict: bool = False
     operation_id: str = ""
     conflict_token: str = ""
@@ -99,6 +100,8 @@ class UpdateSettingsRequest(BaseModel):
     clear_openai_api_key: bool = False
     openai_model: str | None = None
     openai_embedding_model: str | None = None
+    # Version (`config_version` from GET /api/settings) the form was built from; stale saves get 409.
+    config_version: str | None = None
 
 
 class TestAIConnectivityRequest(UpdateSettingsRequest):

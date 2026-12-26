@@ -472,6 +472,9 @@ class _FakeCloudClient:
         total = self.declared_total_override if self.declared_total_override is not None else len(self.songs)
         return SimpleNamespace(total=total), list(self.songs)
 
+    async def fetch_song_native_features(self, song, **kwargs):
+        return SongNativeFeatures(song_id=song.id, song_type=song.type, title=song.name)
+
     async def reorder_songs_safe(self, *, dirid: int, tid: int, current_songs, target_songs) -> bool:
         from qqmusic_smart_sorter.qqmusic.client import validate_reorder_permutation
 

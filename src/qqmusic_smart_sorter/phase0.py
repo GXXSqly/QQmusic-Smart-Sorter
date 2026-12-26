@@ -38,6 +38,7 @@ from .qqmusic import (
     SongNativeSignalReport,
     validate_test_playlist_deletion,
 )
+from .services import account_service
 
 # Curated diverse catalog queries spanning genres, languages, and eras
 DEFAULT_SAMPLE_QUERIES: tuple[str, ...] = (
@@ -126,10 +127,18 @@ async def _ensure_credential(
         service_name=settings.keyring_service_name,
         account_name=settings.keyring_account_name,
     )
-    cred = await load_or_refresh_credential(
+    db_path = settings.data_dir / "songs_profile.db"
+    # Shared account service: a late validation never saves a stale refresh over a newer login.
+    cred, _ = await account_service.validate_and_commit(
+        db_path,
         store,
-        device_path=settings.device_cache_path,
-        on_status=console.print,
+        lambda: load_or_refresh_credential(
+            store,
+            device_path=settings.device_cache_path,
+            on_status=console.print,
+            persist_refreshed=False,
+        ),
+        activate=False,
     )
     if cred is not None:
         summary = summarize_credential(cred)
@@ -147,7 +156,9 @@ async def _ensure_credential(
         method = console.input("请选择扫码方式 [bold](qq / wx / mobile)[/bold]，默认 qq: ").strip() or "qq"
 
     qr_type = parse_login_type(method)
-    cred = await qr_login_interactive(qr_type, store=store, on_status=console.print)
+    before = account_service.snapshot(db_path, store)
+    cred = await qr_login_interactive(qr_type, store=None, on_status=console.print)
+    account_service.save_new_login(db_path, store, cred, before)
     summary = summarize_credential(cred)
     console.print(
         f"[green]扫码登录成功！[/green] musicid={summary.musicid} "
@@ -485,10 +496,16 @@ async def cleanup_last_phase0_playlist(
         service_name=settings.keyring_service_name,
         account_name=settings.keyring_account_name,
     )
-    cred = await load_or_refresh_credential(
+    cred, _ = await account_service.validate_and_commit(
+        settings.data_dir / "songs_profile.db",
         store,
-        device_path=settings.device_cache_path,
-        on_status=console.print,
+        lambda: load_or_refresh_credential(
+            store,
+            device_path=settings.device_cache_path,
+            on_status=console.print,
+            persist_refreshed=False,
+        ),
+        activate=False,
     )
     if cred is None:
         raise RuntimeError("未检测到有效登录态，请先运行 `qmss login` 后再执行清理。")

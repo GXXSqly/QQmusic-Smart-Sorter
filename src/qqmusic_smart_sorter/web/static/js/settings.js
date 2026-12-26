@@ -54,6 +54,8 @@ function collectSettingsDraft() {
     clear_openai_api_key: Boolean(document.getElementById('setClearOpenaiKey').checked),
     openai_model: (document.getElementById('setOpenaiModel').value || '').trim(),
     openai_embedding_model: (document.getElementById('setOpenaiEmbedding').value || '').trim(),
+    // Version of the configuration this form was loaded from (stale forms are refused).
+    config_version: _loadedSettings ? _loadedSettings.config_version : undefined,
   };
   return payload;
 }
@@ -201,6 +203,10 @@ export async function saveSettings() {
     }
   } catch (err) {
     showToast(err.message, true);
+    if (err.status === 409) {
+      // Configuration changed elsewhere: reload the form from the latest saved version.
+      await openSettingsModal();
+    }
   } finally {
     btn.disabled = false;
     btn.textContent = oldText;

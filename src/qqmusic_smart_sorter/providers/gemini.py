@@ -82,7 +82,13 @@ class GeminiProvider(FeatureProvider):
         return self._embedding_model
 
     async def aclose(self) -> None:
-        await self._client.aio.aclose()
+        if getattr(self, "_closed", False):
+            return
+        self._closed = True
+        try:
+            await self._client.aio.aclose()
+        finally:
+            self._client.close()
 
     async def analyze_songs(
         self,

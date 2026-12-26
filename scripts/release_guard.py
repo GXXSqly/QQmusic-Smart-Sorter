@@ -56,19 +56,39 @@ def check_asset_versions(names: list[str], *, version: str, tag: str = "") -> li
     return errors
 
 
+def check_tag_target(refs: str, tag: str, expected_sha: str) -> list[str]:
+    """Allow an absent draft tag, or the exact commit (peel annotated tags)."""
+    name = f"refs/tags/{tag}"
+    targets = {}
+    for line in refs.splitlines():
+        fields = line.split()
+        if len(fields) != 2 or fields[1] not in (name, name + "^{}") or fields[1] in targets:
+            return ["unexpected remote tag reference"]
+        targets[fields[1]] = fields[0]
+    if targets and (name not in targets or targets.get(name + "^{}", targets[name]) != expected_sha):
+        return ["existing tag does not point at the verified commit"]
+    return []
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
     run_p = sub.add_parser("run")
     run_p.add_argument("--meta", required=True)
     run_p.add_argument("--expected-sha", required=True)
+    tag = sub.add_parser("tag")
+    tag.add_argument("--refs", required=True)
+    tag.add_argument("--tag", required=True)
+    tag.add_argument("--expected-sha", required=True)
     assets_p = sub.add_parser("assets")
     assets_p.add_argument("--dir", required=True)
     assets_p.add_argument("--version", required=True)
     assets_p.add_argument("--tag", default="")
     args = parser.parse_args(argv)
 
-    if args.cmd == "run":
+    if args.cmd == "tag":
+        errors = check_tag_target(Path(args.refs).read_text(encoding="utf-8"), args.tag, args.expected_sha)
+    elif args.cmd == "run":
         meta = json.loads(Path(args.meta).read_text(encoding="utf-8"))
         errors = check_reuse_run(meta, expected_sha=args.expected_sha)
     else:

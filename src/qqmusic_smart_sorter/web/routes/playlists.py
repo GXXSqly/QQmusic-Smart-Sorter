@@ -69,7 +69,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
         session = state.begin_session()
         if not force_cloud:
-            with SongCacheDB(db_path) as db:
+            with SongCacheDB(db_path) as db, db.atomic(session):
                 cached_catalog = db.load_playlist_catalog()
                 if cached_catalog:
                     tracked_map = db.list_playlist_states()
@@ -78,10 +78,13 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         cached_catalog, tracked_map, cache_stats, from_cache=True
                     )
 
+        with SongCacheDB(db_path) as db:
+            revisions = db.playlist_revisions()
         playlists = await state.run_cloud_read(lambda c: c.list_created_playlists())
         valid_playlists = [pl for pl in playlists if not pl.invalid]
 
         with SongCacheDB(db_path) as db, db.atomic(session):
+            db.check_catalog(revisions)
             db.save_playlist_catalog(
                 [(pl.dirid, pl.id, pl.title, pl.songnum, pl.update_time) for pl in valid_playlists]
             )
@@ -141,6 +144,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             "playlists": refreshed_playlists,
             "from_cache": False,
             "active_changed": patrol.active_changed,
+            "stale": patrol.stale,
             "fetched_count": patrol.fetched_count,
             "skipped_count": patrol.skipped_count,
         }
@@ -161,6 +165,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         session = state.begin_session()
         state.progress.pop(dirid, None)
         cfg = state.settings
+        lyric_gate = state.outbound_gate(cfg)
         if state.demo_mode:
             selected_mode = req.provider or cfg.ai_provider
             provider_key = (
@@ -216,6 +221,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         if state.demo_mode or (not req.force_cloud and not req.refresh_native):
             with SongCacheDB(db_path) as db:
                 db.check_session(session)
+                revision = db.playlist_revision(dirid)
                 cached_pl = db.load_playlist_tracks_cache(dirid)
                 if (
                     cached_pl is not None
@@ -226,7 +232,10 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     song_ids = [t.song_id for t in tracks]
                     native_map = db.get_native_map(song_ids)
 
-                    if all(sid in native_map for sid in song_ids):
+                    # The shared table has one row per ID. A type mismatch (including
+                    # mixed variants in this playlist) must use per-type enrichment.
+                    if all(t.song_id in native_map and
+                           native_map[t.song_id].song_type == t.song_type for t in tracks):
                         ordered_natives = [native_map[sid] for sid in song_ids]
                         backfill_missing_covers(
                             tracks, ordered_natives, db, native_map=native_map
@@ -267,7 +276,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                                     refresh_ai=req.refresh_ai,
                                     auth_scope=(session, bool(state.demo_mode)),
                                     provider_scope=("ai_studio", id(state), id(cfg)),
-                                    lyric_gate=state.outbound_gate(cfg),
+                                    lyric_gate=lyric_gate,
                                     close_after=True,
                                 )
                             except asyncio.CancelledError:
@@ -294,6 +303,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                             prog.stage = "done"
                             prog.message = "加载完成"
 
+                        if db.playlist_revision(dirid) != revision:
+                            raise HTTPException(409, "歌单已经更新，请重新加载。")
+                        db.check_session(session)
                         ordered_profiles = [profile_map[sid] for sid in song_ids]
                         saved_state = db.get_playlist_state(dirid)
                         ctx = build_loaded_playlist_context(
@@ -323,6 +335,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         state.progress[dirid] = prog
 
         try:
+            with SongCacheDB(db_path) as db, db.atomic(session):
+                revisions = db.playlist_revisions()
+                revision = revisions.get(dirid, 0)
             target_pl = state.catalog_by_dirid.get(dirid)
             if target_pl is None:
                 with SongCacheDB(db_path) as db:
@@ -333,15 +348,17 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             async def _fetch_playlist_from_cloud(
                 client: SafeQQMusicClient,
             ) -> tuple[PlaylistCatalogItem, int, list[Song]]:
-                nonlocal target_pl
+                nonlocal target_pl, revision
                 if target_pl is None:
                     playlists = await client.list_created_playlists()
                     valid_pls = [p for p in playlists if not p.invalid]
                     with SongCacheDB(db_path) as db_inner, db_inner.atomic(session):
+                        db_inner.check_catalog(revisions)
                         db_inner.save_playlist_catalog(
                             [(p.dirid, p.id, p.title, p.songnum, p.update_time) for p in valid_pls]
                         )
                         saved_cat = db_inner.load_playlist_catalog()
+                        revision = db_inner.playlist_revision(dirid)
                     state.catalog_by_dirid = {p.dirid: p for p in saved_cat}
                     target_pl = state.catalog_by_dirid.get(dirid)
                 if target_pl is None:
@@ -388,6 +405,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 raise HTTPException(409, "加载请求已失效。")
             with SongCacheDB(db_path) as db:
                 with db.atomic(session):
+                    db.check_revision(dirid, revision)
                     db.save_playlist_tracks_cache(
                         dirid=resolved_pl.dirid,
                         tid=resolved_pl.tid,
@@ -396,6 +414,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         tracks=[t.to_dict() for t in tracks],
                         cloud_update_time=resolved_pl.cloud_update_time,
                     )
+                    revision = db.playlist_revision(dirid)
                 cached_meta = db.load_playlist_tracks_cache(resolved_pl.dirid)
                 cached_at = cached_meta.updated_at if cached_meta else ""
 
@@ -420,10 +439,11 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     auth_scope=(session, bool(state.demo_mode)),
                     source_scope=("qqmusic_studio", id(state)),
                     provider_scope=("ai_studio", id(state), id(cfg)),
-                    lyric_gate=state.outbound_gate(cfg),
+                    lyric_gate=lyric_gate,
                 )
                 db.check_session(session)
                 db.check_playlist(dirid, resolved_pl.tid)
+                db.check_revision(dirid, revision)
                 if state.progress.get(dirid) is not prog or state.settings is not cfg:
                     raise HTTPException(409, "加载请求已失效。")
                 saved_state = db.get_playlist_state(dirid)
@@ -458,7 +478,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             raise
         except PlaylistSafetyError as exc:
             prog.stage = "error"
-            prog.message = "未读到完整歌单，请刷新。"
+            prog.message = str(exc)
             raise HTTPException(409, prog.message) from exc
         except OutboundCancelled as exc:
             prog.stage = "error"
