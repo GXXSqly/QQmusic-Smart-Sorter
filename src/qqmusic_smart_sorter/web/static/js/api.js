@@ -6,6 +6,7 @@ export const state = {
   playlists: [],
   diffsByDirid: {},
   currentDirid: null,
+  providerChoice: null,
   currentMode: 'smooth_flow',
   incrementalOrderSource: 'current',
   newTopCount: 0,
@@ -60,12 +61,16 @@ export function closeModal(id) {
   if (el) el.style.display = 'none';
 }
 
-// Only an explicit selection under the current directory may override the default.
+export function resetProviderChoice(defaultProvider = state.engine?.default_provider) {
+  state.providerChoice = null;
+  if (defaultProvider) document.getElementById('providerSelect').value = defaultProvider;
+  document.getElementById('providerNote').textContent = '';
+}
+
 export function installEngine(engine, reset = false) {
   const changed = Boolean(state.engine && state.engine.version !== engine.version);
   if (!state.engine || reset || changed) {
-    state.providerChoice = null;
-    document.getElementById('providerSelect').value = engine.default_provider;
+    resetProviderChoice(engine.default_provider);
   }
   state.engine = engine;
   Object.assign(state.status, {
@@ -77,7 +82,13 @@ export function installEngine(engine, reset = false) {
 }
 
 export function chooseProvider(provider) {
-  if (state.engine) state.providerChoice = { provider, version: state.engine.version };
+  const playlist = state.playlists.find(item => item.dirid === state.currentDirid);
+  if (!playlist?.catalog_version || playlist.tid == null || !state.engine?.version) {
+    resetProviderChoice();
+    return;
+  }
+  const { dirid, tid, catalog_version } = playlist;
+  state.providerChoice = { provider, dirid, tid, catalog_version, engine_version: state.engine.version };
 }
 
 // Chain only requests sharing this tab's analysis. A queued edit can use the
@@ -89,11 +100,23 @@ export async function api(url, opts = {}) {
     const id = Number(match[1]);
     if (match[2] === 'load') {
       edits = null;
-      const catalog_version = state.playlists.find(item => item.dirid === id)?.catalog_version;
-      const body = { ...JSON.parse(opts.body), catalog_version, engine_version: state.engine?.version };
+      const target = state.playlists.find(item => item.dirid === id);
+      const body = {
+        ...JSON.parse(opts.body),
+        catalog_version: target?.catalog_version,
+        engine_version: state.engine?.version,
+      };
       delete body.provider;
-      if (state.providerChoice && state.providerChoice.version === body.engine_version)
-        body.provider = state.providerChoice.provider;
+      // The engine version is shared across playlists. Only this selection may opt in.
+      const choice = state.providerChoice;
+      if (choice && id === state.currentDirid) {
+        if (choice.dirid === id && choice.tid === target?.tid
+            && choice.catalog_version === body.catalog_version && choice.engine_version === body.engine_version) {
+          body.provider = choice.provider;
+        } else {
+          resetProviderChoice();
+        }
+      }
       opts = { ...opts, body: JSON.stringify(body) };
     } else {
       const p = state.preview;

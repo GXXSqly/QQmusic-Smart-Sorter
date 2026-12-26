@@ -6,6 +6,7 @@ import {
   api,
   installEngine,
   chooseProvider,
+  resetProviderChoice,
   closeModal,
   escapeHtml,
   showToast,
@@ -274,8 +275,7 @@ function clearMissingPreview(playlists) {
 }
 
 function resetDirectoryState() {
-  state.providerChoice = null;
-  if (state.engine) document.getElementById('providerSelect').value = state.engine.default_provider;
+  resetProviderChoice();
   resetPatrol();
   clearOperationNotices();
   clearMissingPreview([]);
@@ -510,6 +510,7 @@ async function selectPlaylist(dirid) {
     );
     if (!ok) return;
   }
+  if (state.currentDirid !== dirid) resetProviderChoice();
   state.currentDirid = dirid;
   state.preview = null;
   dismissPostApplyBanner();

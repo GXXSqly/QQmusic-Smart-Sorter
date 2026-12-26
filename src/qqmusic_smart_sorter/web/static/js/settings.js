@@ -1,6 +1,6 @@
 /** Lightweight Settings Modal: AI provider, model, thinking level, masked API keys, and live probe. */
 
-import { api, closeModal, escapeHtml, showToast, state } from './api.js';
+import { api, closeModal, escapeHtml, resetProviderChoice, showToast, state } from './api.js';
 
 let _onSettingsSaved = null;
 let _loadedSettings = null;
@@ -197,9 +197,11 @@ export async function saveSettings() {
     }
 
     renderAiPill(updated);
-    const providerSel = document.getElementById('providerSelect');
-    if (providerSel && updated && updated.ai_provider) {
-      providerSel.value = updated.ai_provider;
+    // Saving identical settings leaves the engine version unchanged.
+    resetProviderChoice(updated.ai_provider);
+    if (state.preview && state.activeTab === 'cache') {
+      document.getElementById('providerNote').textContent =
+        '当前预览来自保存设置前的分析，重新打开歌单将使用默认引擎。';
     }
 
     closeModal('settingsModal');

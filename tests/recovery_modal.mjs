@@ -161,7 +161,7 @@ assert.ok(sent.every(x=>x.source_version==='analysis'));
 
 // Installing a new directory must not carry an old selector into /load.
 const { installEngine, chooseProvider } = await import('../src/qqmusic_smart_sorter/web/static/js/api.js');
-state.playlists = [{dirid: 1, catalog_version: 'new'}];
+state.playlists = [{dirid: 1, tid: 11, catalog_version: 'new'}];
 installEngine({version: 'a', default_provider: 'openai_compatible'});
 chooseProvider('openai_compatible');
 assert.equal(installEngine({version:'b', default_provider:'native_only', include_lyric:false}), true);

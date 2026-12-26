@@ -59,7 +59,7 @@ flowchart LR
     Phone["📱 Mobile WeChat / QQ Scan"] -->|Direct Official Auth| QQ["🎵 Official QQ Music Servers"]
     Local["💻 Your Machine 127.0.0.1:8799\n(No Author Server · No Third-Party Relay)"] <-->|Direct Point-to-Point| QQ
     Local -->|Encrypted OS Vault Only\nNo Plaintext · Never Sent to Browser| Keychain["🔐 Windows Credential Manager /\nmacOS Keychain"]
-    Local -->|Public Track Title/Artist/Genre Text Only\nZero Credentials Sent| AI["✨ Optional AI Engine / Offline Native Mode"]
+    Local -->|May send track metadata and up to 4 related playlist titles\nUp to 140 lyric characters when enabled\nNever sends login credentials| AI["✨ Optional AI Engine / Offline Native Mode"]
 ```
 
 | Common Concern | Actual Auditable Mechanism |
