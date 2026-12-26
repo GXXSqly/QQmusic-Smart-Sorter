@@ -4,6 +4,7 @@ import { api, closeModal, escapeHtml, showToast, state } from './api.js';
 
 let _onSettingsSaved = null;
 let _loadedSettings = null;
+let settingsRequest = 0;
 
 export function setSettingsSavedHandler(fn) {
   _onSettingsSaved = fn;
@@ -63,6 +64,10 @@ function collectSettingsDraft() {
 export async function openSettingsModal() {
   const modal = document.getElementById('settingsModal');
   if (!modal) return;
+  const request = ++settingsRequest;
+  _loadedSettings = null;
+  const save = document.getElementById('saveSettingsBtn');
+  save.disabled = true;
   modal.style.display = 'flex';
   const testBox = document.getElementById('settingsTestResult');
   if (testBox) {
@@ -72,7 +77,7 @@ export async function openSettingsModal() {
 
   try {
     const s = await api('/api/settings');
-    _loadedSettings = s;
+    if (request !== settingsRequest) return;
     document.getElementById('setIncludeLyric').checked = s.include_lyric !== false;
     document.getElementById('setAiProvider').value = s.ai_provider || 'gemini_ai_studio';
     document.getElementById('setGeminiModel').value = s.gemini_model || 'gemini-4-neon';
@@ -117,6 +122,8 @@ export async function openSettingsModal() {
     }
 
     updateProviderFieldsets();
+    _loadedSettings = s;
+    save.disabled = !s.config_version;
   } catch (err) {
     showToast(`读取设置失败：${err.message}`, true);
   }
@@ -163,7 +170,7 @@ export async function testAiSettings() {
 
 export async function saveSettings() {
   const btn = document.getElementById('saveSettingsBtn');
-  if (!btn) return;
+  if (!btn || btn.disabled || !_loadedSettings?.config_version) return;
   btn.disabled = true;
   const oldText = btn.textContent;
   btn.textContent = '正在安全写入 .env...';
@@ -208,7 +215,7 @@ export async function saveSettings() {
       await openSettingsModal();
     }
   } finally {
-    btn.disabled = false;
+    btn.disabled = !_loadedSettings?.config_version;
     btn.textContent = oldText;
   }
 }

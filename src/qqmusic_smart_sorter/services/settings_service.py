@@ -11,11 +11,15 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import tempfile
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
+
+from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 
 from ..config import AIProviderMode, Settings, endpoint_identity
 from ..providers import SongNativeFeatures, close_provider_quietly, create_provider
@@ -29,7 +33,6 @@ PROVIDER_LABELS: dict[AIProviderMode, str] = {
     AIProviderMode.NATIVE_ONLY: "无 API Key 原生模式",
 }
 
-_ENV_LINE_RE = re.compile(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
 _NEEDS_QUOTE_RE = re.compile(r'[\s#"\'`$]')
 
 
@@ -147,41 +150,31 @@ def update_env_file(
 
 
 def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
-    clean_updates = {k: sanitize_env_value(v) for k, v in updates.items()}
+    clean_updates = {k.upper(): sanitize_env_value(v) for k, v in updates.items()}
     env_path.parent.mkdir(parents=True, exist_ok=True)
-
-    existing_lines: list[str] = []
+    # Use the same dotenv grammar as the reader (quoted names, export, multiline).
+    # Replace every spelling of each changed key, leaving unrelated lines intact.
+    output: list[str] = []
     if env_path.exists():
-        existing_lines = env_path.read_text(encoding="utf-8").splitlines()
-
-    seen: set[str] = set()
-    output_lines: list[str] = []
-    for line in existing_lines:
-        match = _ENV_LINE_RE.match(line)
-        if match:
-            key = match.group(1)
-            if key in clean_updates:
-                if key not in seen:
-                    output_lines.append(_format_env_assignment(key, clean_updates[key]))
-                    seen.add(key)
-                continue
-        output_lines.append(line)
-
-    remaining = [k for k in clean_updates if k not in seen]
-    if remaining:
-        if output_lines and output_lines[-1].strip() != "":
-            output_lines.append("")
-        for key in remaining:
-            output_lines.append(_format_env_assignment(key, clean_updates[key]))
-
-    content = "\n".join(output_lines) + "\n"
-    tmp_path = env_path.with_name(f".{env_path.name}.tmp.{os.getpid()}.{time.time_ns()}")
+        with env_path.open(encoding="utf-8-sig") as source:
+            for binding in parse_stream(source):
+                if binding.error:
+                    raise ValueError("配置文件含无法解析的行，请检查后重试。")
+                if binding.key and binding.key.upper() in clean_updates:
+                    continue
+                output.append(binding.original.string)
+    content = "".join(output)
+    if content and not content.endswith("\n"):
+        content += "\n"
+    content += "".join(_format_env_assignment(k, v) + "\n" for k, v in clean_updates.items())
+    fd, name = tempfile.mkstemp(dir=env_path.parent, prefix=".env.tmp.")
+    tmp_path = Path(name)
     try:
-        tmp_path.write_text(content, encoding="utf-8")
-        try:
-            os.chmod(tmp_path, 0o600)
-        except OSError:
-            pass
+        with os.fdopen(fd, "w", encoding="utf-8") as target:
+            target.write(content)
+        effective = {k.lower(): v for k, v in dotenv_values(tmp_path).items()}
+        if any(effective.get(k.lower()) != v for k, v in clean_updates.items()):
+            raise ValueError("配置回读不一致，未替换原文件。")
         os.replace(tmp_path, env_path)
     finally:
         if tmp_path.exists():

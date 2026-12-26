@@ -210,6 +210,14 @@ Download the latest release from [**GitHub Releases**](https://github.com/GXXSql
 3. Double-click **`QQ 音乐智能理歌台.app`** in Applications (click **Always Allow** when macOS prompts for Keychain access on first sign-in; data is safely stored in `~/Library/Application Support/QQmusic-Smart-Sorter` and preserved across upgrades).
    - *Offline sandbox*: `"/Applications/QQ 音乐智能理歌台.app/Contents/MacOS/QQMusicSmartSorter" --demo`
 
+### Local upgrades and recovery
+
+Before upgrading an existing library to v5, the app backs up SQLite including committed WAL pages and checks the copy. This includes v4 databases with an operations table. A failed backup stops migration. Treat files such as `*.before-operations-v4-*.bak` in the data directory as private.
+
+For recovery, stop all web and CLI instances. Preserve the entire current data directory, WAL, SHM and snapshots. Copy a verified backup into an empty data directory under its original database name and inspect it with the matching app version. Keep newer journal files separate. Restoring a local backup cannot undo cloud changes. Later pending operations may be missing from it. Keep the newer database and verify the cloud order in read-only mode before taking any further action.
+
+Reload older settings pages before saving. A missing catalog entry pauses previews while preserving history and snapshots. Check the cloud catalog again before reloading the playlist.
+
 ### Optional: Upgrade AI Understanding in Top-Right `⚙` Settings
 
 | Option | Cost / Setup | Best For | Configuration |

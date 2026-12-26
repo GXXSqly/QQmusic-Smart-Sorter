@@ -149,7 +149,7 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
 
         r2 = client.put(
             "/api/settings",
-            json={
+            json={"config_version": client.get("/api/settings").json()["config_version"],
                 "ai_provider": "gemini_ai_studio",
                 "gemini_api_key": "",
                 "gemini_model": "gemini-4-neon",
@@ -171,7 +171,7 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
 
         r3 = client.put(
             "/api/settings",
-            json={
+            json={"config_version": client.get("/api/settings").json()["config_version"],
                 "ai_provider": "native_only",
                 "clear_gemini_api_key": True,
             },
@@ -190,7 +190,7 @@ def test_settings_api_masks_secrets_persists_env_and_tests_ai(tmp_path: Path) ->
 
         r_bad = client.put(
             "/api/settings",
-            json={
+            json={"config_version": client.get("/api/settings").json()["config_version"],
                 "ai_provider": "openai_compatible",
                 "openai_base_url": "ftp://invalid-endpoint",
             },

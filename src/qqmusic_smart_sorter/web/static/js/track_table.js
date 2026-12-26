@@ -1,3 +1,4 @@
+import { previewTopCount } from './api.js';
 /** Incremental guidance panel, track table renderer, and drag-and-drop reordering controller. */
 
 import { api, coverThumbHtml, escapeHtml, showToast, state, versionPillHtml } from './api.js';
@@ -350,7 +351,7 @@ async function applyCustomOrder(order, focusAfter = null) {
         locked_positions: state.lockedPositions,
         loop_closure: state.loopClosure,
         // Keep the chosen old-song source and top-new count across hand tweaks.
-        new_top_count: state.currentMode === 'incremental_insert' ? state.newTopCount : 0,
+        new_top_count: previewTopCount(),
         incremental_order_source: state.incrementalOrderSource,
       }),
     });

@@ -12,6 +12,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from pathlib import Path
 
+from ..domain import PlaylistSafetyError
 from ..providers.send_policy import LyricGate, OutboundCancelled
 from ..storage import SongCacheDB
 
@@ -42,6 +43,9 @@ def shared_lyric_gate(
     include_lyric: bool,
     *,
     extra: Callable[[], bool] | None = None,
+    session: tuple[int, int] | None = None,
+    playlist: tuple[int, int, int] | None = None,
+    start_version: int | None = None,
 ) -> LyricGate:
     """Per-send policy bound to the shared record version captured now.
 
@@ -49,13 +53,21 @@ def shared_lyric_gate(
     once the shared privacy version changed (any process saved a different choice).
     `extra` adds a caller-local check (e.g. the web process's own settings object).
     """
-    with SongCacheDB(db_path) as db:
-        _, start_version = db.lyric_privacy()
+    if start_version is None:
+        with SongCacheDB(db_path) as db:
+            _, start_version = db.lyric_privacy()
 
     def _gate() -> bool:
         local_ok = True if extra is None else bool(extra())
-        with SongCacheDB(db_path) as db:
-            value, version = db.lyric_privacy()
+        try:
+            with SongCacheDB(db_path) as db, db.atomic(session):
+                if playlist is not None:
+                    dirid, tid, revision = playlist
+                    db.check_playlist(dirid, tid)
+                    db.check_revision(dirid, revision)
+                value, version = db.lyric_privacy()
+        except PlaylistSafetyError:
+            raise OutboundCancelled("账号或歌单已变化，已停止旧任务，请重新加载。") from None
         if version != start_version:
             raise OutboundCancelled("歌词隐私设置已在其他窗口或进程中变更，已停止旧任务，请重新开始。")
         return bool(include_lyric) and value is not False and local_ok

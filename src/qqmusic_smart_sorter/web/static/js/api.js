@@ -27,6 +27,12 @@ export const state = {
   qrMethod: 'wx',
 };
 
+export function previewTopCount() {
+  const p = state.preview;
+  if (state.currentMode !== 'incremental_insert' || !p) return 0;
+  return p.has_baseline && !p.baseline_ambiguous ? 0 : state.newTopCount;
+}
+
 export const VALID_VER_TYPES = [
   'original', 'live_original', 'live_cover', 'live_collab',
   'live', 'cover', 'remix', 'acoustic', 'instrumental',

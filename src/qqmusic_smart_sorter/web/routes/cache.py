@@ -171,6 +171,12 @@ def build_cache_router(state: StudioState) -> APIRouter:
     async def refresh_missing_versions(
         req: RefreshVersionsRequest | None = None,
     ) -> dict[str, Any]:
+        if state.demo_mode:
+            return {
+                "ok": True, "updated_count": 0, "provider_key": DEMO_PROVIDER_KEY,
+                "remaining_missing": 0, "changed_count": 0, "changes": [],
+                "version_breakdown": {}, "message": "演示曲库已提供版本信息，无需联网补全。",
+            }
         override_mode = req.provider if req is not None else None
         prog = state.version_backfill_progress
 

@@ -60,7 +60,6 @@ def build_settings_router(state: StudioState) -> APIRouter:
     async def save_settings(req: UpdateSettingsRequest) -> dict[str, Any]:
         if (
             not state.demo_mode
-            and req.config_version is not None
             and req.config_version != state.env_fingerprint
         ):
             raise HTTPException(409, "设置页内容已过期（其他标签页或窗口已保存过），请重新打开设置后再保存。")

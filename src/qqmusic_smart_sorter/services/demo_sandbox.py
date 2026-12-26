@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from ..config import AIProviderMode, Settings
+from ..config import Settings
 from ..providers import NativeOnlyProvider, SongMusicProfile, SongNativeFeatures
 from ..providers.native import build_native_profile
 from ..qqmusic import FAVORITES_DIRID
@@ -521,17 +521,8 @@ def create_demo_sandbox_workspace() -> DemoSandboxWorkspace:
     data_dir.mkdir(parents=True, exist_ok=True)
     snapshot_dir.mkdir(parents=True, exist_ok=True)
 
-    settings = Settings(
-        _env_file=None,
-        QMSS_AI_PROVIDER=AIProviderMode.GEMINI_AI_STUDIO,
-        GEMINI_API_KEY=None,
-        QMSS_GEMINI_MODEL="gemini-4-neon",
-        QMSS_GEMINI_EMBEDDING_MODEL="gemini-embedding-2",
-        QMSS_GEMINI_THINKING_LEVEL="LOW",
-        QMSS_OPENAI_API_KEY=None,
-        QMSS_DATA_DIR=data_dir,
-        QMSS_SNAPSHOT_DIR=snapshot_dir,
-    )
+    # Trusted defaults only. BaseSettings would merge credentials from the host.
+    settings = Settings.model_construct(data_dir=data_dir, snapshot_dir=snapshot_dir)
     db_path = data_dir / "songs_profile.db"
 
     ost_ordered_ids, ost_entries = _load_real_ost_entries()

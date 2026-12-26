@@ -179,7 +179,11 @@ class StudioState:
         if delay_changed:
             self._client_stale = True
 
-    def outbound_gate(self, cfg: Settings) -> Callable[[], bool]:
+    def outbound_gate(
+        self, cfg: Settings, *, session: tuple[int, int] | None = None,
+        playlist: tuple[int, int, int] | None = None,
+        start_version: int | None = None,
+    ) -> Callable[[], bool]:
         """Per-send policy for an AI task started under `cfg`.
 
         Returns whether lyrics may be fetched/sent for THIS request. Raises
@@ -192,7 +196,10 @@ class StudioState:
                 raise OutboundCancelled()
             return True
 
-        return shared_lyric_gate(self.db_path, cfg.include_lyric, extra=_local)
+        return shared_lyric_gate(
+            self.db_path, cfg.include_lyric, extra=_local, session=session, playlist=playlist,
+            start_version=start_version,
+        )
 
     def make_store(self) -> KeyringCredentialStore:
         return KeyringCredentialStore(

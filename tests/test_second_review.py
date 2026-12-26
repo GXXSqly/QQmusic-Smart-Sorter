@@ -62,12 +62,12 @@ def test_settings_stale_save_and_restart(tmp_path, monkeypatch):
         TestClient(create_web_app(load(), env_path=env)) as two,
     ):
         old = one.get("/api/settings").json()["config_version"]
-        assert two.put("/api/settings", json={"openai_base_url": b, "openai_api_key": "marker-b"}).is_success
+        assert two.put("/api/settings", json={"config_version": two.get("/api/settings").json()["config_version"], "openai_base_url": b, "openai_api_key": "marker-b"}).is_success
         stale = dict(openai_base_url=a, openai_api_key="", include_lyric=False, config_version=old)
         assert one.put("/api/settings", json=stale).status_code == 409
         assert two.put("/api/settings", json=stale).status_code == 409
         assert one.get("/api/settings").json()["openai_base_url"] == b
-        assert one.put("/api/settings", json={"include_lyric": False}).is_success
+        assert one.put("/api/settings", json={"config_version": one.get("/api/settings").json()["config_version"], "include_lyric": False}).is_success
     sdk = Mock()
     monkeypatch.setattr("qqmusic_smart_sorter.providers.openai_compat.AsyncOpenAI", sdk)
     monkeypatch.setattr("qqmusic_smart_sorter.providers.openai_compat.DefaultAsyncHttpxClient", Mock())

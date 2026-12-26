@@ -24,6 +24,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 # Forbidden git-tracked paths/patterns
 FORBIDDEN_PATH_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
+    ("Legacy settings temp file", re.compile(r"(^|/)\.\.env\.tmp\.", re.IGNORECASE)),
     ("Local .env file", re.compile(r"(^|/)\.env($|\.(?!example$))", re.IGNORECASE)),
     ("Local runtime data/", re.compile(r"(^|/)data/", re.IGNORECASE)),
     ("Local snapshots/", re.compile(r"(^|/)snapshots/", re.IGNORECASE)),
@@ -144,7 +145,7 @@ def audit_repository(root: Path = REPO_ROOT) -> list[str]:
                     if any(ap.search(matched_text) or ap.search(line) for ap in allow_pats):
                         continue
                     findings.append(
-                        f"[LEAK] {norm_rel}:{lineno} — {label}: `{matched_text[:40]}`"
+                        f"[LEAK] {norm_rel}:{lineno} — {label}"
                     )
 
     return findings

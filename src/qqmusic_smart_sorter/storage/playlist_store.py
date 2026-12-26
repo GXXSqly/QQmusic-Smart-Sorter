@@ -149,6 +149,24 @@ class _PlaylistStoreMixin:
         previous = {p.dirid: (p.tid, p.title, p.songnum, p.cloud_update_time)
                     for p in self.load_playlist_catalog()}
         incoming = {p[0]: (p[1], p[2], p[3], p[4] if len(p) > 4 else 0) for p in items}
+        owner = self.get_active_account_id() or 0
+        known = previous.keys() | {
+            row[0] for row in self._conn.execute(
+                "SELECT dirid FROM playlist_tracks_cache UNION SELECT dirid FROM playlist_last_state"
+            )
+        }
+        # An empty response can be temporary. Retain history but require a new
+        # catalog observation before issuing previews or accepting cached data.
+        for dirid in known - incoming.keys():
+            self._conn.execute(
+                "INSERT OR IGNORE INTO app_meta VALUES (?, '1')", (f"missing:{owner}:{dirid}",)
+            )
+            self._conn.execute(
+                "UPDATE playlist_tracks_cache SET cloud_update_time=0 WHERE dirid=?", (dirid,)
+            )
+        self._conn.executemany(
+            "DELETE FROM app_meta WHERE key=?", [(f"missing:{owner}:{d}",) for d in incoming]
+        )
         for dirid in previous.keys() | incoming.keys():
             if previous.get(dirid) != incoming.get(dirid):
                 self._bump_revision(dirid)

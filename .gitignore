@@ -18,6 +18,7 @@ ENV/
 # Secrets & local credentials (NEVER commit!)
 .env
 .env.*
+..env.tmp.*
 !.env.example
 *.pem
 *.key

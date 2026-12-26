@@ -63,9 +63,10 @@ def backup_before_upgrade(conn: sqlite3.Connection, db_path: Path) -> None:
             "('songs_native','playlist_catalog','playlist_tracks_cache','playlist_last_state','playlist_operations')"
         )
     }
-    if not names or "playlist_operations" in names:
+    if not names:
         return
-    dest = db_path.with_name(f"{db_path.name}.before-operations-{uuid4().hex}.bak")
+    source = int(conn.execute("PRAGMA user_version").fetchone()[0])
+    dest = db_path.with_name(f"{db_path.name}.before-operations-v{source}-{uuid4().hex}.bak")
     temp = dest.with_suffix(".tmp")
     try:
         with closing(sqlite3.connect(temp)) as copy:

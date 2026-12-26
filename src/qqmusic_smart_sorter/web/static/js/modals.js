@@ -115,7 +115,7 @@ function buildApplyScopeLead(p) {
   if (movedCount === 0) {
     return {
       warn: false,
-      text: '当前预览顺序与 QQ 音乐云端完全一致（0 首变动），不会改写云端顺序，确认后仅校准本地记录。',
+      text: '与读取顺序相同（0 首变动）。确认时将重新核对云端，一致后校准本地记录。',
     };
   }
   if (p.mode === 'incremental_insert' && insertedDetails.length > 0) {
@@ -293,6 +293,7 @@ export async function executeApply() {
     renderPendingWriteBanner(null);
     showPostApplyBanner({ message: res.message, snapshotId: res.snapshot_id || '' });
     state.lockedPositions = {};
+    state.newTopCount = 0;
     delete state.diffsByDirid[p.dirid];
     await _callbacks.refreshPreview();
     await _callbacks.loadPlaylists();

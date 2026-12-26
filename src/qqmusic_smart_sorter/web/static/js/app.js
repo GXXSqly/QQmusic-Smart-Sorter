@@ -1,3 +1,4 @@
+import { previewTopCount } from './api.js';
 /** Main Studio frontend orchestrator (ES Module, zero-build). */
 
 import {
@@ -252,6 +253,22 @@ async function init() {
   }
 }
 
+function clearMissingPreview(playlists) {
+  if (state.currentDirid === null || !Array.isArray(playlists)
+      || playlists.some(pl => pl.dirid === state.currentDirid)) return false;
+  beginPreview();
+  stopProgressPolling();
+  state.currentDirid = null;
+  state.preview = null;
+  state.lockedPositions = {};
+  state.newTopCount = 0;
+  dismissPostApplyBanner();
+  renderPendingWriteBanner(null);
+  document.getElementById('editorView').style.display = 'none';
+  document.getElementById('emptyState').style.display = 'block';
+  return true;
+}
+
 let catalogVersion = 0;
 async function loadPlaylists({ forceCloud = false } = {}) {
   const version = ++catalogVersion;
@@ -260,6 +277,7 @@ async function loadPlaylists({ forceCloud = false } = {}) {
     const data = await api(url);
     if (version !== catalogVersion) return;
     state.playlists = data.playlists || [];
+    clearMissingPreview(data.playlists);
     document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     updateCacheIndicators(data.cache_stats);
     renderPlaylists();
@@ -337,6 +355,7 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
       state.playlists = data.playlists;
       document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     }
+    const missing = clearMissingPreview(data.playlists);
     if (data.stale) {
       renderPlaylists();
       if (data.active_changed) await reloadCurrentPlaylist(false);
@@ -362,7 +381,9 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
     const skipHint = (data.skipped_count || 0) > 0
       ? `（指纹跳过 ${data.skipped_count} 个未改动歌单）`
       : '';
-    if (fromLogin) {
+    if (missing) {
+      showToast('本次目录未返回当前歌单，已暂停预览并保留历史，请重新检查云端变化。', true);
+    } else if (fromLogin) {
       const diffNote = changedCount > 0 ? `，其中 ${changedCount} 个已整理歌单有新变动` : '';
       showToast(`登录成功！已自动同步最新云端歌单（共 ${state.playlists.length} 个${diffNote}）`);
     } else if (data.active_changed && changedCount === 0) {
@@ -449,6 +470,7 @@ function beginPreview() {
 
 function acceptPreview(data, version) {
   if (version !== requestVersion || data.dirid !== state.currentDirid) return false;
+  if (data.has_baseline && !data.baseline_ambiguous) state.newTopCount = 0;
   state.preview = data;
   state.currentMode = data.mode;
   state.loopClosure = Boolean(data.loop_closure);
@@ -578,7 +600,7 @@ async function refreshPreview() {
       body: JSON.stringify({
         mode: state.currentMode,
         locked_positions: state.lockedPositions,
-        new_top_count: state.currentMode === 'incremental_insert' ? state.newTopCount : 0,
+        new_top_count: previewTopCount(),
         incremental_order_source: state.incrementalOrderSource,
         shuffle_seed: state.currentMode === 'smart_shuffle' ? state.shuffleSeed : null,
         loop_closure: state.loopClosure,
@@ -631,12 +653,13 @@ function renderEditor() {
 
   const dirBadge = document.getElementById('writeDirectionBadge');
   if (dirBadge) {
+    dirBadge.title = p.cached_at ? `本地缓存时间 ${p.cached_at}` : '';
     if (p.pending) {
       dirBadge.className = 'badge direction-pending';
       dirBadge.textContent = '待核验 · 已暂停写入';
     } else if (Number(p.moved_count || 0) === 0) {
       dirBadge.className = 'badge direction-synced';
-      dirBadge.textContent = '已与云端顺序一致';
+      dirBadge.textContent = p.load_source === 'cloud' ? '与本次云端读取顺序相同' : '与缓存顺序相同 · 云端未核验';
     } else {
       dirBadge.className = 'badge direction-read';
       dirBadge.textContent = '只读预览 · 未改云端';

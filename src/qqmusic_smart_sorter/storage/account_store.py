@@ -73,6 +73,11 @@ class _AccountStoreMixin:
         row = self._conn.execute(
             "SELECT tid FROM playlist_catalog WHERE dirid=?", (dirid,)
         ).fetchone()
+        if not row and self._conn.execute(
+            "SELECT 1 FROM app_meta WHERE key=?",
+            (f"missing:{self.get_active_account_id() or 0}:{dirid}",),
+        ).fetchone():
+            raise PlaylistSafetyError("当前目录中未找到歌单，历史记录仅供查看，请重新检查云端变化。")
         if row and row[0] != tid:
             raise PlaylistSafetyError("歌单身份已变化，请刷新目录。")
 

@@ -49,15 +49,15 @@ def test_key_bound_to_service(tmp_path, monkeypatch, endpoint):
             r = client.post("/api/settings/test_ai", json={"openai_base_url": url, "openai_api_key": ""})
             assert r.status_code == 502 and secret not in r.text
         assert keys == [secret, None]
-        assert client.put("/api/settings", json={"openai_base_url": endpoint, "include_lyric": False}).is_success
+        assert client.put("/api/settings", json={"config_version": client.get("/api/settings").json()["config_version"], "openai_base_url": endpoint, "include_lyric": False}).is_success
         saved = Settings(_env_file=env)
         assert not saved.openai_api_key and not saved.include_lyric
-        assert client.put("/api/settings", json={"openai_api_key": "replacement"}).is_success
+        assert client.put("/api/settings", json={"config_version": client.get("/api/settings").json()["config_version"], "openai_api_key": "replacement"}).is_success
         assert Settings(_env_file=env).openai_api_key == "replacement"
-        assert client.put("/api/settings", json={"clear_openai_api_key": True}).is_success
+        assert client.put("/api/settings", json={"config_version": client.get("/api/settings").json()["config_version"], "clear_openai_api_key": True}).is_success
         assert not Settings(_env_file=env).openai_api_key
         for bad in ("https://user:pass@localhost", "https://localhost/?key=x", "https://localhost/#x"):
-            assert client.put("/api/settings", json={"openai_base_url": bad}).status_code == 400
+            assert client.put("/api/settings", json={"config_version": client.get("/api/settings").json()["config_version"], "openai_base_url": bad}).status_code == 400
         assert secret not in client.post("/api/settings/test_ai", json={"gemini_api_key": [secret]}).text
 
 

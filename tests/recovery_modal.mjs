@@ -8,8 +8,8 @@ function element(id) {
   return elements.get(id);
 }
 globalThis.document = { getElementById: element };
-const { state, closeModal } = await import('../src/qqmusic_smart_sorter/web/static/js/api.js');
-const { openApplyModal, confirmDismissRecover } = await import('../src/qqmusic_smart_sorter/web/static/js/modals.js');
+const { state, closeModal, previewTopCount } = await import('../src/qqmusic_smart_sorter/web/static/js/api.js');
+const { openApplyModal, confirmDismissRecover, executeApply, configureModalCallbacks } = await import('../src/qqmusic_smart_sorter/web/static/js/modals.js');
 
 let resolve;
 const requests = [];
@@ -56,3 +56,28 @@ assert.equal(requests.at(-1).body.preview_id, 'preview');
 closeModal('recoverModal');
 await confirmDismissRecover();
 assert.equal(requests.length, 5);
+
+// First-time top count expires before the automatic refresh, including subsequent patrols.
+select(1);
+state.currentMode = 'incremental_insert';
+state.newTopCount = 1;
+Object.assign(state.preview, {
+  pending: false, has_baseline: false, score_before: 0, score_after: 0,
+  min_seam_before: 0, min_seam_after: 0, ordered_indices: [0, 1],
+});
+assert.equal(previewTopCount(), 1);
+const counts = [];
+configureModalCallbacks({
+  refreshPreview: async () => { counts.push(previewTopCount()); state.preview.has_baseline = true; },
+  loadPlaylists: async () => { counts.push(previewTopCount()); },
+});
+await openApplyModal();
+const apply = executeApply();
+resolve({ ok: true, message: 'test' });
+await apply;
+clearTimeout(element('toast')._t);
+assert.deepEqual(counts, [0, 0]);
+state.newTopCount = 2;
+assert.equal(previewTopCount(), 0);
+state.preview.baseline_ambiguous = true;
+assert.equal(previewTopCount(), 2);

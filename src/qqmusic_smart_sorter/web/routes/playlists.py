@@ -50,6 +50,10 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         from_cache: bool,
     ) -> dict[str, Any]:
         state.catalog_by_dirid = {pl.dirid: pl for pl in catalog}
+        for dirid, ctx in list(state.loaded.items()):
+            entry = state.catalog_by_dirid.get(dirid)
+            if entry is None or entry.tid != ctx.tid:
+                state.loaded.pop(dirid, None)
         items = serialize_catalog_items(catalog, tracked_map, set(state.loaded.keys()))
         return {
             "playlists": items,
@@ -164,8 +168,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     async def load_playlist(dirid: int, req: LoadPlaylistRequest) -> dict[str, Any]:
         session = state.begin_session()
         state.progress.pop(dirid, None)
+        with SongCacheDB(db_path) as db:
+            _, privacy_version = db.lyric_privacy()
         cfg = state.settings
-        lyric_gate = state.outbound_gate(cfg)
         if state.demo_mode:
             selected_mode = req.provider or cfg.ai_provider
             provider_key = (
@@ -196,8 +201,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         if state.demo_mode or (not req.force_cloud and not req.refresh_native and not req.refresh_ai):
             existing_ctx = state.loaded.get(dirid)
             if existing_ctx is not None and existing_ctx.provider_key == provider_key:
-                with SongCacheDB(db_path) as db:
-                    db.check_session(session)
+                with SongCacheDB(db_path) as db, db.atomic(session):
                     db.check_playlist(dirid, existing_ctx.tid)
                     saved_state = db.get_playlist_state(dirid)
                     cached_now = db.load_playlist_tracks_cache(dirid)
@@ -220,112 +224,123 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         # Fast Path 2: Persistent SQLite track + native (+ AI) cache (<35 ms across F5 & restarts!)
         if state.demo_mode or (not req.force_cloud and not req.refresh_native):
             with SongCacheDB(db_path) as db:
-                db.check_session(session)
-                revision = db.playlist_revision(dirid)
-                cached_pl = db.load_playlist_tracks_cache(dirid)
-                if (
-                    cached_pl is not None
-                    and cached_pl.tracks
-                    and len(cached_pl.tracks) == cached_pl.declared_total
-                ):
-                    tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
-                    song_ids = [t.song_id for t in tracks]
-                    native_map = db.get_native_map(song_ids)
+                with db.atomic(session):
+                    ready = False
+                    revision = db.playlist_revision(dirid)
+                    cached_pl = db.load_playlist_tracks_cache(dirid)
+                    if (
+                        cached_pl is not None
+                        and cached_pl.tracks
+                        and len(cached_pl.tracks) == cached_pl.declared_total
+                    ):
+                        db.check_playlist(dirid, cached_pl.tid)
+                        tracks = [TrackMeta.from_dict(t) for t in cached_pl.tracks]
+                        song_ids = [t.song_id for t in tracks]
+                        native_map = db.get_native_map(song_ids)
 
-                    # The shared table has one row per ID. A type mismatch (including
-                    # mixed variants in this playlist) must use per-type enrichment.
-                    if all(t.song_id in native_map and
-                           native_map[t.song_id].song_type == t.song_type for t in tracks):
-                        ordered_natives = [native_map[sid] for sid in song_ids]
-                        backfill_missing_covers(
-                            tracks, ordered_natives, db, native_map=native_map
-                        )
-
-                        profile_map = (
-                            {}
-                            if (req.refresh_ai and not state.demo_mode)
-                            else db.get_profile_map(song_ids, provider_key)
-                        )
-                        missing_ai = [
-                            native_map[sid]
-                            for sid in dict.fromkeys(song_ids)
-                            if sid not in profile_map
-                        ]
-                        ai_hits = len(tracks) - len(missing_ai)
-
-                        if missing_ai:
-                            if state.demo_mode:
-                                raise HTTPException(
-                                    status_code=500,
-                                    detail="演示沙盒曲目画像缺失，请重启 `qmss ui --demo`。",
-                                )
-                            provider = _make_provider()
-                            prog = LoadProgressState(
-                                stage="analyzing_ai",
-                                current=0,
-                                total=len(missing_ai),
-                                message=f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
+                        # The shared table has one row per ID. A type mismatch (including
+                        # mixed variants in this playlist) must use per-type enrichment.
+                        if all(t.song_id in native_map and
+                               native_map[t.song_id].song_type == t.song_type for t in tracks):
+                            ready = True
+                            ordered_natives = [native_map[sid] for sid in song_ids]
+                            backfill_missing_covers(
+                                tracks, ordered_natives, db, native_map=native_map
                             )
-                            state.progress[dirid] = prog
-                            try:
-                                new_profiles = await coalesce_ai_enrichment(
-                                    missing_ai=missing_ai,
-                                    db=db,
-                                    provider=provider,
-                                    include_lyric=req.include_lyric and cfg.include_lyric,
-                                    refresh_ai=req.refresh_ai,
-                                    auth_scope=(session, bool(state.demo_mode)),
-                                    provider_scope=("ai_studio", id(state), id(cfg)),
-                                    lyric_gate=lyric_gate,
-                                    close_after=True,
-                                )
-                            except asyncio.CancelledError:
-                                if state.progress.get(dirid) is prog:
-                                    prog.stage = "error"
-                                    prog.message = "加载已取消"
-                                raise
-                            except OutboundCancelled as exc:
+
+                            profile_map = (
+                                {}
+                                if (req.refresh_ai and not state.demo_mode)
+                                else db.get_profile_map(song_ids, provider_key)
+                            )
+                            missing_ai = [
+                                native_map[sid]
+                                for sid in dict.fromkeys(song_ids)
+                                if sid not in profile_map
+                            ]
+                            ai_hits = len(tracks) - len(missing_ai)
+
+                if ready:
+                    lyric_gate = state.outbound_gate(
+                        cfg, session=session, playlist=(dirid, cached_pl.tid, revision),
+                        start_version=privacy_version,
+                    )
+                    if missing_ai:
+                        if state.demo_mode:
+                            raise HTTPException(
+                                status_code=500,
+                                detail="演示沙盒曲目画像缺失，请重启 `qmss ui --demo`。",
+                            )
+                        provider = _make_provider()
+                        prog = LoadProgressState(
+                            stage="analyzing_ai",
+                            current=0,
+                            total=len(missing_ai),
+                            message=f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
+                        )
+                        state.progress[dirid] = prog
+                        try:
+                            new_profiles = await coalesce_ai_enrichment(
+                                missing_ai=missing_ai,
+                                db=db,
+                                provider=provider,
+                                include_lyric=req.include_lyric and cfg.include_lyric,
+                                refresh_ai=req.refresh_ai,
+                                auth_scope=(session, bool(state.demo_mode)),
+                                provider_scope=("ai_studio", id(state), id(cfg)),
+                                lyric_gate=lyric_gate,
+                                close_after=True,
+                            )
+                        except asyncio.CancelledError:
+                            if state.progress.get(dirid) is prog:
                                 prog.stage = "error"
-                                prog.message = str(exc)
-                                raise HTTPException(409, prog.message) from None
-                            except Exception as exc:
-                                prog.stage = "error"
-                                prog.message = format_safe_upstream_error(exc)
-                                raise HTTPException(502, prog.message) from None
+                                prog.message = "加载已取消"
+                            raise
+                        except OutboundCancelled as exc:
                             prog.stage = "error"
-                            db.check_session(session)
+                            prog.message = str(exc)
+                            raise HTTPException(409, prog.message) from None
+                        except Exception as exc:
+                            prog.stage = "error"
+                            prog.message = format_safe_upstream_error(exc)
+                            raise HTTPException(502, prog.message) from None
+                        prog.stage = "error"
+                        with db.atomic(session):
                             db.check_playlist(dirid, cached_pl.tid)
+                            db.check_revision(dirid, revision)
                             if state.progress.get(dirid) is not prog or state.settings is not cfg:
                                 raise HTTPException(409, "加载请求已失效。")
                             db.upsert_profiles(new_profiles, provider_key)
-                            for p in new_profiles:
-                                profile_map[p.song_id] = p
-                            prog.stage = "done"
-                            prog.message = "加载完成"
+                        for p in new_profiles:
+                            profile_map[p.song_id] = p
+                        prog.stage = "done"
+                        prog.message = "加载完成"
 
-                        if db.playlist_revision(dirid) != revision:
-                            raise HTTPException(409, "歌单已经更新，请重新加载。")
-                        db.check_session(session)
-                        ordered_profiles = [profile_map[sid] for sid in song_ids]
+                    if db.playlist_revision(dirid) != revision:
+                        raise HTTPException(409, "歌单已经更新，请重新加载。")
+                    db.check_session(session)
+                    ordered_profiles = [profile_map[sid] for sid in song_ids]
+                    with db.atomic(session):
+                        db.check_revision(dirid, revision)
                         saved_state = db.get_playlist_state(dirid)
-                        ctx = build_loaded_playlist_context(
-                            dirid=cached_pl.dirid,
-                            tid=cached_pl.tid,
-                            title=cached_pl.title,
-                            declared_total=cached_pl.declared_total,
-                            tracks=tracks,
-                            ordered_natives=ordered_natives,
-                            ordered_profiles=ordered_profiles,
-                            provider_key=provider_key,
-                            native_cache_hits=len(tracks),
-                            ai_cache_hits=ai_hits,
-                            saved_state=saved_state,
-                            cached_at=cached_pl.updated_at,
-                        )
-                        state.loaded[dirid] = ctx
+                    ctx = build_loaded_playlist_context(
+                        dirid=cached_pl.dirid,
+                        tid=cached_pl.tid,
+                        title=cached_pl.title,
+                        declared_total=cached_pl.declared_total,
+                        tracks=tracks,
+                        ordered_natives=ordered_natives,
+                        ordered_profiles=ordered_profiles,
+                        provider_key=provider_key,
+                        native_cache_hits=len(tracks),
+                        ai_cache_hits=ai_hits,
+                        saved_state=saved_state,
+                        cached_at=cached_pl.updated_at,
+                    )
+                    state.loaded[dirid] = ctx
 
-                        res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
-                        return confirmable_preview(state, session, ctx, res, load_source="sqlite")
+                    res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
+                    return confirmable_preview(state, session, ctx, res, load_source="sqlite")
 
         if state.demo_mode:
             raise HTTPException(status_code=404, detail=f"演示沙盒中不存在 dirid={dirid} 的示例歌单。")
@@ -338,12 +353,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             with SongCacheDB(db_path) as db, db.atomic(session):
                 revisions = db.playlist_revisions()
                 revision = revisions.get(dirid, 0)
-            target_pl = state.catalog_by_dirid.get(dirid)
-            if target_pl is None:
-                with SongCacheDB(db_path) as db:
-                    for item in db.load_playlist_catalog():
-                        state.catalog_by_dirid[item.dirid] = item
-                    target_pl = state.catalog_by_dirid.get(dirid)
+                target_pl = next((p for p in db.load_playlist_catalog() if p.dirid == dirid), None)
 
             async def _fetch_playlist_from_cloud(
                 client: SafeQQMusicClient,
@@ -415,6 +425,10 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         cloud_update_time=resolved_pl.cloud_update_time,
                     )
                     revision = db.playlist_revision(dirid)
+                lyric_gate = state.outbound_gate(
+                    cfg, session=session, playlist=(dirid, resolved_pl.tid, revision),
+                    start_version=privacy_version,
+                )
                 cached_meta = db.load_playlist_tracks_cache(resolved_pl.dirid)
                 cached_at = cached_meta.updated_at if cached_meta else ""
 
@@ -441,12 +455,12 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     provider_scope=("ai_studio", id(state), id(cfg)),
                     lyric_gate=lyric_gate,
                 )
-                db.check_session(session)
-                db.check_playlist(dirid, resolved_pl.tid)
-                db.check_revision(dirid, revision)
+                with db.atomic(session):
+                    db.check_playlist(dirid, resolved_pl.tid)
+                    db.check_revision(dirid, revision)
+                    saved_state = db.get_playlist_state(dirid)
                 if state.progress.get(dirid) is not prog or state.settings is not cfg:
                     raise HTTPException(409, "加载请求已失效。")
-                saved_state = db.get_playlist_state(dirid)
 
             prog.stage = "computing"
             prog.message = "正在计算融合相似度矩阵..."

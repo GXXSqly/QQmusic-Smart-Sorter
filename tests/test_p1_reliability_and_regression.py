@@ -850,11 +850,21 @@ def test_cli_snapshots_and_recover_dismiss_end_to_end(tmp_path: Path, monkeypatc
 
     rec1 = runner.invoke(cli_app, ["recover", "54"])
     assert rec1.exit_code == 1
+    assert "Track 1" in rec1.output and "Track 2" in rec1.output and "第 1 位" in rec1.output
     assert "--dismiss --operation" in rec1.output
     assert body["operation_id"] in rec1.output
     assert cloud.reorder_calls == 0
     token = re.search(r"--token (\S+)", rec1.output).group(1)
 
+    cloud.songs[0], cloud.songs[1] = cloud.songs[1], cloud.songs[0]
+    stale = runner.invoke(
+        cli_app, ["recover", "54", "--dismiss", "--operation", body["operation_id"], "--token", token]
+    )
+    assert stale.exit_code == 1 and "Track 2" in stale.output and "第 1 位" in stale.output
+    assert cloud.reorder_calls == 0
+    updated = re.search(r"--token (\S+)", stale.output).group(1)
+    assert updated != token
+    token = updated
     rec2 = runner.invoke(
         cli_app, ["recover", "54", "--dismiss", "--operation", body["operation_id"], "--token", token]
     )

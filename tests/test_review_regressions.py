@@ -111,7 +111,7 @@ def test_web_endpoint_switch_then_restart_sends_no_old_key(tmp_path, monkeypatch
     settings = Settings(_env_file=env)
     assert settings.openai_api_key == "old-A-synthetic-marker"
     with TestClient(create_web_app(settings, env_path=env)) as client:
-        r = client.put("/api/settings", json={"openai_base_url": "https://b.example.test/v1", "openai_api_key": ""})
+        r = client.put("/api/settings", json={"config_version": client.get("/api/settings").json()["config_version"], "openai_base_url": "https://b.example.test/v1", "openai_api_key": ""})
         assert r.is_success
     # Simulated restart: the env var still holds A's key, the file now says B.
     restarted = Settings(_env_file=env)

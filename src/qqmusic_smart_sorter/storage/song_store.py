@@ -108,18 +108,20 @@ class _SongStoreMixin:
             return 0
         now = utc_now_iso()
         rows = [(f.song_id, f.model_dump_json(), now) for f in eligible]
-        self._conn.executemany(
+        cursor = self._conn.executemany(
             """
             INSERT INTO songs_native (song_id, payload_json, updated_at)
             VALUES (?, ?, ?)
             ON CONFLICT(song_id) DO UPDATE SET
                 payload_json = excluded.payload_json,
                 updated_at = excluded.updated_at
+            WHERE COALESCE(json_extract(songs_native.payload_json, '$.song_type'), 0)
+                = COALESCE(json_extract(excluded.payload_json, '$.song_type'), 0)
             """,
             rows,
         )
         self._commit()
-        return len(rows)
+        return cursor.rowcount
 
     # --- AI / Native structured profiles + embeddings ---
 

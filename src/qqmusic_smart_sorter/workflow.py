@@ -146,10 +146,13 @@ async def _enrich_with_rich_progress(
     auth_scope: object | None = None,
     source_scope: object | None = None,
     settings: Settings | None = None,
+    playlist: tuple[int, int, int] | None = None,
 ) -> tuple[list[SongNativeFeatures], list[SongMusicProfile], int, int, int]:
     if settings is not None:
         include_lyric = include_lyric and sync_lyric_privacy(db.db_path, settings.include_lyric)
-    lyric_gate = shared_lyric_gate(db.db_path, include_lyric)
+    lyric_gate = shared_lyric_gate(
+        db.db_path, include_lyric, session=auth_scope if playlist else None, playlist=playlist
+    )
     with Progress(
         SpinnerColumn(),
         TextColumn("[progress.description]{task.description}"),
@@ -365,6 +368,7 @@ async def sort_playlist_workflow(
                     auth_scope=session,
                     source_scope=("qqmusic_cli", id(client)),
                     settings=settings,
+                    playlist=(target_pl.dirid, target_pl.id, revision),
                 )
                 db.check_session(session)
                 db.check_revision(target_pl.dirid, revision)
@@ -562,6 +566,13 @@ async def recover_workflow(
             )
             console.print(result["message"], markup=False)
             if not result["ok"] and result.get("can_dismiss"):
+                diff = result.get("cloud_diff") or {}
+                console.print(f"歌单「{diff.get('playlist_title', '')}」与确认目标不同的位置", markup=False)
+                for item in diff.get("changed_positions", []):
+                    neighbors = " → ".join(filter(None, (
+                        item["previous"], f"【{item['title'] or '该位置已无曲目'}】", item["next"]
+                    )))
+                    console.print(f"第 {item['position']} 位及邻曲  {neighbors}", markup=False)
                 console.print(
                     "确认以上差异且不自动重试时，可在 10 分钟内解除暂停："
                     f"qmss recover {dirid} --dismiss --operation {key} --token {result['conflict_token']}",
@@ -624,6 +635,7 @@ async def compare_playlist_workflow(
                     auth_scope=session,
                     source_scope=("qqmusic_cli", id(client)),
                     settings=settings,
+                    playlist=(target_pl.dirid, target_pl.id, revision),
                 )
                 db.check_session(session)
                 db.check_revision(target_pl.dirid, revision)
@@ -713,6 +725,7 @@ async def proof_playlist_workflow(
                     auth_scope=session,
                     source_scope=("qqmusic_cli", id(client)),
                     settings=settings,
+                    playlist=(target_pl.dirid, target_pl.id, revision),
                 )
                 db.check_session(session)
                 db.check_revision(target_pl.dirid, revision)

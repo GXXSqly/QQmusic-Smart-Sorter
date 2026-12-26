@@ -884,7 +884,7 @@ def _pair_incremental_tracks(
     Returns `(current_old_indices, history_old_indices, new_indices, has_old_order_conflict, baseline_ambiguous)`.
     """
     n = len(track_pairs)
-    if new_top_count > 0:
+    if new_top_count > 0 and anchor_song_pairs is None and anchor_song_ids is None:
         k = min(int(new_top_count), n)
         old_indices = list(range(k, n))
         return old_indices, list(old_indices), list(range(k)), False, False
@@ -910,6 +910,11 @@ def _pair_incremental_tracks(
             types_by_id[sid].add(stype)
         ambiguous_ids = {sid for sid, stypes in types_by_id.items() if len(stypes) > 1}
         if ambiguous_ids & set(anchor_song_ids):
+            if new_top_count > 0:
+                current, history, added, _, _ = _pair_incremental_tracks(
+                    track_pairs, new_top_count=new_top_count
+                )
+                return current, history, added, False, True
             all_idx = list(range(n))
             return all_idx, list(all_idx), [], False, True
 
@@ -957,6 +962,52 @@ def _find_lock_order_conflicts(
     return conflicts
 
 
+def _insert_between_pins(sim, old, new, locks, cyclic):
+    """Reserve every old track's place between pinned old tracks before scoring gaps."""
+    n = len(old) + len(new)
+    occupied = set(locks.values())
+    free = [i for i in range(n) if i not in occupied]
+    pins = [(rank, locks[item]) for rank, item in enumerate(old) if item in locks]
+    # The number of free slots in each interval fixes its quota of new songs.
+    segments = []
+    start_rank = start_pos = 0
+    for rank, pos in [*pins, (len(old), n)]:
+        room = sum(start_pos <= slot < pos for slot in free)
+        if pos < start_pos or room < rank - start_rank:
+            return None
+        segments.append([list(old[start_rank:rank]), room - (rank - start_rank)])
+        start_rank, start_pos = rank + 1, pos + 1
+
+    matrix = sim.tolist()
+    for item in new:
+        if item in locks:
+            continue
+        best = None
+        for index, (block, quota) in enumerate(segments):
+            if quota == 0:
+                continue
+            for gap in range(len(block) + 1):
+                left = block[gap - 1] if gap else (old[pins[index - 1][0]] if index else None)
+                right = block[gap] if gap < len(block) else (
+                    old[pins[index][0]] if index < len(pins) else None
+                )
+                if cyclic and left is None:
+                    left = segments[-1][0][-1] if segments[-1][0] else old[pins[-1][0]]
+                if cyclic and right is None:
+                    right = segments[0][0][0] if segments[0][0] else old[pins[0][0]]
+                gain = (matrix[left][item] if left is not None else 0.0)
+                gain += matrix[item][right] if right is not None else 0.0
+                if left is not None and right is not None:
+                    gain -= matrix[left][right]
+                if best is None or gain > best[0]:
+                    best = gain, index, gap
+        assert best is not None
+        _, index, gap = best
+        segments[index][0].insert(gap, item)
+        segments[index][1] -= 1
+    return _weave_locked(n, [i for block, _ in segments for i in block], locks)
+
+
 def _sort_incremental_insert(
     sim: np.ndarray,
     natives: Sequence[SongNativeFeatures],
@@ -999,6 +1050,11 @@ def _sort_incremental_insert(
     locked_tracks = set(locked_positions.keys())
     result = [i for i in chosen_old if i not in locked_tracks]
     unlocked_new = [i for i in new_indices if i not in locked_tracks]
+
+    if locked_tracks.intersection(chosen_old):
+        feasible = _insert_between_pins(sim, chosen_old, new_indices, locked_positions, cyclic)
+        if feasible is not None:
+            return feasible, new_indices, has_conflict, baseline_ambiguous, []
 
     for new_idx in unlocked_new:
         if not result:
