@@ -137,13 +137,14 @@ def _two_opt_cycle(
     *,
     max_iters: int = 200,
 ) -> list[int]:
-    """O(n^2)-per-pass 2-Opt + exact O(1)-delta Or-Opt for cyclic Hamiltonian loop (#N -> #1)."""
+    """O(n^2)-per-pass 2-Opt + in-place O(1)-delta Or-Opt for cyclic Hamiltonian loop (#N -> #1)."""
     n = len(order)
     if n <= 3:
         return list(order)
 
     best = list(order)
-    m = n - 1
+    use_dlb = n > 60
+    dlb = [False] * n
     improved = True
     iters = 0
 
@@ -151,48 +152,72 @@ def _two_opt_cycle(
         improved = False
         iters += 1
 
-        # 1) Cyclic 2-Opt segment reversal (exact O(1) delta)
+        # 1) Cyclic 2-Opt segment reversal (exact O(1) delta + DLB for large N)
         for i in range(n - 1):
+            ui = best[i]
+            if use_dlb and dlb[ui]:
+                continue
+            row_improved = False
+            prev_node = best[(i - 1) % n]
+            prev_row = sim_list[prev_node]
+            base_i = prev_row[ui]
             for j in range(i + 1, n):
-                seg_len = j - i + 1
-                if seg_len >= n - 1:
+                if j - i + 1 >= n - 1:
                     continue
-                prev_node = best[(i - 1) % n]
                 next_node = best[(j + 1) % n]
-                before = sim_list[prev_node][best[i]] + sim_list[best[j]][next_node]
-                after = sim_list[prev_node][best[j]] + sim_list[best[i]][next_node]
+                bj = best[j]
+                before = base_i + sim_list[bj][next_node]
+                after = prev_row[bj] + sim_list[ui][next_node]
                 if after > before + 1e-9:
                     best[i : j + 1] = reversed(best[i : j + 1])
+                    if use_dlb:
+                        dlb[prev_node] = dlb[best[i]] = dlb[best[j]] = dlb[next_node] = False
+                    ui = best[i]
+                    base_i = prev_row[ui]
                     improved = True
+                    row_improved = True
+            if use_dlb and not row_improved:
+                dlb[ui] = True
 
-        # 2) Cyclic Or-Opt single-node relocation (exact O(1) removal + insertion delta)
-        for i in range(n):
+        # 2) In-place Cyclic Or-Opt single-node relocation (zero list copies)
+        i = 0
+        while i < n:
             node = best[i]
+            if use_dlb and dlb[node]:
+                i += 1
+                continue
             node_row = sim_list[node]
-            prev_n = best[(i - 1) % n]
-            next_n = best[(i + 1) % n]
+            prev_idx = (i - 1) % n
+            next_idx = (i + 1) % n
+            prev_n = best[prev_idx]
+            next_n = best[next_idx]
             rem_delta = sim_list[prev_n][next_n] - sim_list[prev_n][node] - node_row[next_n]
 
-            reduced = best[:i] + best[i + 1 :]
-            orig_gap = i % m
-            best_pos = orig_gap
+            best_k = -1
             best_delta = 1e-9
-
-            for pos in range(m):
-                if pos == orig_gap:
+            for k in range(n):
+                if k == i or k == prev_idx:
                     continue
-                left = reduced[pos - 1]
-                right = reduced[pos]
-                delta = rem_delta + sim_list[left][node] + node_row[right] - sim_list[left][right]
+                left = best[k]
+                right = best[(k + 1) % n]
+                delta = rem_delta + node_row[left] + node_row[right] - sim_list[left][right]
                 if delta > best_delta:
                     best_delta = delta
-                    best_pos = pos
+                    best_k = k
 
-            if best_pos != orig_gap:
-                reduced.insert(best_pos, node)
-                best = reduced
+            if best_k != -1:
+                left_n = best[best_k]
+                right_n = best[(best_k + 1) % n]
+                best.pop(i)
+                insert_pos = best_k + 1 if best_k < i else best_k
+                best.insert(insert_pos, node)
+                if use_dlb:
+                    dlb[node] = dlb[prev_n] = dlb[next_n] = dlb[left_n] = dlb[right_n] = False
                 improved = True
-                break
+                if not use_dlb:
+                    break
+            else:
+                i += 1
 
     return best
 
@@ -275,13 +300,15 @@ def _two_opt_open_path(
     *,
     max_iters: int = 200,
 ) -> list[int]:
-    """O(n^2)-per-pass 2-Opt + exact O(1)-delta Or-Opt relocation for open Hamiltonian path."""
+    """O(n^2)-per-pass 2-Opt + in-place O(1)-delta Or-Opt relocation for open Hamiltonian path."""
     n = len(order)
     if n <= 2:
         return list(order)
 
     best = list(order)
     m = n - 1
+    use_dlb = n > 60
+    dlb = [False] * n
     improved = True
     iters = 0
 
@@ -289,127 +316,363 @@ def _two_opt_open_path(
         improved = False
         iters += 1
 
-        # 1) 2-Opt segment reversal (exact O(1) delta)
+        # 1) 2-Opt segment reversal (exact O(1) delta + DLB for large N)
         for i in range(n - 1):
+            ui = best[i]
+            if use_dlb and dlb[ui]:
+                continue
+            row_improved = False
+            prev_node = best[i - 1] if i > 0 else -1
+            prev_row = sim_list[prev_node] if prev_node >= 0 else None
+            base_i = prev_row[ui] if prev_row is not None else 0.0
             for j in range(i + 1, n):
-                if i == 0 and j == n - 1:
+                if i == 0 and j == m:
                     continue
-                before = 0.0
-                after = 0.0
-                if i > 0:
-                    prev_node = best[i - 1]
-                    before += sim_list[prev_node][best[i]]
-                    after += sim_list[prev_node][best[j]]
-                if j < n - 1:
+                bj = best[j]
+                before = base_i
+                after = prev_row[bj] if prev_row is not None else 0.0
+                if j < m:
                     next_node = best[j + 1]
-                    before += sim_list[best[j]][next_node]
-                    after += sim_list[best[i]][next_node]
+                    before += sim_list[bj][next_node]
+                    after += sim_list[ui][next_node]
                 if after > before + 1e-9:
                     best[i : j + 1] = reversed(best[i : j + 1])
+                    if use_dlb:
+                        if prev_node >= 0:
+                            dlb[prev_node] = False
+                        dlb[best[i]] = dlb[best[j]] = False
+                        if j < m:
+                            dlb[best[j + 1]] = False
+                    ui = best[i]
+                    base_i = prev_row[ui] if prev_row is not None else 0.0
                     improved = True
+                    row_improved = True
+            if use_dlb and not row_improved:
+                dlb[ui] = True
 
-        # 2) Or-Opt single-node relocation (exact O(1) removal + insertion delta)
-        for i in range(n):
+        # 2) In-place Or-Opt single-node relocation (zero list copies)
+        i = 0
+        while i < n:
             node = best[i]
+            if use_dlb and dlb[node]:
+                i += 1
+                continue
             node_row = sim_list[node]
+            prev_n = best[i - 1] if i > 0 else -1
+            next_n = best[i + 1] if i < m else -1
             if i == 0:
-                rem_delta = -node_row[best[1]]
+                rem_delta = -node_row[next_n]
             elif i == m:
-                rem_delta = -sim_list[best[m - 1]][node]
+                rem_delta = -sim_list[prev_n][node]
             else:
-                prev_n = best[i - 1]
-                next_n = best[i + 1]
                 rem_delta = sim_list[prev_n][next_n] - sim_list[prev_n][node] - node_row[next_n]
 
-            reduced = best[:i] + best[i + 1 :]
-            best_pos = i
+            best_k = -2
             best_delta = 1e-9
 
-            # Try inserting at pos = 0..m (skipping pos == i)
             if i != 0:
-                d0 = rem_delta + node_row[reduced[0]]
+                d0 = rem_delta + node_row[best[0]]
                 if d0 > best_delta:
                     best_delta = d0
-                    best_pos = 0
+                    best_k = -1
 
-            for pos in range(1, m):
-                if pos == i:
+            for k in range(m):
+                if k == i or k == i - 1:
                     continue
-                left = reduced[pos - 1]
-                right = reduced[pos]
-                delta = rem_delta + sim_list[left][node] + node_row[right] - sim_list[left][right]
+                left = best[k]
+                right = best[k + 1]
+                delta = rem_delta + node_row[left] + node_row[right] - sim_list[left][right]
                 if delta > best_delta:
                     best_delta = delta
-                    best_pos = pos
+                    best_k = k
 
             if i != m:
-                dm = rem_delta + sim_list[reduced[m - 1]][node]
+                dm = rem_delta + node_row[best[m]]
                 if dm > best_delta:
                     best_delta = dm
-                    best_pos = m
+                    best_k = m
 
-            if best_pos != i:
-                reduced.insert(best_pos, node)
-                best = reduced
+            if best_k != -2:
+                left_n = best[best_k] if 0 <= best_k <= m else -1
+                right_n = best[best_k + 1] if 0 <= best_k < m else (best[0] if best_k == -1 else -1)
+                best.pop(i)
+                if best_k == -1:
+                    best.insert(0, node)
+                elif best_k == m:
+                    best.append(node)
+                elif best_k < i:
+                    best.insert(best_k + 1, node)
+                else:
+                    best.insert(best_k, node)
+                if use_dlb:
+                    dlb[node] = False
+                    if prev_n >= 0:
+                        dlb[prev_n] = False
+                    if next_n >= 0:
+                        dlb[next_n] = False
+                    if left_n >= 0:
+                        dlb[left_n] = False
+                    if right_n >= 0:
+                        dlb[right_n] = False
                 improved = True
-                break
+                if not use_dlb:
+                    break
+            else:
+                i += 1
 
     return best
 
 
-def _polish_unlocked_slots(
+def _swap_sim_delta(
+    best: list[int],
+    pa: int,
+    pb: int,
+    sim_list: list[list[float]],
+    n: int,
+    cyclic: bool,
+) -> float:
+    """Exact O(1) adjacent-similarity delta for swapping positions `pa < pb`."""
+    a = best[pa]
+    b = best[pb]
+    row_a = sim_list[a]
+    row_b = sim_list[b]
+    if pb == pa + 1:
+        before = 0.0
+        after = 0.0
+        if pa > 0:
+            p = best[pa - 1]
+            before += row_a[p]
+            after += row_b[p]
+        elif cyclic and n >= 3:
+            p = best[n - 1]
+            before += row_a[p]
+            after += row_b[p]
+        if pb + 1 < n:
+            q = best[pb + 1]
+            before += row_b[q]
+            after += row_a[q]
+        elif cyclic and n >= 3:
+            q = best[0]
+            before += row_b[q]
+            after += row_a[q]
+        return after - before
+    if cyclic and n >= 3 and pa == 0 and pb == n - 1:
+        q = best[1]
+        p = best[n - 2]
+        return (row_b[q] + row_a[p]) - (row_a[q] + row_b[p])
+
+    before = 0.0
+    after = 0.0
+    if pa > 0:
+        p = best[pa - 1]
+        before += row_a[p]
+        after += row_b[p]
+    elif cyclic and n >= 3:
+        p = best[n - 1]
+        before += row_a[p]
+        after += row_b[p]
+    pa_next = best[pa + 1]
+    before += row_a[pa_next]
+    after += row_b[pa_next]
+    pb_prev = best[pb - 1]
+    before += row_b[pb_prev]
+    after += row_a[pb_prev]
+    if pb + 1 < n:
+        q = best[pb + 1]
+        before += row_b[q]
+        after += row_a[q]
+    elif cyclic and n >= 3:
+        q = best[0]
+        before += row_b[q]
+        after += row_a[q]
+    return after - before
+
+
+def _rev_sim_delta(
+    best: list[int],
+    i: int,
+    j: int,
+    sim_list: list[list[float]],
+    n: int,
+    cyclic: bool,
+) -> float:
+    """Exact O(1) adjacent-similarity delta for reversing segment `best[i : j + 1]`."""
+    if cyclic and n >= 3:
+        if j - i + 1 >= n - 1:
+            return 0.0
+        p = best[(i - 1) % n]
+        q = best[(j + 1) % n]
+        return (sim_list[p][best[j]] + sim_list[best[i]][q]) - (
+            sim_list[p][best[i]] + sim_list[best[j]][q]
+        )
+    before = 0.0
+    after = 0.0
+    if i > 0:
+        p = best[i - 1]
+        before += sim_list[p][best[i]]
+        after += sim_list[p][best[j]]
+    if j + 1 < n:
+        q = best[j + 1]
+        before += sim_list[best[j]][q]
+        after += sim_list[best[i]][q]
+    return after - before
+
+
+def _unlocked_spans(n: int, locked_slots: set[int]) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    pos = 0
+    while pos < n:
+        if pos in locked_slots:
+            pos += 1
+            continue
+        end = pos
+        while end + 1 < n and (end + 1) not in locked_slots:
+            end += 1
+        if end - pos >= 2:
+            spans.append((pos, end))
+        pos = end + 1
+    return spans
+
+
+def _polish_unlocked_smooth(
     order: list[int],
     locked_slots: set[int],
-    objective_fn,
+    sim_list: list[list[float]],
     *,
+    cyclic: bool = False,
     max_iters: int = 120,
 ) -> list[int]:
-    """Local search strictly over unlocked slots while keeping every locked anchor immovable."""
+    """O(1)-delta local search over unlocked slots maximizing adjacent similarity."""
     best = list(order)
-    unlocked_slots = [pos for pos in range(len(best)) if pos not in locked_slots]
+    n = len(best)
+    unlocked_slots = [pos for pos in range(n) if pos not in locked_slots]
     if len(unlocked_slots) <= 1:
         return best
 
-    best_obj = float(objective_fn(best))
+    spans = _unlocked_spans(n, locked_slots)
+    iter_cap = min(max_iters, 50 if n > 100 else max_iters)
     improved = True
     iters = 0
-    while improved and iters < max_iters:
+    while improved and iters < iter_cap:
         improved = False
         iters += 1
 
-        # 1) Pairwise swap across unlocked slots
-        for idx_a in range(len(unlocked_slots) - 1):
+        u_len = len(unlocked_slots)
+        for idx_a in range(u_len - 1):
             pa = unlocked_slots[idx_a]
-            for idx_b in range(idx_a + 1, len(unlocked_slots)):
+            for idx_b in range(idx_a + 1, u_len):
                 pb = unlocked_slots[idx_b]
-                best[pa], best[pb] = best[pb], best[pa]
-                cand_obj = float(objective_fn(best))
-                if cand_obj > best_obj + 1e-8:
-                    best_obj = cand_obj
-                    improved = True
-                else:
+                if _swap_sim_delta(best, pa, pb, sim_list, n, cyclic) > 1e-8:
                     best[pa], best[pb] = best[pb], best[pa]
+                    improved = True
 
-        # 2) Segment reversal within contiguous unlocked spans
-        span_start = 0
-        while span_start < len(best):
-            if span_start in locked_slots:
-                span_start += 1
-                continue
-            span_end = span_start
-            while span_end + 1 < len(best) and (span_end + 1) not in locked_slots:
-                span_end += 1
-            if span_end - span_start >= 2:
-                for i in range(span_start, span_end):
-                    for j in range(i + 2, span_end + 1):
+        for span_start, span_end in spans:
+            for i in range(span_start, span_end):
+                for j in range(i + 2, span_end + 1):
+                    if _rev_sim_delta(best, i, j, sim_list, n, cyclic) > 1e-8:
                         best[i : j + 1] = reversed(best[i : j + 1])
-                        cand_obj = float(objective_fn(best))
-                        if cand_obj > best_obj + 1e-8:
-                            best_obj = cand_obj
-                            improved = True
-                        else:
-                            best[i : j + 1] = reversed(best[i : j + 1])
-            span_start = span_end + 1
+                        improved = True
+
+    return best
+
+
+def _polish_unlocked_curve(
+    order: list[int],
+    locked_slots: set[int],
+    sim_list: list[list[float]],
+    energies_list: list[float],
+    curve_list: list[float],
+    *,
+    cyclic: bool = False,
+    smooth_weight: float = 0.58,
+    curve_weight: float = 0.42,
+    max_iters: int = 120,
+) -> list[int]:
+    """O(1)-delta + upper-bound pruned local search over unlocked slots for energy-curve modes."""
+    best = list(order)
+    n = len(best)
+    unlocked_slots = [pos for pos in range(n) if pos not in locked_slots]
+    if len(unlocked_slots) <= 1:
+        return best
+
+    use_cycle = bool(cyclic and n >= 3)
+    denom = n if use_cycle else (n - 1)
+    sw = smooth_weight / denom
+    cw = curve_weight / n
+    max_swap_sim_gain = 4.0 * sw
+    spans = _unlocked_spans(n, locked_slots)
+    max_rev_span = 24 if n > 50 else n
+    iter_cap = min(max_iters, 50 if n > 100 else (80 if n > 50 else max_iters))
+
+    improved = True
+    iters = 0
+    while improved and iters < iter_cap:
+        improved = False
+        iters += 1
+        pass_gain = 0.0
+
+        # 1) Pairwise swap across unlocked slots: exact O(1) delta + upper-bound pruning
+        u_len = len(unlocked_slots)
+        for idx_a in range(u_len - 1):
+            pa = unlocked_slots[idx_a]
+            ca = curve_list[pa]
+            ea = energies_list[best[pa]]
+            err_a = ea - ca
+            if err_a < 0.0:
+                err_a = -err_a
+            for idx_b in range(idx_a + 1, u_len):
+                pb = unlocked_slots[idx_b]
+                cb = curve_list[pb]
+                eb = energies_list[best[pb]]
+                err_b = eb - cb
+                if err_b < 0.0:
+                    err_b = -err_b
+                ea_cb = ea - cb
+                if ea_cb < 0.0:
+                    ea_cb = -ea_cb
+                eb_ca = eb - ca
+                if eb_ca < 0.0:
+                    eb_ca = -eb_ca
+                curve_delta = cw * ((err_a + err_b) - (eb_ca + ea_cb))
+                if curve_delta + max_swap_sim_gain <= 1e-8:
+                    continue
+                total_delta = sw * _swap_sim_delta(best, pa, pb, sim_list, n, use_cycle) + curve_delta
+                if total_delta > 1e-8:
+                    best[pa], best[pb] = best[pb], best[pa]
+                    ea = energies_list[best[pa]]
+                    err_a = ea - ca
+                    if err_a < 0.0:
+                        err_a = -err_a
+                    pass_gain += total_delta
+                    improved = True
+
+        # 2) Segment reversal within contiguous unlocked spans (O(1) sim delta + bounded window)
+        for span_start, span_end in spans:
+            for i in range(span_start, span_end):
+                j_limit = min(span_end, i + max_rev_span)
+                for j in range(i + 2, j_limit + 1):
+                    sim_gain = sw * _rev_sim_delta(best, i, j, sim_list, n, use_cycle)
+                    if n > 80 and sim_gain <= 0.0:
+                        continue
+                    err_diff = 0.0
+                    left = i
+                    right = j
+                    while left < right:
+                        el = energies_list[best[left]]
+                        er = energies_list[best[right]]
+                        cl = curve_list[left]
+                        cr = curve_list[right]
+                        err_diff += (abs(el - cl) + abs(er - cr)) - (abs(er - cl) + abs(el - cr))
+                        left += 1
+                        right -= 1
+                    total_delta = sim_gain + cw * err_diff
+                    if total_delta > 1e-8:
+                        best[i : j + 1] = reversed(best[i : j + 1])
+                        pass_gain += total_delta
+                        improved = True
+
+        if n > 80 and pass_gain < 1e-5:
+            break
 
     return best
 
@@ -449,14 +712,14 @@ def _sort_smooth_flow(
     if not locked_positions:
         best_order: list[int] = list(range(n))
         best_score = -1.0
-        # Exhaustive multi-start for normal playlists (<=50); evenly sampled starts for large Favorites
+        # Exhaustive multi-start for normal playlists (<=50); adaptive sampled starts for large Favorites
         if n <= 50:
             starts = list(range(n))
             opt_iters = 200
         else:
-            start_count = 24
+            start_count = min(16, max(6, 900 // n))
             starts = sorted({int(k * n / start_count) for k in range(start_count)})
-            opt_iters = 60 if n > 100 else 100
+            opt_iters = 40 if n > 200 else (60 if n > 100 else 100)
         for start in starts:
             greedy = _greedy_open_path(sim_list, start)
             cand = (
@@ -491,31 +754,67 @@ def _sort_smooth_flow(
         if score_fn(cand_fwd, sim_list) >= score_fn(cand_rev, sim_list)
         else cand_rev
     )
-    return _polish_unlocked_slots(initial, locked_slots, lambda seq: score_fn(seq, sim_list))
+    return _polish_unlocked_smooth(initial, locked_slots, sim_list, cyclic=use_cycle)
+
+
+def _complete_linkage_clusters(dist: np.ndarray, k: int) -> list[list[int]]:
+    """Exact O(n^2) complete-linkage hierarchical clustering in pure NumPy (zero sklearn)."""
+    n = dist.shape[0]
+    if n <= k:
+        return [[i] for i in range(n)]
+    if k <= 1:
+        return [list(range(n))]
+
+    d = np.array(dist, dtype=np.float64, copy=True)
+    np.fill_diagonal(d, np.inf)
+    active = np.ones(n, dtype=bool)
+    members: list[list[int]] = [[i] for i in range(n)]
+
+    nn = np.argmin(d, axis=1)
+    nn_dist = d[np.arange(n), nn]
+
+    for _ in range(n - k):
+        a = int(np.argmin(nn_dist))
+        b = int(nn[a])
+        if a > b:
+            a, b = b, a
+        members[a].extend(members[b])
+        members[b] = []
+        active[b] = False
+
+        updated = np.maximum(d[a], d[b])
+        d[a] = updated
+        d[:, a] = updated
+        d[a, a] = np.inf
+        d[b, :] = np.inf
+        d[:, b] = np.inf
+        nn_dist[b] = np.inf
+
+        nn_a = int(np.argmin(d[a]))
+        nn[a] = nn_a
+        nn_dist[a] = d[a, nn_a]
+
+        # Complete linkage distances only increase, so only rows whose nearest neighbor was a or b change
+        affected = np.flatnonzero(active & ((nn == a) | (nn == b)))
+        for x in affected:
+            xi = int(x)
+            if xi == a:
+                continue
+            nn_x = int(np.argmin(d[xi]))
+            nn[xi] = nn_x
+            nn_dist[xi] = d[xi, nn_x]
+
+    return [members[i] for i in range(n) if active[i]]
 
 
 def _balanced_cluster_labels(sim: np.ndarray) -> list[list[int]]:
     """Build compact, musically balanced clusters using complete linkage (avoids 14-1-1 chaining)."""
-    # Lazy import keeps app cold startup ~0.9s faster until Style Blocks is requested
-    from sklearn.cluster import AgglomerativeClustering
-
     n = sim.shape[0]
     k = max(2, min(6, int(round(math.sqrt(n / 1.5))), n - 1))
     dist = np.clip(1.0 - sim, 0.0, 1.0)
     np.fill_diagonal(dist, 0.0)
 
-    clustering = AgglomerativeClustering(
-        n_clusters=k,
-        metric="precomputed",
-        linkage="complete",
-    )
-    raw_labels = clustering.fit_predict(dist)
-
-    clusters: list[list[int]] = []
-    for cid in range(k):
-        members = [i for i, lbl in enumerate(raw_labels) if lbl == cid]
-        if members:
-            clusters.append(members)
+    clusters = _complete_linkage_clusters(dist, k)
 
     # If one giant cluster still holds > 65% of a playlist (n >= 10), split it once cleanly
     if n >= 10 and len(clusters) < 6:
@@ -523,14 +822,10 @@ def _balanced_cluster_labels(sim: np.ndarray) -> list[list[int]]:
         largest = clusters[largest_idx]
         if len(largest) > max(6, int(0.65 * n)):
             sub_dist = dist[np.ix_(largest, largest)]
-            sub_labels = AgglomerativeClustering(
-                n_clusters=2,
-                metric="precomputed",
-                linkage="complete",
-            ).fit_predict(sub_dist)
-            part_a = [largest[i] for i, lbl in enumerate(sub_labels) if lbl == 0]
-            part_b = [largest[i] for i, lbl in enumerate(sub_labels) if lbl == 1]
-            if part_a and part_b:
+            sub_clusters = _complete_linkage_clusters(sub_dist, 2)
+            if len(sub_clusters) == 2 and sub_clusters[0] and sub_clusters[1]:
+                part_a = [largest[i] for i in sub_clusters[0]]
+                part_b = [largest[i] for i in sub_clusters[1]]
                 clusters[largest_idx : largest_idx + 1] = [part_a, part_b]
 
     return clusters
@@ -666,6 +961,8 @@ def _sort_style_blocks(
 def _normalized_energy_vector(profiles: Sequence[SongMusicProfile]) -> np.ndarray:
     """Compute playlist-normalized intensity score in [0, 1] combining energy & tempo_feel."""
     raw = np.asarray([0.70 * p.energy + 0.30 * p.tempo_feel for p in profiles], dtype=np.float64)
+    if not np.all(np.isfinite(raw)):
+        raw = np.nan_to_num(raw, nan=5.0, posinf=10.0, neginf=0.0)
     if len(raw) <= 1:
         return np.array([0.5] * len(raw), dtype=np.float64)
     lo, hi = float(np.min(raw)), float(np.max(raw))
@@ -753,16 +1050,13 @@ def _sort_with_energy_curve(
     sim_list: list[list[float]] = sim.tolist()
     energies_list: list[float] = energies.tolist()
     curve_list: list[float] = curve.tolist()
-    return _polish_unlocked_slots(
+    return _polish_unlocked_curve(
         order,
         locked_slots,
-        lambda seq: _curve_objective_fast(
-            seq,
-            sim_list,
-            energies_list,
-            curve_list,
-            cyclic=cyclic,
-        ),
+        sim_list,
+        energies_list,
+        curve_list,
+        cyclic=cyclic,
     )
 
 
@@ -795,6 +1089,9 @@ def _sort_smart_shuffle(
 
     singer_keys = [_primary_singer_key(item) for item in natives]
     rem_singer_counts = Counter(singer_keys[i] for i in remaining if singer_keys[i])
+    sim_list: list[list[float]] = sim.tolist()
+    same_singer_list: list[list[bool]] = same_singer.tolist()
+    genres_lower = [p.primary_genre.lower() for p in profiles]
 
     order: list[int] = []
     for slot in range(n):
@@ -812,34 +1109,39 @@ def _sort_smart_shuffle(
                 score = 0.25 if c != 0 else 0.0
                 if share >= 0.42:
                     score += 0.65 * share
-                weights.append(math.exp(score / 0.22))
+                weights.append(math.exp(max(-30.0, min(30.0, score / 0.22))))
             chosen = rng.choices(candidates, weights=weights, k=1)[0]
         else:
             cur = order[-1]
+            cur_sim_row = sim_list[cur]
+            cur_ss_row = same_singer_list[cur]
+            prev2_ss_row = same_singer_list[order[-2]] if len(order) >= 2 else None
             rem_slots = len(remaining)
-            last_genre = profiles[cur].primary_genre.lower()
-            streak_same_genre = (
-                len(order) >= 2 and profiles[order[-2]].primary_genre.lower() == last_genre
-            )
+            last_genre = genres_lower[cur]
+            streak_same_genre = len(order) >= 2 and genres_lower[order[-2]] == last_genre
             next_locked = slot_to_locked.get(slot + 1)
             # On final slot in cyclic mode, treat track #1 as the next neighbor for smooth repeat wrap
             wrap_target = order[0] if (cyclic and n >= 3 and slot == n - 1) else None
             lookahead = next_locked if next_locked is not None else wrap_target
+            lookahead_sim_row = sim_list[lookahead] if lookahead is not None else None
+            lookahead_ss_row = same_singer_list[lookahead] if lookahead is not None else None
 
-            has_other_singer = any(not bool(same_singer[cur, c]) for c in candidates)
+            has_other_singer = any(not cur_ss_row[c] for c in candidates)
+            low_sim_thresh = median_sim * 0.75
+            multi_cand = len(candidates) > 1
 
             weights = []
             for c in candidates:
-                s_val = float(sim[cur, c])
+                s_val = cur_sim_row[c]
                 score = s_val
-                if lookahead is not None:
-                    score = 0.60 * score + 0.40 * float(sim[c, lookahead])
+                if lookahead_sim_row is not None:
+                    score = 0.60 * score + 0.40 * lookahead_sim_row[c]
 
-                if s_val < median_sim * 0.75:
+                if s_val < low_sim_thresh:
                     score -= 0.45
 
-                is_same_as_prev = bool(same_singer[cur, c])
-                is_same_as_prev2 = len(order) >= 2 and bool(same_singer[order[-2], c])
+                is_same_as_prev = cur_ss_row[c]
+                is_same_as_prev2 = prev2_ss_row is not None and prev2_ss_row[c]
                 if is_same_as_prev and has_other_singer:
                     score -= 0.90
                 elif not is_same_as_prev:
@@ -851,15 +1153,15 @@ def _sort_smart_shuffle(
                         elif is_same_as_prev2:
                             score -= 0.22
 
-                if lookahead is not None and bool(same_singer[c, lookahead]) and len(candidates) > 1:
+                if lookahead_ss_row is not None and lookahead_ss_row[c] and multi_cand:
                     score -= 0.55
 
-                if streak_same_genre and profiles[c].primary_genre.lower() == last_genre:
+                if streak_same_genre and genres_lower[c] == last_genre:
                     score -= 0.22
                 if abs(c - cur) == 1:
                     score -= 0.18
 
-                weights.append(math.exp(score / 0.14))
+                weights.append(math.exp(max(-30.0, min(30.0, score / 0.14))))
 
             chosen = rng.choices(candidates, weights=weights, k=1)[0]
 
@@ -1056,6 +1358,7 @@ def _sort_incremental_insert(
         if feasible is not None:
             return feasible, new_indices, has_conflict, baseline_ambiguous, []
 
+    sim_list: list[list[float]] = sim.tolist()
     for new_idx in unlocked_new:
         if not result:
             result.append(new_idx)
@@ -1063,22 +1366,23 @@ def _sort_incremental_insert(
         best_pos = 0
         best_gain = -1e9
         m = len(result)
+        new_row = sim_list[new_idx]
         if cyclic and m >= 2:
             for pos in range(m):
                 left, right = result[pos - 1], result[pos]
-                gain = float(sim[left, new_idx]) + float(sim[new_idx, right]) - float(sim[left, right])
+                gain = new_row[left] + new_row[right] - sim_list[left][right]
                 if gain > best_gain:
                     best_gain = gain
                     best_pos = pos
         else:
             for pos in range(m + 1):
                 if pos == 0:
-                    gain = float(sim[new_idx, result[0]])
+                    gain = new_row[result[0]]
                 elif pos == m:
-                    gain = float(sim[result[-1], new_idx])
+                    gain = new_row[result[-1]]
                 else:
                     left, right = result[pos - 1], result[pos]
-                    gain = float(sim[left, new_idx]) + float(sim[new_idx, right]) - float(sim[left, right])
+                    gain = new_row[left] + new_row[right] - sim_list[left][right]
                 if gain > best_gain:
                     best_gain = gain
                     best_pos = pos
@@ -1116,6 +1420,10 @@ def sort_playlist(
     effective_loop = default_loop_closure_for_mode(mode) if loop_closure is None else bool(loop_closure)
     locks = _validate_locked_positions(n, locked_positions)
     sim = precomputed_sim if precomputed_sim is not None else compute_fusion_similarity_matrix(natives, profiles)
+    if precomputed_sim is not None and sim.size and not np.all(np.isfinite(sim)):
+        sim = np.nan_to_num(sim, nan=0.5, posinf=1.0, neginf=0.0)
+        sim = np.clip(0.5 * (sim + sim.T), 0.0, 1.0)
+        np.fill_diagonal(sim, 1.0)
     before_order = list(range(n))
     score_before, min_before = evaluate_order_smoothness(before_order, sim, cyclic=effective_loop)
     seams_before = _seam_list(before_order, sim)
