@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 from fixtures_offline import StudioClient as TestClient
 from qqmusic_api import Credential
+from rich.text import Text
 from test_phase26 import _FakeCloudClient, _make_fake_song, _seed_playlist_db
 from typer.testing import CliRunner
 
@@ -695,13 +696,16 @@ def test_cli_argument_parsing_dry_run_base_order_and_numeric_disambiguation() ->
     # --help exposes --base-order, --operation, --dismiss
     sort_help = runner.invoke(cli_app, ["sort", "--help"])
     assert sort_help.exit_code == 0
-    assert "--base-order" in sort_help.output
-    assert "--operation" in sort_help.output
+    # Rich can style the two leading dashes separately on CI terminals.
+    sort_text = Text.from_ansi(sort_help.output).plain
+    assert "--base-order" in sort_text
+    assert "--operation" in sort_text
 
     rec_help = runner.invoke(cli_app, ["recover", "--help"])
     assert rec_help.exit_code == 0
-    assert "--dismiss" in rec_help.output
-    assert "--operation" in rec_help.output
+    rec_text = Text.from_ansi(rec_help.output).plain
+    assert "--dismiss" in rec_text
+    assert "--operation" in rec_text
 
     # Numeric playlist collision disambiguation
     pls = [

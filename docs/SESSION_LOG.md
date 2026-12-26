@@ -200,3 +200,5 @@
 ### 2026-12-26 · v0.2.0 发布准备
 
 用户亲测确认并授权推送。同步项目版本和锁文件，macOS 源码启动器改读项目版本并补充断言。双语 README 与发布流程接入 `docs/releases/v0.2.0.md`。本地 472 项测试、Ruff、JS、Node、离线锁检查、隐私审计及 wheel 构建校验通过。双平台成品及发布状态见对应标签的 GitHub Actions 记录。
+
+主分支首次 CI 在四个环境中均有两项帮助文本断言失败。强制终端样式后复现，修正 `test_p1_reliability_and_regression.py` 和 `test_ux_and_integration.py` 的 ANSI 处理，保留所有参数检查。

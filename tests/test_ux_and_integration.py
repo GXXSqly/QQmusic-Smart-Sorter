@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from fastapi.testclient import TestClient
 from rich.console import Console
+from rich.text import Text
 from typer.testing import CliRunner
 
 from qqmusic_smart_sorter.cli import app as cli_app
@@ -308,7 +309,8 @@ def test_cli_views_and_compare_loop_option() -> None:
     runner = CliRunner()
     help_res = runner.invoke(cli_app, ["compare", "--help"])
     assert help_res.exit_code == 0
-    assert "--loop" in help_res.output and "--no-loop" in help_res.output
+    help_text = Text.from_ansi(help_res.output).plain
+    assert "--loop" in help_text and "--no-loop" in help_text
 
     tracks, natives, profiles = _make_tracks(
         [
