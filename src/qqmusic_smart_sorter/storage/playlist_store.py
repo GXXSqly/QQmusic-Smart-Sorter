@@ -143,6 +143,26 @@ class _PlaylistStoreMixin:
 
     # --- Instant-load sidebar catalog & playlist track order cache ---
 
+    def check_source_order(self, dirid, tid, pairs):
+        self.check_playlist(dirid, tid)
+        cached = self.load_playlist_tracks_cache(dirid)
+        if (not cached or cached.tid != tid or self.tracks_stale(dirid)
+                or [(r["song_id"], r.get("song_type", 0)) for r in cached.tracks] != pairs):
+            raise PlaylistSafetyError("歌单源顺序已变化，请重新加载。")
+
+    def _stale_key(self, dirid):
+        return f"stale:{self.get_active_account_id() or 0}:{dirid}"
+
+    def mark_tracks_stale(self, dirid):
+        self._conn.execute("INSERT OR REPLACE INTO app_meta VALUES (?, '1')", (self._stale_key(dirid),))
+        self._bump_revision(dirid)
+        self._commit()
+
+    def tracks_stale(self, dirid):
+        return bool(self._conn.execute(
+            "SELECT 1 FROM app_meta WHERE key=?", (self._stale_key(dirid),)
+        ).fetchone())
+
     def save_playlist_catalog(self, items: Sequence[tuple[int, ...]]) -> None:
         """Persist `(dirid, tid, title, songnum[, cloud_update_time])` in display order."""
         now = utc_now_iso()
@@ -170,6 +190,12 @@ class _PlaylistStoreMixin:
         for dirid in previous.keys() | incoming.keys():
             if previous.get(dirid) != incoming.get(dirid):
                 self._bump_revision(dirid)
+        for dirid, tid, count, stamp in self._conn.execute(
+            "SELECT dirid, tid, declared_total, cloud_update_time FROM playlist_tracks_cache"
+        ).fetchall():
+            info = incoming.get(dirid)
+            if not info or info[0] != tid or info[2] != count or (info[3] and info[3] != stamp):
+                self._conn.execute("INSERT OR REPLACE INTO app_meta VALUES (?, '1')", (self._stale_key(dirid),))
         for item in items:
             for table in ("playlist_last_state", "playlist_tracks_cache"):
                 self._conn.execute(
@@ -245,6 +271,7 @@ class _PlaylistStoreMixin:
                 int(cloud_update_time),
             ),
         )
+        self._conn.execute("DELETE FROM app_meta WHERE key=?", (self._stale_key(dirid),))
         self._bump_revision(dirid)
         self._commit()
 

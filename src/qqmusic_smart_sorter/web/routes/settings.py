@@ -53,7 +53,7 @@ def build_settings_router(state: StudioState) -> APIRouter:
         effective = sync_lyric_privacy(state.db_path, fresh.include_lyric)
         if effective != fresh.include_lyric:
             fresh = fresh.model_copy(update={"include_lyric": effective})
-        state.env_fingerprint = env_fingerprint(state.env_path)
+        state.env_fingerprint = fresh._env_snapshot[1]
         state.apply_updated_settings(fresh)
 
     @router.put("/api/settings")
@@ -99,6 +99,8 @@ def build_settings_router(state: StudioState) -> APIRouter:
         if state.demo_mode and req.include_lyric is not None:
             # Explicit user choice: shared by every CLI / web process / task on this data dir.
             set_lyric_privacy(state.db_path, new_settings.include_lyric)
+        if not state.demo_mode:
+            new_settings._env_snapshot = (state.env_path.resolve(), state.env_fingerprint)
         state.apply_updated_settings(new_settings)
         view = build_settings_view(state.settings, env_path=state.env_path)
         view["config_version"] = state.env_fingerprint
@@ -161,7 +163,14 @@ def build_settings_router(state: StudioState) -> APIRouter:
                     else (candidate.openai_embedding_model or "TF-IDF"),
                     "vibe_summary": "清亮木吉他扫弦与校园青春律动，情绪温暖怀旧。",
                 }
-            return await test_ai_provider_connectivity(candidate)
+            from ...providers.send_policy import reset_lyric_gate, set_lyric_gate
+            gate = state.outbound_gate(state.settings)
+            gate()
+            token = set_lyric_gate(gate)
+            try:
+                return await test_ai_provider_connectivity(candidate)
+            finally:
+                reset_lyric_gate(token)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="请检查配置值、接口地址和模型设置。") from exc
         except Exception as exc:

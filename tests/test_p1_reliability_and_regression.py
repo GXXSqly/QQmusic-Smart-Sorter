@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
-from fastapi.testclient import TestClient
+from fixtures_offline import StudioClient as TestClient
 from qqmusic_api import Credential
 from test_phase26 import _FakeCloudClient, _make_fake_song, _seed_playlist_db
 from typer.testing import CliRunner

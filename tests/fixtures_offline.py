@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from fastapi.testclient import TestClient
+
 from qqmusic_smart_sorter.providers.base import SongMusicProfile, SongNativeFeatures
 from qqmusic_smart_sorter.services.models import TrackMeta
 
@@ -116,3 +118,30 @@ def load_script_module(script_name: str, module_name: str) -> Any:
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     return mod
+
+
+
+
+class StudioClient(TestClient):
+    """Exercise the same directory and source version protocol as the browser."""
+
+    def post(self, url, **kwargs):
+        import re
+        match = re.fullmatch(r"/api/playlists/(\d+)/(load|preview|evaluate_custom|proof|compare)", url)
+        if not match:
+            return super().post(url, **kwargs)
+        dirid, action = match.groups()
+        data = dict(kwargs.get("json") or {})
+        if action == "load" and "catalog_version" not in data:
+            result = self.get("/api/playlists")
+            if result.is_success:
+                for item in result.json()["playlists"]:
+                    if item["dirid"] == int(dirid):
+                        data["catalog_version"] = item["catalog_version"]
+        elif action != "load":
+            data.setdefault("source_version", getattr(self, "_sources", {}).get(dirid))
+        kwargs["json"] = data
+        result = super().post(url, **kwargs)
+        if result.is_success and "source_version" in result.json():
+            self._sources = {**getattr(self, "_sources", {}), dirid: result.json()["source_version"]}
+        return result

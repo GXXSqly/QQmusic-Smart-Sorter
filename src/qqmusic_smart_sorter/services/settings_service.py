@@ -8,7 +8,6 @@ Security invariants:
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import tempfile
@@ -22,6 +21,7 @@ from dotenv import dotenv_values
 from dotenv.parser import parse_stream
 
 from ..config import AIProviderMode, Settings, endpoint_identity
+from ..config import env_fingerprint as env_fingerprint
 from ..providers import SongNativeFeatures, close_provider_quietly, create_provider
 
 VALID_THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
@@ -84,14 +84,6 @@ class ConfigConflictError(RuntimeError):
 
     def __init__(self) -> None:
         super().__init__("配置已被其他窗口或实例修改，未保存。已载入最新配置，请检查后重新保存。")
-
-
-def env_fingerprint(env_path: Path) -> str:
-    """Version of the `.env` file as read right now (content hash; `missing` if absent)."""
-    try:
-        return hashlib.sha256(env_path.read_bytes()).hexdigest()
-    except FileNotFoundError:
-        return "missing"
 
 
 @contextmanager

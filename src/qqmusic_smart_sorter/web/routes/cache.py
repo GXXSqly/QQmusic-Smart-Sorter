@@ -45,6 +45,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
         if state.version_backfill_lock.locked():
             raise HTTPException(status_code=409, detail=conflict_detail)
 
+        state.check_config()
         cfg = state.settings
         prog = state.version_backfill_progress
 
@@ -186,6 +187,8 @@ def build_cache_router(state: StudioState) -> APIRouter:
             prog.total = outcome.updated_count
             prog.message = outcome.message
 
+        session = state.sync_account()[1]
+        gate = state.outbound_gate(state.settings, session=session)
         outcome = await _run_backfill_job(
             conflict_detail="已有版本识别补全任务正在进行中，请等待当前进度完成。",
             start_message="正在扫描缺少 AI 版本识别的旧缓存曲目...",
@@ -196,7 +199,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 db,
                 override_mode=override_mode,
                 on_progress=cb,
-                lyric_gate=state.outbound_gate(state.settings),
+                lyric_gate=gate,
             ),
             on_done=_done,
         )
@@ -234,6 +237,8 @@ def build_cache_router(state: StudioState) -> APIRouter:
             prog.total = outcome.updated_count + outcome.remaining_missing
             prog.message = outcome.message
 
+        session = state.sync_account()[1]
+        gate = state.outbound_gate(state.settings, session=session)
         outcome = await _run_backfill_job(
             conflict_detail="已有缓存补全任务正在进行中，请等待当前进度完成。",
             start_message="正在扫描缺少语义向量的缓存曲目...",
@@ -244,7 +249,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 db,
                 override_mode=override_mode,
                 on_progress=cb,
-                lyric_gate=state.outbound_gate(state.settings),
+                lyric_gate=gate,
             ),
             on_done=_done,
         )

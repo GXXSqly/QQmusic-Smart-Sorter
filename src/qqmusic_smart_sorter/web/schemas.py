@@ -14,6 +14,7 @@ class StartQRLoginRequest(BaseModel):
 
 
 class LoadPlaylistRequest(BaseModel):
+    catalog_version: str | None = None
     provider: AIProviderMode | None = None
     force_cloud: bool = False
     refresh_native: bool = False
@@ -21,7 +22,12 @@ class LoadPlaylistRequest(BaseModel):
     include_lyric: bool = True
 
 
-class PreviewSortRequest(BaseModel):
+class SourceRequest(BaseModel):
+    source_version: str | None = None
+    operation_id: str | None = None
+
+
+class PreviewSortRequest(SourceRequest):
     mode: SortMode = SortMode.SMOOTH_FLOW
     locked_positions: dict[int, int] = Field(default_factory=dict)
     new_top_count: int = Field(default=0, ge=0)
@@ -30,7 +36,7 @@ class PreviewSortRequest(BaseModel):
     loop_closure: bool | None = None
 
 
-class CompareModesRequest(BaseModel):
+class CompareModesRequest(SourceRequest):
     locked_positions: dict[int, int] = Field(default_factory=dict)
     shuffle_seed: int = 42
     loop_closure: bool | None = None
@@ -64,7 +70,7 @@ class DiffPatrolRequest(BaseModel):
     active_dirid: int | None = None
 
 
-class EvaluateCustomOrderRequest(BaseModel):
+class EvaluateCustomOrderRequest(SourceRequest):
     ordered_indices: list[int]
     base_mode: SortMode = SortMode.SMOOTH_FLOW
     locked_positions: dict[int, int] = Field(default_factory=dict)
@@ -73,7 +79,7 @@ class EvaluateCustomOrderRequest(BaseModel):
     incremental_order_source: Literal["current", "history"] = "current"
 
 
-class SortProofRequest(BaseModel):
+class SortProofRequest(SourceRequest):
     mode: SortMode = SortMode.SMOOTH_FLOW
     mode_label: str | None = None
     ordered_indices: list[int] | None = None

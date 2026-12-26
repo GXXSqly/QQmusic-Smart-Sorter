@@ -295,7 +295,7 @@ export async function executeApply() {
     state.lockedPositions = {};
     state.newTopCount = 0;
     delete state.diffsByDirid[p.dirid];
-    await _callbacks.refreshPreview();
+    await _callbacks.reloadCurrentPlaylist(false);
     await _callbacks.loadPlaylists();
     if (res.ok && typeof _callbacks.onPlaylistApplied === 'function') {
       await _callbacks.onPlaylistApplied(p.dirid, p.title);
@@ -483,6 +483,7 @@ export function cancelUndoPreview() {
 export async function confirmUndoSnapshot() {
   if (!pendingUndoPreview) return;
   const { snapshotId, allowDiff, operation_id } = pendingUndoPreview;
+  const previous = state.preview;
   const btn = document.getElementById('confirmUndoBtn');
   if (btn && btn.disabled) return;
   setInlineError('undoInlineError', '');
@@ -499,7 +500,8 @@ export async function confirmUndoSnapshot() {
     pendingUndoPreview = null;
     showToast(res.message, !res.ok);
     if (!res.ok) {
-      if (state.preview?.dirid === res.dirid) {
+      if (state.preview === previous && previous?.dirid === res.dirid) {
+        state.preview.operation_id = operation_id;
         state.preview.pending = true;
         document.getElementById('applyBtn').textContent = '只读核验上次操作';
         renderPendingWriteBanner(state.preview, res.message);

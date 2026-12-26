@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import hashlib
+from contextvars import ContextVar
 from enum import StrEnum
+from io import StringIO
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from pydantic import Field, model_validator
+from dotenv import dotenv_values
+from pydantic import Field, PrivateAttr, model_validator
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from .runtime_paths import default_data_dir, default_snapshot_dir, get_env_file_path
@@ -98,8 +102,46 @@ class _BoundKeySource(PydanticBaseSettingsSource):
         return merged
 
 
+def env_fingerprint(env_path: Path) -> str:
+    """Version of the `.env` file as read right now (content hash; `missing` if absent)."""
+    try:
+        return hashlib.sha256(env_path.read_bytes()).hexdigest()
+    except FileNotFoundError:
+        return "missing"
+
+
+_dotenv_snapshot: ContextVar[dict | None] = ContextVar("qmss_dotenv_snapshot", default=None)
+
+
 class Settings(BaseSettings):
     """Runtime settings for qqmusic_smart_sorter."""
+
+    _env_snapshot: tuple[Path, str] | None = PrivateAttr(default=None)
+
+    def __init__(self, **values):
+        path = values.get("_env_file", ".env")
+        if isinstance(path, (str, Path)):
+            path = Path(path).resolve()
+            # One read supplies both the settings and their version, even if
+            # another process atomically replaces the file during validation.
+            try:
+                raw = path.read_bytes()
+                version = hashlib.sha256(raw).hexdigest()
+            except FileNotFoundError:
+                raw, version = b"", "missing"
+            parsed = dotenv_values(stream=StringIO(raw.decode("utf-8-sig")))
+            token = _dotenv_snapshot.set({k.lower(): v for k, v in parsed.items()})
+            try:
+                values["_env_file"] = None
+                super().__init__(**values)
+            finally:
+                _dotenv_snapshot.reset(token)
+            self._env_snapshot = (path, version)
+        else:
+            super().__init__(**values)
+
+    def config_current(self) -> bool:
+        return self._env_snapshot is None or env_fingerprint(self._env_snapshot[0]) == self._env_snapshot[1]
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -156,6 +198,9 @@ class Settings(BaseSettings):
         dotenv_settings,
         file_secret_settings,
     ):
+        snapshot = _dotenv_snapshot.get()
+        if snapshot is not None:
+            dotenv_settings.env_vars = snapshot
         return (
             _BoundKeySource(
                 settings_cls, (init_settings, env_settings, dotenv_settings, file_secret_settings)

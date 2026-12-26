@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 
 @dataclass(frozen=True)
@@ -90,6 +90,22 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE INDEX IF NOT EXISTS idx_songs_native_updated_at
             ON songs_native(updated_at DESC);
 
+        CREATE TABLE IF NOT EXISTS native_generation (
+            song_id INTEGER PRIMARY KEY, generation TEXT NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS native_insert AFTER INSERT ON songs_native BEGIN
+            INSERT INTO native_generation VALUES(NEW.song_id, hex(randomblob(16)))
+            ON CONFLICT(song_id) DO UPDATE SET generation=excluded.generation;
+        END;
+        CREATE TRIGGER IF NOT EXISTS native_update AFTER UPDATE ON songs_native
+        WHEN NEW.payload_json != OLD.payload_json BEGIN
+            INSERT INTO native_generation VALUES(NEW.song_id, hex(randomblob(16)))
+            ON CONFLICT(song_id) DO UPDATE SET generation=excluded.generation;
+        END;
+        CREATE TRIGGER IF NOT EXISTS native_delete AFTER DELETE ON songs_native BEGIN
+            DELETE FROM native_generation WHERE song_id=OLD.song_id;
+        END;
+
         CREATE TABLE IF NOT EXISTS songs_profile (
             song_id INTEGER NOT NULL,
             provider_key TEXT NOT NULL,
@@ -144,8 +160,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
             dirid INTEGER NOT NULL, tid INTEGER NOT NULL, status TEXT NOT NULL,
             plan TEXT NOT NULL, snapshot TEXT, result TEXT
         );
-        CREATE UNIQUE INDEX IF NOT EXISTS one_unresolved_write
-            ON playlist_operations(owner, dirid) WHERE status IN ('pending', 'local');
+        CREATE UNIQUE INDEX IF NOT EXISTS unresolved_by_playlist
+            ON playlist_operations(owner, dirid, tid) WHERE status IN ('pending', 'local');
+
+        DROP INDEX IF EXISTS one_unresolved_write;
 
         CREATE TABLE IF NOT EXISTS account_playlist_archive (
             account_id INTEGER PRIMARY KEY,

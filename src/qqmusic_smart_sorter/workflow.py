@@ -151,7 +151,8 @@ async def _enrich_with_rich_progress(
     if settings is not None:
         include_lyric = include_lyric and sync_lyric_privacy(db.db_path, settings.include_lyric)
     lyric_gate = shared_lyric_gate(
-        db.db_path, include_lyric, session=auth_scope if playlist else None, playlist=playlist
+        db.db_path, include_lyric, session=auth_scope if playlist else None, playlist=playlist,
+        extra=settings.config_current if settings else None,
     )
     with Progress(
         SpinnerColumn(),
@@ -380,12 +381,14 @@ async def sort_playlist_workflow(
 
                 anchor_song_ids: list[int] | None = None
                 anchor_song_pairs: list[tuple[int, int]] | None = None
-                if mode == SortMode.INCREMENTAL_INSERT and new_top_count == 0:
-                    last_state = db.get_playlist_state(target_pl.dirid)
-                    if last_state is not None:
+                if mode == SortMode.INCREMENTAL_INSERT:
+                    with db.atomic(session):
+                        db.check_revision(target_pl.dirid, revision)
+                        last_state = db.get_playlist_state(target_pl.dirid)
+                    if last_state is not None and last_state.tid == target_pl.id:
                         anchor_song_ids = last_state.song_ids
                         anchor_song_pairs = last_state.song_pairs
-                    else:
+                    elif not new_top_count:
                         console.print(
                             "[yellow]提示：该歌单尚无历史排序基线，若想把刚添加到顶部的 K 首新歌精准插空，"
                             "请追加 `--new-count K`，或先使用 `smooth_flow` 等模式完成首次排序。[/yellow]"
@@ -406,6 +409,9 @@ async def sort_playlist_workflow(
                     loop_closure=loop_closure,
                 )
 
+                if new_top_count and anchor_song_ids is not None and not result.baseline_ambiguous:
+                    console.print("已有精确基线，已忽略 --new-count。")
+                    new_top_count = 0
                 _render_sort_preview(
                     playlist_title=target_pl.title,
                     dirid=target_pl.dirid,

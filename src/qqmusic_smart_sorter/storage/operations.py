@@ -34,8 +34,9 @@ class Journal:
         with self.db.atomic(self.session):
             self.db.check_playlist(dirid, tid)
             self.sql(
-                "DELETE FROM playlist_operations WHERE owner=? AND dirid=? AND status='preview'",
-                (self.session[0], dirid),
+                "DELETE FROM playlist_operations WHERE owner=? AND dirid=? AND tid=? AND status='preview' "
+                "AND (json_extract(plan,'$.undo') IS NOT NULL)=?",
+                (self.session[0], dirid, tid, plan.get("undo") is not None),
             )
             self.sql(
                 "INSERT INTO playlist_operations(operation,owner,generation,dirid,tid,status,plan) "
@@ -44,12 +45,17 @@ class Journal:
             )
         return key
 
-    def pending(self, dirid: int) -> str | None:
-        row = self.sql(
-            "SELECT operation FROM playlist_operations WHERE owner=? AND dirid=? AND status IN ('pending','local')",
-            (self.session[0], dirid),
-        ).fetchone()
-        return row[0] if row else None
+    def pending(self, dirid: int, tid: int | None = None) -> str | None:
+        if tid is None:
+            row = self.sql("SELECT tid FROM playlist_catalog WHERE dirid=?", (dirid,)).fetchone()
+            if row:
+                tid = row[0]
+        rows = self.sql(
+            "SELECT operation FROM playlist_operations WHERE owner=? AND dirid=? "
+            "AND (? IS NULL OR tid=?) AND status IN ('pending','local')",
+            (self.session[0], dirid, tid, tid),
+        ).fetchall()
+        return rows[0][0] if len(rows) == 1 else None
 
     def get(self, key: str) -> Operation:
         self.db.check_session(self.session)
@@ -68,7 +74,7 @@ class Journal:
         with self.db.atomic(self.session):
             op = self.get(key)
             self.db.check_playlist(op.dirid, op.tid)
-            if op.status != "preview" or self.pending(op.dirid):
+            if op.status != "preview" or self.pending(op.dirid, op.tid):
                 raise PlaylistSafetyError("已有操作待核验，请先检查云端状态。")
             self.sql("UPDATE playlist_operations SET status='pending',snapshot=? WHERE operation=?", (snapshot, key))
             self.db.update_playlist_catalog_entry(dirid=op.dirid, cloud_update_time=0)
@@ -104,6 +110,8 @@ class Journal:
             )
             self.db.update_playlist_catalog_entry(dirid=op.dirid, cloud_update_time=0)
             self.sql("UPDATE playlist_tracks_cache SET cloud_update_time=0 WHERE dirid=?", (op.dirid,))
+
+            self.db.mark_tracks_stale(op.dirid)
 
     @contextmanager
     def exclusive(self, dirid: int):

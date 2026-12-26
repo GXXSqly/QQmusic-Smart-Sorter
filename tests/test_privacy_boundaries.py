@@ -4,7 +4,7 @@ import logging
 from types import SimpleNamespace
 
 import pytest
-from fastapi.testclient import TestClient
+from fixtures_offline import StudioClient as TestClient
 
 from qqmusic_smart_sorter.config import Settings
 from qqmusic_smart_sorter.providers import SongNativeFeatures

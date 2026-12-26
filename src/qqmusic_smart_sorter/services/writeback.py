@@ -325,7 +325,7 @@ async def execute(
             raise PlaylistSafetyError("确认目标已变化，请刷新。")
         if op.status == "done":
             return dict(op.result, replay=True, message="这次确认已处理，未再次提交。"), None
-        pending = journal.pending(d)
+        pending = journal.pending(d, tid)
         if pending and op.key != pending:
             raise PlaylistSafetyError("上次操作待核验，请先查询结果。")
         if recover and not pending:
@@ -468,7 +468,7 @@ async def execute(
             local = True
             return _finish(journal, op, entry[1], live, stamp, snapshot), live
         except Exception as exc:
-            if not pending and journal.pending(d) == op.key:
+            if not pending and journal.pending(d, tid) == op.key:
                 pending = op.key
             if not pending:
                 if isinstance(exc, PlaylistSafetyError):

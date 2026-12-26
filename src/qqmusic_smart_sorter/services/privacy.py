@@ -59,6 +59,8 @@ def shared_lyric_gate(
 
     def _gate() -> bool:
         local_ok = True if extra is None else bool(extra())
+        if not local_ok:
+            raise OutboundCancelled("配置已变化，请重新选择。")
         try:
             with SongCacheDB(db_path) as db, db.atomic(session):
                 if playlist is not None:

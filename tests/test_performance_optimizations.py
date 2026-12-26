@@ -628,8 +628,10 @@ async def test_web_routes_concurrent_load_coalesces_and_cleans_cancelled_progres
         if getattr(route, "path", "") == "/api/playlists/{dirid}/load"
     )
 
-    task_a = asyncio.create_task(load_endpoint(10, LoadPlaylistRequest(force_cloud=True)))
-    task_b = asyncio.create_task(load_endpoint(20, LoadPlaylistRequest(force_cloud=True)))
+    task_a = asyncio.create_task(load_endpoint(10, LoadPlaylistRequest(
+        force_cloud=True, catalog_version=state.page_version(state.begin_session(), 10, 1001))))
+    task_b = asyncio.create_task(load_endpoint(20, LoadPlaylistRequest(
+        force_cloud=True, catalog_version=state.page_version(state.begin_session(), 20, 1002))))
 
     await fetch_started.wait()
     await asyncio.sleep(0.01)

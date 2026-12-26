@@ -61,6 +61,14 @@ export function closeModal(id) {
 }
 
 export async function api(url, opts = {}) {
+  const match = url.match(/^\/api\/playlists\/(\d+)\/(load|preview|evaluate_custom|compare|proof)$/);
+  if (match && opts.body) {
+    const id = Number(match[1]);
+    const version = match[2] === 'load'
+      ? { catalog_version: state.playlists.find(item => item.dirid === id)?.catalog_version }
+      : { source_version: state.preview?.dirid === id ? state.preview.source_version : null };
+    opts = { ...opts, body: JSON.stringify({ ...JSON.parse(opts.body), ...version }) };
+  }
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
     ...opts,

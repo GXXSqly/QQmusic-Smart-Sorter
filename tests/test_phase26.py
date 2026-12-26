@@ -8,7 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi.testclient import TestClient
+from fixtures_offline import StudioClient as TestClient
 from qqmusic_api import Credential, CredentialExpiredError, NetworkError
 
 from qqmusic_smart_sorter.auth.qr_login import _open_image_viewer

@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from fastapi.testclient import TestClient
+from fixtures_offline import StudioClient as TestClient
 from qqmusic_api import Credential
 from rich.console import Console
 from test_p1_reliability_and_regression import BASE, _make_studio_env, _preview_order

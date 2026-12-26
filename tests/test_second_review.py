@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi.testclient import TestClient
+from fixtures_offline import StudioClient as TestClient
 from rich.console import Console
 from test_p1_reliability_and_regression import BASE, _make_studio_env
 from test_phase26 import _FakeCloudClient, _make_fake_song, _seed_playlist_db

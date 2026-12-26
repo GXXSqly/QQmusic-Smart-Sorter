@@ -68,7 +68,7 @@ Object.assign(state.preview, {
 assert.equal(previewTopCount(), 1);
 const counts = [];
 configureModalCallbacks({
-  refreshPreview: async () => { counts.push(previewTopCount()); state.preview.has_baseline = true; },
+  reloadCurrentPlaylist: async () => { counts.push(previewTopCount()); state.preview.has_baseline = true; },
   loadPlaylists: async () => { counts.push(previewTopCount()); },
 });
 await openApplyModal();
@@ -81,3 +81,29 @@ state.newTopCount = 2;
 assert.equal(previewTopCount(), 0);
 state.preview.baseline_ambiguous = true;
 assert.equal(previewTopCount(), 2);
+
+// A canceled undo preserves the ordinary preview. A pending undo adopts its operation ID.
+const { undoSnapshot, confirmUndoSnapshot, cancelUndoPreview } = await import('../src/qqmusic_smart_sorter/web/static/js/modals.js');
+select(1);
+state.preview.pending = false;
+element('undoPreviewContainer').scrollIntoView = () => {};
+element('snapshotsModal').style.display = 'flex';
+for (const cancel of [true, false]) {
+  const prepare = undoSnapshot('sample');
+  resolve({operation_id: 'undo-op', playlist_title: 'sample', titles: []});
+  await prepare;
+  if (cancel) {
+    cancelUndoPreview();
+    assert.equal(state.preview.operation_id, 'preview');
+  } else {
+    const submit = confirmUndoSnapshot();
+    resolve({ok: false, status: 'pending', dirid: 1, message: 'pending'});
+    await submit;
+    clearTimeout(element('toast')._t);
+    const verify = openApplyModal();
+    assert.equal(requests.at(-1).body.preview_id, 'undo-op');
+    resolve(conflict);
+    await verify;
+    closeModal('recoverModal');
+  }
+}

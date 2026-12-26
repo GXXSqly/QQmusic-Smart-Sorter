@@ -48,6 +48,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         cache_stats: dict[str, int],
         *,
         from_cache: bool,
+        session=(0, 0),
     ) -> dict[str, Any]:
         state.catalog_by_dirid = {pl.dirid: pl for pl in catalog}
         for dirid, ctx in list(state.loaded.items()):
@@ -55,6 +56,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             if entry is None or entry.tid != ctx.tid:
                 state.loaded.pop(dirid, None)
         items = serialize_catalog_items(catalog, tracked_map, set(state.loaded.keys()))
+        for item in items:
+            item["catalog_version"] = state.page_version(session, item["dirid"], item["tid"])
         return {
             "playlists": items,
             "cache_stats": cache_stats,
@@ -64,14 +67,14 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
     @router.get("/api/playlists")
     async def list_playlists(force_cloud: bool = Query(default=False)) -> dict[str, Any]:
+        session = state.begin_session()
         if state.demo_mode:
             with SongCacheDB(db_path) as db:
                 cached_catalog = db.load_playlist_catalog()
                 tracked_map = db.list_playlist_states()
                 cache_stats = db.stats()
-            return _catalog_payload(cached_catalog, tracked_map, cache_stats, from_cache=True)
+            return _catalog_payload(cached_catalog, tracked_map, cache_stats, from_cache=True, session=session)
 
-        session = state.begin_session()
         if not force_cloud:
             with SongCacheDB(db_path) as db, db.atomic(session):
                 cached_catalog = db.load_playlist_catalog()
@@ -79,7 +82,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     tracked_map = db.list_playlist_states()
                     cache_stats = db.stats()
                     return _catalog_payload(
-                        cached_catalog, tracked_map, cache_stats, from_cache=True
+                        cached_catalog, tracked_map, cache_stats, from_cache=True, session=session
                     )
 
         with SongCacheDB(db_path) as db:
@@ -96,7 +99,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             tracked_map = db.list_playlist_states()
             cache_stats = db.stats()
 
-        return _catalog_payload(saved_catalog, tracked_map, cache_stats, from_cache=False)
+        return _catalog_payload(saved_catalog, tracked_map, cache_stats, from_cache=False, session=session)
 
     @router.post("/api/diff")
     async def patrol_diff(req: DiffPatrolRequest | None = None) -> dict[str, Any]:
@@ -108,6 +111,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             refreshed_playlists = serialize_catalog_items(
                 saved_catalog, tracked_map, set(state.loaded.keys())
             )
+            for item in refreshed_playlists:
+                item["catalog_version"] = state.page_version((0, 0), item["dirid"], item["tid"])
             return {
                 "diffs": [d.to_dict() for d in diffs],
                 "playlists": refreshed_playlists,
@@ -143,6 +148,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         refreshed_playlists = serialize_catalog_items(
             patrol.saved_catalog, tracked_map, set(state.loaded.keys())
         )
+        for item in refreshed_playlists:
+            item["catalog_version"] = state.page_version(session, item["dirid"], item["tid"])
         return {
             "diffs": [d.to_dict() for d in patrol.diffs],
             "playlists": refreshed_playlists,
@@ -167,9 +174,22 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     @router.post("/api/playlists/{dirid}/load")
     async def load_playlist(dirid: int, req: LoadPlaylistRequest) -> dict[str, Any]:
         session = state.begin_session()
-        state.progress.pop(dirid, None)
-        with SongCacheDB(db_path) as db:
+        state.check_config()
+        unowned = not state.demo_mode and not session[0]
+        if unowned and (req.force_cloud or req.refresh_native or req.refresh_ai):
+            raise HTTPException(401, "归属不明的歌单仅允许查看本地缓存。")
+        with SongCacheDB(db_path) as db, db.atomic(session):
             _, privacy_version = db.lyric_privacy()
+            known_stale = db.tracks_stale(dirid) and not unowned
+            if known_stale:
+                req.force_cloud = True
+                state.loaded.pop(dirid, None)
+            entry = next((p for p in db.load_playlist_catalog() if p.dirid == dirid), None)
+            if not state.demo_mode and not unowned and (
+                not entry or req.catalog_version != state.page_version(session, dirid, entry.tid)
+            ):
+                raise HTTPException(409, "账号、配置或歌单已变化，请重新选择歌单。")
+        state.progress.pop(dirid, None)
         cfg = state.settings
         if state.demo_mode:
             selected_mode = req.provider or cfg.ai_provider
@@ -203,9 +223,11 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             if existing_ctx is not None and existing_ctx.provider_key == provider_key:
                 with SongCacheDB(db_path) as db, db.atomic(session):
                     db.check_playlist(dirid, existing_ctx.tid)
+                    if not state.demo_mode and not unowned and existing_ctx.tid != entry.tid:
+                        raise HTTPException(409, "目录已变化，请重新选择歌单。")
                     saved_state = db.get_playlist_state(dirid)
-                    cached_now = db.load_playlist_tracks_cache(dirid)
-                memory_stale = cached_now is not None and ordered_identity(
+                    cached_now = None if db.tracks_stale(dirid) else db.load_playlist_tracks_cache(dirid)
+                memory_stale = cached_now is None or ordered_identity(
                     cached_now.tid,
                     [(int(t["song_id"]), int(t.get("song_type", 0))) for t in cached_now.tracks],
                 ) != ordered_identity(
@@ -227,7 +249,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 with db.atomic(session):
                     ready = False
                     revision = db.playlist_revision(dirid)
-                    cached_pl = db.load_playlist_tracks_cache(dirid)
+                    cached_pl = None if db.tracks_stale(dirid) else db.load_playlist_tracks_cache(dirid)
+                    if not state.demo_mode and not unowned and cached_pl and cached_pl.tid != entry.tid:
+                        raise HTTPException(409, "目录已变化，请重新选择歌单。")
                     if (
                         cached_pl is not None
                         and cached_pl.tracks
@@ -244,15 +268,18 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                                native_map[t.song_id].song_type == t.song_type for t in tracks):
                             ready = True
                             ordered_natives = [native_map[sid] for sid in song_ids]
-                            backfill_missing_covers(
-                                tracks, ordered_natives, db, native_map=native_map
-                            )
+                            if not unowned:
+                                backfill_missing_covers(tracks, ordered_natives, db, native_map=native_map)
+                            versions = db.native_versions(song_ids)
 
                             profile_map = (
                                 {}
                                 if (req.refresh_ai and not state.demo_mode)
                                 else db.get_profile_map(song_ids, provider_key)
                             )
+                            if unowned and provider_key.startswith("native_only"):
+                                legacy = db.get_profile_map(song_ids, "native_only:v1")
+                                profile_map = {**legacy, **profile_map}
                             missing_ai = [
                                 native_map[sid]
                                 for sid in dict.fromkeys(song_ids)
@@ -266,6 +293,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         start_version=privacy_version,
                     )
                     if missing_ai:
+                        if unowned:
+                            raise HTTPException(401, "本地画像不完整，请先登录。")
                         if state.demo_mode:
                             raise HTTPException(
                                 status_code=500,
@@ -310,6 +339,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                             db.check_revision(dirid, revision)
                             if state.progress.get(dirid) is not prog or state.settings is not cfg:
                                 raise HTTPException(409, "加载请求已失效。")
+                            if db.native_versions(song_ids) != versions:
+                                raise HTTPException(409, "歌曲缓存已变化，已丢弃过期分析。")
                             db.upsert_profiles(new_profiles, provider_key)
                         for p in new_profiles:
                             profile_map[p.song_id] = p
@@ -346,44 +377,42 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             raise HTTPException(status_code=404, detail=f"演示沙盒中不存在 dirid={dirid} 的示例歌单。")
 
         # Cloud Fetch Path
+        if unowned:
+            raise HTTPException(401, "仅允许查看完整的本地缓存，请先登录。")
         prog = LoadProgressState(stage="reading_playlist", message="正在从 QQ 音乐云端读取歌单曲目...")
         state.progress[dirid] = prog
 
         try:
             with SongCacheDB(db_path) as db, db.atomic(session):
-                revisions = db.playlist_revisions()
-                revision = revisions.get(dirid, 0)
+                revision = db.playlist_revision(dirid)
                 target_pl = next((p for p in db.load_playlist_catalog() if p.dirid == dirid), None)
+
+                if not target_pl or req.catalog_version != state.page_version(session, dirid, target_pl.tid):
+                    raise HTTPException(409, "目录已变化，请重新选择歌单。")
 
             async def _fetch_playlist_from_cloud(
                 client: SafeQQMusicClient,
             ) -> tuple[PlaylistCatalogItem, int, list[Song]]:
-                nonlocal target_pl, revision
-                if target_pl is None:
-                    playlists = await client.list_created_playlists()
-                    valid_pls = [p for p in playlists if not p.invalid]
-                    with SongCacheDB(db_path) as db_inner, db_inner.atomic(session):
-                        db_inner.check_catalog(revisions)
-                        db_inner.save_playlist_catalog(
-                            [(p.dirid, p.id, p.title, p.songnum, p.update_time) for p in valid_pls]
-                        )
-                        saved_cat = db_inner.load_playlist_catalog()
-                        revision = db_inner.playlist_revision(dirid)
-                    state.catalog_by_dirid = {p.dirid: p for p in saved_cat}
-                    target_pl = state.catalog_by_dirid.get(dirid)
-                if target_pl is None:
-                    raise HTTPException(status_code=404, detail=f"未找到 dirid={dirid} 的自建歌单。")
-
                 detail_resp, songs_list = await client.get_playlist_all_songs(
                     songlist_id=target_pl.tid,
                     dirid=target_pl.dirid,
                 )
                 return target_pl, detail_resp.total, songs_list
 
-            resolved_pl, declared_total, songs = await state.run_cloud_read(
-                _fetch_playlist_from_cloud
-            )
-            validate_complete(declared_total, songs)
+            try:
+                resolved_pl, declared_total, songs = await state.run_cloud_read(_fetch_playlist_from_cloud)
+                validate_complete(declared_total, songs)
+            except Exception as exc:
+                if not known_stale or (isinstance(exc, HTTPException) and exc.status_code in (401, 409)):
+                    raise
+                with SongCacheDB(db_path) as db, db.atomic(session):
+                    db.check_revision(dirid, revision)
+                    db.check_playlist(dirid, target_pl.tid)
+                    history = db.load_playlist_tracks_cache(dirid)
+                if not history or history.tid != target_pl.tid:
+                    raise
+                titles = " → ".join(str(row.get("title", "")) for row in history.tracks)
+                raise HTTPException(502, f"云端读取失败。仅供查看的本地历史（{history.updated_at}） {titles}") from None
             if not songs:
                 raise HTTPException(status_code=400, detail="该歌单为空，无需排序。")
 
@@ -405,6 +434,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     if state.settings is not cfg:
                         raise HTTPException(409, "加载请求已失效。")
                     client = await state.get_client()
+                    lyric_gate()
                     return await client.fetch_song_native_features(
                         s,
                         include_related_playlists=True,

@@ -413,8 +413,18 @@ def test_favorites_dirid_201_supports_guarded_reorder_and_forbids_deletion(tmp_p
         ai_cache_hits=3,
     )
 
+    from qqmusic_smart_sorter.services.writeback import identities
+
+    session = studio.begin_session()
+    tracks = studio.loaded[FAVORITES_DIRID].tracks
+    with SongCacheDB(studio.db_path) as db:
+        db.save_playlist_catalog([(FAVORITES_DIRID, 888, "我喜欢", 3, 1700000999)])
+        db.save_playlist_tracks_cache(dirid=FAVORITES_DIRID, tid=888, title="我喜欢",
+                                      declared_total=3, tracks=[t.to_dict() for t in tracks])
+    version = studio.page_version(session, FAVORITES_DIRID, 888, identities(tracks))
     with TestClient(app) as client:
-        prev = client.post(f"/api/playlists/{FAVORITES_DIRID}/preview", json={"mode": "smooth_flow"})
+        prev = client.post(f"/api/playlists/{FAVORITES_DIRID}/preview",
+                           json={"mode": "smooth_flow", "source_version": version})
         assert prev.status_code == 200
         pdata = prev.json()
         assert pdata["is_favorites"] is True
@@ -423,7 +433,7 @@ def test_favorites_dirid_201_supports_guarded_reorder_and_forbids_deletion(tmp_p
         assert pdata["loop_seam_after"] is not None
 
         custom = client.post(f"/api/playlists/{FAVORITES_DIRID}/evaluate_custom",
-                             json={"ordered_indices":[1,2,0]}).json()
+                             json={"ordered_indices":[1,2,0], "source_version": version}).json()
         apply_resp = client.post(
             f"/api/playlists/{FAVORITES_DIRID}/apply",
             json={"operation_id": custom["operation_id"],"mode": "smooth_flow", "ordered_indices": [1, 2, 0], "score_before": 0.5, "score_after": 0.8},

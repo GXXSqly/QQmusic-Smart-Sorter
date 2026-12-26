@@ -212,11 +212,11 @@ Download the latest release from [**GitHub Releases**](https://github.com/GXXSql
 
 ### Local upgrades and recovery
 
-Before upgrading an existing library to v5, the app backs up SQLite including committed WAL pages and checks the copy. This includes v4 databases with an operations table. A failed backup stops migration. Treat files such as `*.before-operations-v4-*.bak` in the data directory as private.
+Before upgrading an existing library to v6, the app backs up SQLite including committed WAL pages and checks the copy. This includes v4 and v5 databases with an operations table. Pending writes are scoped to the account, directory and playlist identity. Reusing a directory preserves older records and snapshots without blocking the new playlist. A failed backup stops migration. Treat files such as `*.before-operations-v4-*.bak` in the data directory as private.
 
 For recovery, stop all web and CLI instances. Preserve the entire current data directory, WAL, SHM and snapshots. Copy a verified backup into an empty data directory under its original database name and inspect it with the matching app version. Keep newer journal files separate. Restoring a local backup cannot undo cloud changes. Later pending operations may be missing from it. Keep the newer database and verify the cloud order in read-only mode before taking any further action.
 
-Reload older settings pages before saving. A missing catalog entry pauses previews while preserving history and snapshots. Check the cloud catalog again before reloading the playlist.
+Reload old tabs after upgrading. Directory and preview requests carry the versions displayed in the browser. Select the playlist again after an account or configuration change. Unowned playlists are available only for local viewing. With an exact baseline the CLI ignores `--new-count`. A missing catalog entry pauses previews while preserving history and snapshots. Check the cloud catalog again before reloading the playlist.
 
 ### Optional: Upgrade AI Understanding in Top-Right `⚙` Settings
 

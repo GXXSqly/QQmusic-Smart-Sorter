@@ -509,7 +509,8 @@ def cache(
                             override_mode=provider,
                             on_progress=_on_progress,
                             lyric_gate=shared_lyric_gate(
-                                db_path, sync_lyric_privacy(db_path, settings.include_lyric)
+                                db_path, sync_lyric_privacy(db_path, settings.include_lyric),
+                                session=db.session(), extra=settings.config_current,
                             ),
                         )
                     )
@@ -569,7 +570,9 @@ def cache(
                             db,
                             override_mode=provider,
                             on_progress=_on_emb_progress,
-                            lyric_gate=shared_lyric_gate(db_path, settings.include_lyric),
+                            lyric_gate=shared_lyric_gate(
+                                db_path, settings.include_lyric, session=db.session(), extra=settings.config_current
+                            ),
                         )
                     )
             if not emb_outcome.ok:

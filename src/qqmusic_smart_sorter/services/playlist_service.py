@@ -26,7 +26,7 @@ from ..providers import (
     close_provider_quietly,
     create_provider,
 )
-from ..providers.send_policy import LyricGate, reset_lyric_gate, set_lyric_gate
+from ..providers.send_policy import LyricGate, OutboundCancelled, reset_lyric_gate, set_lyric_gate
 from ..qqmusic import SafeQQMusicClient
 from ..qqmusic.client import validate_complete
 from ..storage import SongCacheDB
@@ -327,7 +327,10 @@ async def enrich_playlist_tracks(
                     with db.atomic():
                         owner = db.get_native_map([s.id]).get(s.id)
                         if owner is None or owner.song_type == feat.song_type:
-                            db.upsert_native([feat])
+                            if owner is None or refresh_native:
+                                db.upsert_native([feat])
+                            else:
+                                native_map[k] = owner
                         else:
                             # Another cold load claimed this ID during the network wait.
                             ambiguous_ids.add(int(s.id))
@@ -355,6 +358,7 @@ async def enrich_playlist_tracks(
 
         effective_provider_key = provider_key or (active_provider.cache_key if active_provider is not None else "")
         with db.atomic():
+            versions = db.native_versions(shared_ids)
             owners = db.get_native_map(shared_ids)
             matched = [sid for sid in shared_ids if sid in owners and owners[sid].song_type == native_map[sid].song_type]
             cached_profiles = {} if refresh_ai else db.get_profile_map(matched, effective_provider_key)
@@ -389,10 +393,12 @@ async def enrich_playlist_tracks(
             )
             profile_map.update(zip(missing_keys, new_profiles, strict=True))
             with db.atomic():
+                current_versions = db.native_versions(shared_ids)
                 owners = db.get_native_map(shared_ids)
                 db.upsert_profiles([
                     profile_map[k] for k in missing_keys
                     if k in owners and owners[k].song_type == native_map[k].song_type
+                    and current_versions[k] == versions.get(k)
                     and not native_map[k].fetch_degraded
                 ], effective_provider_key)
 
@@ -590,7 +596,7 @@ async def patrol_playlists_diff(
                 and cached_pl.cloud_update_time != pl.update_time
             )
             if songnum_drifted or time_drifted:
-                db.invalidate_playlist_tracks_cache(pl.dirid)
+                db.mark_tracks_stale(pl.dirid)
                 invalidated_dirids.add(pl.dirid)
 
     return DiffPatrolResult(
@@ -602,6 +608,11 @@ async def patrol_playlists_diff(
         skipped_count=skipped_unchanged,
         active_changed=active_changed,
     )
+
+
+def check_native_versions(db, expected, ids):
+    if db.native_versions(ids) != {i: expected[i] for i in ids if i in expected}:
+        raise OutboundCancelled("歌曲缓存已改变，已丢弃过期分析，请重新加载。")
 
 
 async def _refresh_missing_version_profiles_impl(
@@ -624,7 +635,10 @@ async def _refresh_missing_version_profiles_impl(
     if provider_key.startswith("native_only"):
         raise ValueError("无 API Key 原生模式不支持 AI 版本识别补全，请切换至 Gemini 或 OpenAI 兼容引擎。")
 
-    targets = db.list_natives_missing_version(provider_key)
+    with db.atomic():
+        session = db.session()
+        targets = db.list_natives_missing_version(provider_key)
+        versions = db.native_versions(t.song_id for t in targets)
     total = len(targets)
     if total == 0:
         return VersionBackfillOutcome(
@@ -674,7 +688,11 @@ async def _refresh_missing_version_profiles_impl(
             provider_inputs(chunk, settings.include_lyric),
             combined_lyric_gate(settings.include_lyric, lyric_gate),
         )
-        db.upsert_profiles(refreshed_chunk, provider_key)
+        if lyric_gate:
+            lyric_gate()
+        with db.atomic(session):
+            check_native_versions(db, versions, [n.song_id for n in chunk])
+            db.upsert_profiles(refreshed_chunk, provider_key)
 
         for prof in refreshed_chunk:
             updated_ids.add(prof.song_id)
@@ -752,7 +770,10 @@ async def _refresh_missing_embeddings_impl(
     if provider_key.startswith("native_only") or not emb_model:
         raise ValueError("当前引擎未配置语义向量模型（无 API Key 原生模式或未设置 Embedding 模型），无法补全语义向量。")
 
-    targets = db.list_profiles_missing_embedding(provider_key)
+    with db.atomic():
+        session = db.session()
+        targets = db.list_profiles_missing_embedding(provider_key)
+        versions = db.native_versions(n.song_id for _, n, _ in targets)
     total = len(targets)
     if total == 0:
         return EmbeddingBackfillOutcome(
@@ -781,6 +802,8 @@ async def _refresh_missing_embeddings_impl(
                 f"正在为第 {start + 1}~{end} / {total} 首缓存曲目补全语义向量（不重跑大模型打标）...",
             )
         texts = [prof.embedding_input_text(nat) for prof, nat, _ver in chunk]
+        if lyric_gate:
+            lyric_gate()
         token = set_lyric_gate(combined_lyric_gate(settings.include_lyric, lyric_gate))
         try:
             vectors = await ai_provider.embed_texts(texts)
@@ -791,19 +814,27 @@ async def _refresh_missing_embeddings_impl(
                 f"向量接口返回数量异常（期望 {len(chunk)} 条，实际 {len(vectors)} 条），已中止以避免残缺落盘。"
             )
 
-        for (prof, _nat, expected_ver), vec in zip(chunk, vectors, strict=True):
-            if not vec:
-                continue
-            applied = db.patch_missing_embedding_if_unchanged(
-                prof.song_id,
-                provider_key,
-                expected_updated_at=expected_ver,
-                embedding=vec,
-                embedding_model=emb_model,
-            )
-            if applied:
-                emb_dim = len(vec)
-                updated_ids.add(prof.song_id)
+        if lyric_gate:
+            lyric_gate()
+        with db.atomic(session):
+            # A deleted track is skipped independently. A replacement invalidates
+            # the task before it can patch a new row with an old embedding.
+            current = db.native_versions(n.song_id for _, n, _ in chunk)
+            if any(versions.get(i) != v for i, v in current.items()):
+                raise OutboundCancelled("歌曲已重建，请重新补全。")
+            for (prof, _nat, expected_ver), vec in zip(chunk, vectors, strict=True):
+                if not vec or prof.song_id not in current:
+                    continue
+                applied = db.patch_missing_embedding_if_unchanged(
+                    prof.song_id,
+                    provider_key,
+                    expected_updated_at=expected_ver,
+                    embedding=vec,
+                    embedding_model=emb_model,
+                )
+                if applied:
+                    emb_dim = len(vec)
+                    updated_ids.add(prof.song_id)
 
         processed = end
         if on_progress is not None:
@@ -848,6 +879,11 @@ async def refresh_missing_version_profiles(
     lyric_gate: LyricGate | None = None,
 ) -> VersionBackfillOutcome:
     """Public entry; closes the provider afterwards when it was created here."""
+    from .privacy import shared_lyric_gate
+    lyric_gate = combined_lyric_gate(settings.include_lyric, lyric_gate) if lyric_gate else shared_lyric_gate(
+        db.db_path, settings.include_lyric, session=db.session(), extra=settings.config_current
+    )
+    lyric_gate()
     owned = provider is None
     ai_provider = provider or create_provider(settings, override_mode=override_mode)
     try:
@@ -876,6 +912,11 @@ async def refresh_missing_embeddings(
     lyric_gate: LyricGate | None = None,
 ) -> EmbeddingBackfillOutcome:
     """Public entry; closes the provider afterwards when it was created here."""
+    from .privacy import shared_lyric_gate
+    lyric_gate = combined_lyric_gate(settings.include_lyric, lyric_gate) if lyric_gate else shared_lyric_gate(
+        db.db_path, settings.include_lyric, session=db.session(), extra=settings.config_current
+    )
+    lyric_gate()
     owned = provider is None
     ai_provider = provider or create_provider(settings, override_mode=override_mode)
     try:

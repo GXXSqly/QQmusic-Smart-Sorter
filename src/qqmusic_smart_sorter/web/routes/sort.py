@@ -37,12 +37,23 @@ def build_sort_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["sort"])
     db_path = state.db_path
 
+    def check_source(req, session, ctx):
+        state.check_config()
+        expected = state.page_version(session, ctx.dirid, ctx.tid, identities(ctx.tracks))
+        if ((session[0] and not req.source_version)
+                or (req.source_version and req.source_version != expected)
+                or (req.operation_id and req.operation_id != ctx.operation_id)):
+            raise HTTPException(409, "歌单源顺序已变化，请重新加载。")
+        with SongCacheDB(db_path) as db, db.atomic(session):
+            db.check_source_order(ctx.dirid, ctx.tid, [(t.song_id, t.song_type) for t in ctx.tracks])
+
     @router.post("/api/playlists/{dirid}/preview")
     async def preview_sort(dirid: int, req: PreviewSortRequest) -> dict[str, Any]:
         session = state.begin_session()
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
+        check_source(req, session, ctx)
         if req.mode == SortMode.SMART_SHUFFLE and req.shuffle_seed is None:
             req.shuffle_seed = randbelow(2**31)
         try:
@@ -69,6 +80,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
+        check_source(req, session, ctx)
 
         try:
             res = evaluate_custom_order_result(
@@ -92,10 +104,11 @@ def build_sort_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/playlists/{dirid}/proof")
     async def sort_proof(dirid: int, req: SortProofRequest) -> dict[str, Any]:
-        state.begin_session()
+        session = state.begin_session()
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先点击左侧歌单完成加载。")
+        check_source(req, session, ctx)
 
         use_loop = (
             default_loop_closure_for_mode(req.mode)
@@ -144,11 +157,12 @@ def build_sort_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/playlists/{dirid}/compare")
     async def compare_modes(dirid: int, req: CompareModesRequest) -> dict[str, Any]:
-        state.begin_session()
+        session = state.begin_session()
         ctx = state.loaded.get(dirid)
         if ctx is None:
             raise HTTPException(status_code=404, detail="请先加载目标歌单。")
 
+        check_source(req, session, ctx)
         comparisons = compare_playlist_modes(
             ctx,
             shuffle_seed=req.shuffle_seed,

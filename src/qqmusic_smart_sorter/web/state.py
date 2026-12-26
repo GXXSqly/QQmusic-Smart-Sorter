@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import hmac
 import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
+from secrets import token_bytes
 from typing import Any, TypeVar
 
 from fastapi import HTTPException
@@ -98,7 +100,10 @@ class StudioState:
         self.settings.ensure_local_dirs()
         self.db_path: Path = self.settings.data_dir / "songs_profile.db"
         # Version of `.env` this process's settings correspond to (stale saves are refused).
-        self.env_fingerprint: str = env_fingerprint(self.env_path)
+        self._page_key = token_bytes(32)
+        snapshot = settings._env_snapshot
+        self.env_fingerprint = (snapshot[1] if snapshot and snapshot[0] == self.env_path.resolve()
+                                else env_fingerprint(self.env_path))
         effective_lyric = sync_lyric_privacy(self.db_path, self.settings.include_lyric)
         if effective_lyric != self.settings.include_lyric:
             self.settings = self.settings.model_copy(update={"include_lyric": effective_lyric})
@@ -179,6 +184,14 @@ class StudioState:
         if delay_changed:
             self._client_stale = True
 
+    def page_version(self, session, dirid, tid, source=None) -> str:
+        parts = (session, dirid, tid, self.env_fingerprint, source)
+        return hmac.digest(self._page_key, repr(parts).encode(), "sha256").hex()
+
+    def check_config(self):
+        if not self.demo_mode and env_fingerprint(self.env_path) != self.env_fingerprint:
+            raise HTTPException(409, "配置已在其他窗口变化，请刷新设置并重新选择。")
+
     def outbound_gate(
         self, cfg: Settings, *, session: tuple[int, int] | None = None,
         playlist: tuple[int, int, int] | None = None,
@@ -192,6 +205,8 @@ class StudioState:
         """
 
         def _local() -> bool:
+            if not self.demo_mode and env_fingerprint(self.env_path) != self.env_fingerprint:
+                raise OutboundCancelled("配置已变化，请刷新设置并重新选择。")
             if self.settings is not cfg:
                 raise OutboundCancelled()
             return True
@@ -255,7 +270,7 @@ class StudioState:
                 "login_type_label": "体验沙盒",
                 "keyring_backend": "隔离演示沙盒（零真实凭证）",
             }
-        cred, backend = self.load_keyring_credential(force_reload=force_reload)
+        cred, backend = self.load_keyring_credential(force_reload=True)
         auth_info: dict[str, Any] = {
             "logged_in": False,
             "keyring_backend": backend,

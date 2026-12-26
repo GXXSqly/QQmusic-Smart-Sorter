@@ -95,6 +95,19 @@ class _SongStoreMixin:
                 result[int(row[0])] = SongNativeFeatures.model_validate_json(row[1])
         return result
 
+    def native_versions(self, song_ids):
+        """Read in the same transaction as the corresponding analysis inputs."""
+        versions = {}
+        ids = list(set(song_ids))
+        for i in range(0, len(ids), _SQLITE_IN_CHUNK):
+            batch = ids[i:i + _SQLITE_IN_CHUNK]
+            marks = ",".join("?" for _ in batch)
+            versions.update(self._conn.execute(
+                "SELECT song_id, COALESCE(generation,'legacy') FROM songs_native "
+                f"LEFT JOIN native_generation USING(song_id) WHERE song_id IN ({marks})", batch
+            ))
+        return versions
+
     def upsert_native(
         self,
         features: Sequence[SongNativeFeatures],

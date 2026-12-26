@@ -352,7 +352,17 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
     });
     if (version !== catalogVersion) return;
     if (Array.isArray(data.playlists)) {
+      const previous = state.playlists.find(pl => pl.dirid === state.currentDirid);
+      const current = data.playlists.find(pl => pl.dirid === state.currentDirid);
       state.playlists = data.playlists;
+      if (current && previous && current.catalog_version !== previous.catalog_version) {
+        clearMissingPreview([]);
+        state.status = await api('/api/status');
+        renderAuthPill(state.status.auth);
+        renderPlaylists();
+        showToast('账号或歌单已变化，请重新选择。', true);
+        return;
+      }
       document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     }
     const missing = clearMissingPreview(data.playlists);
@@ -479,8 +489,10 @@ function acceptPreview(data, version) {
     state.incrementalOrderSource = data.incremental_info.order_source || 'current';
   }
   const button = document.getElementById('applyBtn');
-  button.disabled = false;
-  if (data.pending) {
+  button.disabled = Boolean(data.read_only);
+  if (data.read_only) {
+    button.textContent = '仅可查看本地历史';
+  } else if (data.pending) {
     button.textContent = '只读核验上次操作';
   } else if (Number(data.moved_count || 0) === 0) {
     button.textContent = '校准本地记录';
@@ -520,6 +532,24 @@ async function reloadCurrentPlaylist(forceCloud = false) {
   } catch (err) {
     if (version !== requestVersion) return;
     stopProgressPolling();
+    if (err.status === 409 || err.status === 401) {
+      clearMissingPreview([]);
+      const refresh = requestVersion;
+      showToast(err.message, true);
+      await api('/api/settings');
+      const status = await api('/api/status');
+      if (refresh !== requestVersion) return;
+      state.status = status;
+      renderAuthPill(status.auth);
+      renderAiPill(status);
+      document.getElementById('providerSelect').value = status.default_provider;
+      await loadPlaylists();
+      return;
+    }
+    if (err.status === 502 && err.message.includes('本地历史')) {
+      state.preview = null;
+      document.getElementById('editorView').style.display = 'none';
+    }
     if (loadErr) {
       loadErr.style.display = 'flex';
       loadErr.innerHTML = `
@@ -531,7 +561,7 @@ async function reloadCurrentPlaylist(forceCloud = false) {
       `;
     }
     if (state.preview) {
-      document.getElementById('applyBtn').disabled = false;
+      document.getElementById('applyBtn').disabled = Boolean(state.preview?.read_only);
     }
     showToast(err.message, true);
     if (err.status === 401) {
@@ -609,7 +639,7 @@ async function refreshPreview() {
     acceptPreview(data, version);
   } catch (err) {
     if (version !== requestVersion) return;
-    if (state.preview) document.getElementById('applyBtn').disabled = false;
+    if (state.preview) document.getElementById('applyBtn').disabled = Boolean(state.preview?.read_only);
     showToast(err.message, true);
   }
 }
@@ -654,7 +684,9 @@ function renderEditor() {
   const dirBadge = document.getElementById('writeDirectionBadge');
   if (dirBadge) {
     dirBadge.title = p.cached_at ? `本地缓存时间 ${p.cached_at}` : '';
-    if (p.pending) {
+    if (p.read_only) {
+      dirBadge.textContent = '归属不明 · 本地只读';
+    } else if (p.pending) {
       dirBadge.className = 'badge direction-pending';
       dirBadge.textContent = '待核验 · 已暂停写入';
     } else if (Number(p.moved_count || 0) === 0) {
@@ -814,6 +846,13 @@ configureModalCallbacks({
 });
 
 setSettingsSavedHandler(async (_updated, providerChanged) => {
+  const prior = state.playlists.find(pl => pl.dirid === state.currentDirid);
+  await loadPlaylists();
+  const selected = state.playlists.find(pl => pl.dirid === state.currentDirid);
+  if (prior && prior.tid !== selected?.tid) {
+    clearMissingPreview([]);
+    return;
+  }
   if (state.currentDirid !== null && state.activeTab === 'playlists') {
     await reloadCurrentPlaylist(false);
   } else if (state.activeTab === 'cache' || providerChanged) {

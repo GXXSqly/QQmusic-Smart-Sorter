@@ -8,7 +8,7 @@ from typing import Any
 from ..domain import FAVORITES_DIRID, detect_song_version
 from ..services import MODE_LABELS, LoadedPlaylistContext
 from ..services.models import compute_track_baseline_diff
-from ..services.writeback import prepare
+from ..services.writeback import identities, prepare
 from ..sorting import SortResult
 from ..storage import PlaylistCatalogItem
 from ..storage.operations import Journal
@@ -42,7 +42,12 @@ def serialize_catalog_items(
 def confirmable_preview(state, session, ctx, result, *, load_source, params=None):
     from ..storage import SongCacheDB
     payload = serialize_preview(ctx, result, load_source=load_source)
-    with SongCacheDB(state.db_path) as db:
+    payload["source_version"] = state.page_version(session, ctx.dirid, ctx.tid, identities(ctx.tracks))
+    if not session[0] and not state.demo_mode:
+        return dict(payload, read_only=True, pending=False, operation_id=None)
+    state.check_config()
+    with SongCacheDB(state.db_path) as db, db.atomic(session):
+        db.check_source_order(ctx.dirid, ctx.tid, [(t.song_id, t.song_type) for t in ctx.tracks])
         journal = Journal(db, session)
         ctx.operation_id = prepare(
             journal, ctx.dirid, ctx.tid, ctx.tracks, result.ordered_indices,
@@ -50,7 +55,7 @@ def confirmable_preview(state, session, ctx, result, *, load_source, params=None
             after=result.score_after, params={**(params or {}), "loop_closure": result.loop_closure,
                                                "locked_positions": result.locked_positions})
         payload["operation_id"] = ctx.operation_id
-        payload["pending"] = bool(journal.pending(ctx.dirid))
+        payload["pending"] = bool(journal.pending(ctx.dirid, ctx.tid))
     return payload
 
 
