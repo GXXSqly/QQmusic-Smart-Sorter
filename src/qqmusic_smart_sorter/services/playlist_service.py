@@ -197,7 +197,7 @@ async def enrich_playlist_tracks(
     songs: Sequence[Song],
     tracks: Sequence[TrackMeta],
     db: SongCacheDB,
-    provider: FeatureProvider,
+    provider: FeatureProvider | None = None,
     fetch_native_fn: Callable[[Song], object],
     include_lyric: bool = True,
     refresh_native: bool = False,
@@ -208,6 +208,8 @@ async def enrich_playlist_tracks(
     provider_scope: Hashable | None = None,
     lyric_gate: LyricGate | None = None,
     close_provider: bool = False,
+    provider_key: str | None = None,
+    provider_factory: Callable[[], FeatureProvider] | None = None,
 ) -> tuple[list[SongNativeFeatures], list[SongMusicProfile], int, int, int]:
     """Resolve native signals & AI profiles for `songs` using SQLite cache + degraded-fetch protection.
 
@@ -216,9 +218,17 @@ async def enrich_playlist_tracks(
     so different credentials, sources, or lyric policies are never mixed and cancelling
     one waiter never aborts other waiters.
 
+    When `provider` is omitted and `provider_factory` + `provider_key` are supplied, the
+    SDK client is created lazily ONLY if at least one track misses the SQLite AI cache.
+
     Returns `(ordered_natives, ordered_profiles, native_cache_hits, ai_cache_hits, degraded_native_count)`.
     """
-    # With `close_provider=True` the provider is closed here unless handed to the shared AI task.
+    if provider is None and (provider_factory is None or not provider_key):
+        raise ValueError("Either `provider` or (`provider_key` + `provider_factory`) is required.")
+    # With `close_provider=True` (or a lazily created provider) the provider is closed here
+    # unless handed to the shared AI task.
+    active_provider = provider
+    should_close = close_provider
     handed_off = False
     try:
         song_ids = [s.id for s in songs]
@@ -277,8 +287,8 @@ async def enrich_playlist_tracks(
         # Backfill missing cover_url for songs cached prior to cover_url support (0 extra API calls)
         backfill_missing_covers(tracks, ordered_natives, db, native_map=native_map)
 
-        provider_key = provider.cache_key
-        profile_map = {} if refresh_ai else db.get_profile_map(song_ids, provider_key)
+        effective_provider_key = provider_key or (active_provider.cache_key if active_provider is not None else "")
+        profile_map = {} if refresh_ai else db.get_profile_map(song_ids, effective_provider_key)
         missing_ai = [
             native_map[sid]
             for sid in dict.fromkeys(song_ids)
@@ -287,19 +297,24 @@ async def enrich_playlist_tracks(
         ai_hits = sum(1 for s in songs if s.id in profile_map)
 
         if missing_ai:
+            if active_provider is None:
+                assert provider_factory is not None
+                active_provider = provider_factory()
+                should_close = True
+                effective_provider_key = active_provider.cache_key
             if on_progress is not None:
                 on_progress(
                     "analyzing_ai",
                     0,
                     len(missing_ai),
-                    f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
+                    f"正在调用 {effective_provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
                 )
-            handed_off = close_provider
+            handed_off = should_close
             new_profiles = await coalesce_ai_enrichment(
-                close_after=close_provider,
+                close_after=should_close,
                 missing_ai=missing_ai,
                 db=db,
-                provider=provider,
+                provider=active_provider,
                 include_lyric=include_lyric,
                 refresh_ai=refresh_ai,
                 auth_scope=effective_auth,
@@ -309,7 +324,7 @@ async def enrich_playlist_tracks(
             cacheable_profiles = [
                 p for p in new_profiles if not native_map[p.song_id].fetch_degraded
             ]
-            db.upsert_profiles(cacheable_profiles, provider_key)
+            db.upsert_profiles(cacheable_profiles, effective_provider_key)
             for p in new_profiles:
                 profile_map[p.song_id] = p
 
@@ -317,8 +332,8 @@ async def enrich_playlist_tracks(
         return ordered_natives, ordered_profiles, native_hits, ai_hits, degraded_count
 
     finally:
-        if close_provider and not handed_off:
-            await close_provider_quietly(provider)
+        if should_close and not handed_off:
+            await close_provider_quietly(active_provider)
 
 
 def ordered_identity(tid: int, pairs: Sequence[tuple[int, int]]) -> tuple[int, tuple[tuple[int, int, int], ...]]:

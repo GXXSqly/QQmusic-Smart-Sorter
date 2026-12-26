@@ -449,7 +449,7 @@ export async function undoSnapshot(snapshotId) {
       box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   } catch (err) {
-    if (seq !== undoRequestSeq) return;
+    if (seq !== undoRequestSeq || document.getElementById('snapshotsModal').style.display === 'none') return;
     if (box) {
       box.innerHTML = `<div class="inline-error-box">无法预览还原：${escapeHtml(err.message)}</div>`;
     }

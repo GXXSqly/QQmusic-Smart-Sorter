@@ -5,7 +5,9 @@ from __future__ import annotations
 import sqlite3
 from io import StringIO
 from pathlib import Path
+from types import SimpleNamespace
 
+import pytest
 from fastapi.testclient import TestClient
 from rich.console import Console
 from typer.testing import CliRunner
@@ -423,3 +425,120 @@ def test_sqlite_schema_version_indexes_and_legacy_upgrade_backup(tmp_path: Path)
         }
         assert "idx_songs_native_updated_at" in indexes
         assert "idx_songs_profile_provider" in indexes
+
+
+@pytest.mark.asyncio
+async def test_connectivity_probe_closes_provider_on_success_and_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from qqmusic_smart_sorter.config import AIProviderMode, Settings
+    from qqmusic_smart_sorter.services import settings_service
+
+    closed: list[str] = []
+
+    class _FakeProvider:
+        cache_key = "fake_probe_provider"
+
+        def __init__(self, *, fail: bool) -> None:
+            self._fail = fail
+
+        async def enrich_profiles(self, songs):
+            if self._fail:
+                raise RuntimeError("boom")
+            return [
+                SongMusicProfile(
+                    song_id=songs[0].song_id,
+                    primary_genre="Pop",
+                    sub_genre="Ballad",
+                    energy=5.0,
+                    valence=5.0,
+                    vibe_summary="ok",
+                )
+            ]
+
+        async def aclose(self) -> None:
+            closed.append("fail" if self._fail else "ok")
+
+    cfg = Settings(QMSS_AI_PROVIDER=AIProviderMode.NATIVE_ONLY)
+
+    monkeypatch.setattr(settings_service, "create_provider", lambda *_a, **_k: _FakeProvider(fail=False))
+    res = await settings_service.test_ai_provider_connectivity(cfg)
+    assert res["ok"] is True
+    assert closed == ["ok"]
+
+    monkeypatch.setattr(settings_service, "create_provider", lambda *_a, **_k: _FakeProvider(fail=True))
+    with pytest.raises(RuntimeError, match="boom"):
+        await settings_service.test_ai_provider_connectivity(cfg)
+    assert closed == ["ok", "fail"]
+
+
+@pytest.mark.asyncio
+async def test_enrich_playlist_tracks_lazy_provider_factory_skips_sdk_on_cache_hit(
+    tmp_path: Path,
+) -> None:
+    from qqmusic_smart_sorter.services.playlist_service import enrich_playlist_tracks
+
+    song = SimpleNamespace(
+        id=701,
+        mid="m701",
+        type=0,
+        name="懒加载测试",
+        subtitle="",
+        singer=[SimpleNamespace(name="歌手A")],
+        album=SimpleNamespace(name="专辑A"),
+        ov=0,
+        bpm=90,
+        interval=200,
+        time_public="2024-01-01",
+        cover_url=lambda size=150: "",
+    )
+    track = TrackMeta.from_song(song)
+    nat = SongNativeFeatures(song_id=701, song_mid="m701", title="懒加载测试", singers=["歌手A"])
+    prof = SongMusicProfile(song_id=701, primary_genre="Pop", energy=5.0, valence=5.0)
+
+    created = 0
+    closed = 0
+
+    class _CountingProvider:
+        cache_key = "lazy_test_provider"
+
+        async def enrich_profiles(self, songs):
+            return [prof]
+
+        async def aclose(self) -> None:
+            nonlocal closed
+            closed += 1
+
+    def _factory():
+        nonlocal created
+        created += 1
+        return _CountingProvider()
+
+    db_path = tmp_path / "lazy.db"
+    with SongCacheDB(db_path) as db:
+        db.upsert_native([nat])
+        # 1) Cache miss: creates provider once and closes it once
+        _, profiles, _, ai_hits, _ = await enrich_playlist_tracks(
+            songs=[song],  # type: ignore[list-item]
+            tracks=[track],
+            db=db,
+            provider_key="lazy_test_provider",
+            provider_factory=_factory,
+            close_provider=True,
+            fetch_native_fn=lambda _s: nat,
+        )
+        assert ai_hits == 0 and len(profiles) == 1
+        assert created == 1 and closed == 1
+
+        # 2) Cache hit: creates ZERO providers
+        _, profiles2, _, ai_hits2, _ = await enrich_playlist_tracks(
+            songs=[song],  # type: ignore[list-item]
+            tracks=[track],
+            db=db,
+            provider_key="lazy_test_provider",
+            provider_factory=_factory,
+            close_provider=True,
+            fetch_native_fn=lambda _s: nat,
+        )
+        assert ai_hits2 == 1 and len(profiles2) == 1
+        assert created == 1 and closed == 1

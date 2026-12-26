@@ -137,3 +137,10 @@
 ### 2026-12-26（独立审查 13 项返修）
 - 依据独立审查报告与完成度核对清单修复 3 高 / 8 中 / 2 低：密钥与绑定地址同源读取（`config.py`）、每次发送前复核歌词并在设置变更时取消旧任务（`providers/send_policy.py`、两个提供方、`web/state.py`）、CLI/网页登录登出刷新共用短互斥区（`workflow._require_account`、`cli.py`、`web/state.py`）、回读失败如实提示与冲突确认标识（`services/writeback.py`、`web/routes/sort.py`、`modals.js`、`qmss recover --token`）、5 列兼容归档（`storage/{schema,account_store}.py`，`SCHEMA_VERSION=4`）、`ordered_identity` 巡检失效、手调保留增量来源、CLI 撤销脱敏、`scripts/release_guard.py` 发布复用校验、6 模式统一循环口径与「采用」透传、撤销预览歌单名/总数/全量展开、纯函数缓存键与提供方关闭。
 - 新增 `tests/test_review_regressions.py`；仅调整 2 个旧测试以匹配新契约（解除暂停需携带所见冲突标识；曲库列表不再创建提供方），未删除或放宽断言。新增 ADR-031。未访问真实账号、歌单或外部 AI，仅本地提交，未推送。
+
+### 2026-12-26（第 2 轮集成复核与资源生命周期收尾）
+- 复核 `4b43b65` 全部 36 个返修文件及三处高关注区域（登录/登出/刷新 SQLite 短事务与钥匙串协同、`SCHEMA_VERSION=4` 5 列归档收窄迁移、`scripts/release_guard.py` 与 `release-package.yml` 发布复用校验），顺手收紧三处集成细节：
+  1. `services/settings_service.py`（连通性探测）与 `workflow.py`（CLI `check-ai`/`sort`/`compare`/`proof`）补齐 `close_provider_quietly()`，防止 SDK 客户端未显式关闭；
+  2. `services/playlist_service.py:enrich_playlist_tracks` 支持按需 `provider_factory` 懒构造，网页云端重载命中本地 AI 缓存时零创建 SDK 客户端；
+  3. `web/static/js/modals.js:undoSnapshot` 在错误分支同步拦截已关闭弹窗的迟到响应。
+- 在 `tests/test_ux_and_integration.py` 补齐连通性探测释放与懒构造提供方回归测试，`scripts/check_all.py`（295/295 pytest、Ruff、11 个 JS 模块语法、uv.lock 与隐私审计）全绿；仅本地提交，未推送。

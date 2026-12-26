@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from ..config import AIProviderMode, Settings, endpoint_identity
-from ..providers import SongNativeFeatures, create_provider
+from ..providers import SongNativeFeatures, close_provider_quietly, create_provider
 
 VALID_THINKING_LEVELS: tuple[str, ...] = ("MINIMAL", "LOW", "MEDIUM", "HIGH")
 
@@ -285,14 +285,18 @@ async def test_ai_provider_connectivity(
     """Run a 1-song sanitized connectivity probe against the configured (or draft) AI provider."""
     t0 = time.perf_counter()
     provider = create_provider(settings, override_mode=override_mode)
-    sample = build_connectivity_sample_track()
-    enriched = await provider.enrich_profiles([sample])
-    elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
-    prof = enriched[0]
+    try:
+        sample = build_connectivity_sample_track()
+        enriched = await provider.enrich_profiles([sample])
+        elapsed_ms = int(round((time.perf_counter() - t0) * 1000))
+        prof = enriched[0]
+        provider_key = provider.cache_key
+    finally:
+        await close_provider_quietly(provider)
     return {
         "ok": True,
         "elapsed_ms": elapsed_ms,
-        "provider_key": provider.cache_key,
+        "provider_key": provider_key,
         "sample_title": f"{sample.title} - {'/'.join(sample.singers)}",
         "primary_genre": prof.primary_genre,
         "sub_genre": prof.sub_genre,
@@ -306,6 +310,6 @@ async def test_ai_provider_connectivity(
         "embedding_dim": len(prof.embedding),
         "embedding_model": prof.embedding_model,
         "message": (
-            f"连通性测试通过（{elapsed_ms} ms）！引擎 {provider.cache_key} 已成功解析《{sample.title}》。"
+            f"连通性测试通过（{elapsed_ms} ms）！引擎 {provider_key} 已成功解析《{sample.title}》。"
         ),
     }

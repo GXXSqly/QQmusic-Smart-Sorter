@@ -32,7 +32,12 @@ from .cli_views import (
 )
 from .config import AIProviderMode, Settings, SortMode
 from .domain import PlaylistSafetyError
-from .providers import SongMusicProfile, SongNativeFeatures, create_provider
+from .providers import (
+    SongMusicProfile,
+    SongNativeFeatures,
+    close_provider_quietly,
+    create_provider,
+)
 from .qqmusic import SafeQQMusicClient
 from .qqmusic.client import validate_complete
 from .services import (
@@ -259,23 +264,26 @@ async def check_ai_workflow(
 ) -> None:
     """Verify configured AI provider with a single sanitized sample track."""
     provider = create_provider(settings, override_mode=override_provider)
-    console.print(f"正在校验特征引擎：[bold cyan]{provider.cache_key}[/bold cyan] ...")
+    try:
+        console.print(f"正在校验特征引擎：[bold cyan]{provider.cache_key}[/bold cyan] ...")
 
-    sample = SongNativeFeatures(
-        song_id=97773,
-        song_mid="0039MnYb0qxYhV",
-        song_type=1,
-        title="晴天",
-        singers=["周杰伦"],
-        album="叶惠美",
-        bpm=0,
-        genre="Pop",
-        language="国语",
-        pub_time="2003-07-31",
-        official_labels=["华语流行", "校园怀旧"],
-    )
-    enriched = await provider.enrich_profiles([sample])
-    render_ai_check_result(provider.cache_key, enriched[0], console=console)
+        sample = SongNativeFeatures(
+            song_id=97773,
+            song_mid="0039MnYb0qxYhV",
+            song_type=1,
+            title="晴天",
+            singers=["周杰伦"],
+            album="叶惠美",
+            bpm=0,
+            genre="Pop",
+            language="国语",
+            pub_time="2003-07-31",
+            official_labels=["华语流行", "校园怀旧"],
+        )
+        enriched = await provider.enrich_profiles([sample])
+        render_ai_check_result(provider.cache_key, enriched[0], console=console)
+    finally:
+        await close_provider_quietly(provider)
 
 
 async def sort_playlist_workflow(
@@ -328,119 +336,122 @@ async def sort_playlist_workflow(
                 return None
 
         provider = create_provider(settings, override_mode=override_provider)
-        if mode == SortMode.SMART_SHUFFLE and shuffle_seed is None:
-            shuffle_seed = randbelow(2**31)
+        try:
+            if mode == SortMode.SMART_SHUFFLE and shuffle_seed is None:
+                shuffle_seed = randbelow(2**31)
 
-        target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
-            client,
-            playlist_selector=playlist_selector,
-            empty_error="该歌单目前为空，无需排序。",
-        )
-        console.print(
-            f"已定位目标歌单：[bold cyan]{target_pl.title}[/bold cyan] "
-            f"(dirid={target_pl.dirid}, tid={target_pl.id}, 宣称曲目数={target_pl.songnum})"
-        )
-
-        with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            with db.atomic(session):
-                db.save_playlist_tracks_cache(
-                    dirid=target_pl.dirid,
-                    tid=target_pl.id,
-                    title=target_pl.title,
-                    declared_total=declared_total,
-                    tracks=[t.to_dict() for t in tracks],
-                    cloud_update_time=target_pl.update_time,
-                )
-
-            (
-                ordered_natives,
-                ordered_profiles,
-                native_cache_hits,
-                ai_cache_hits,
-                degraded_count,
-            ) = await _enrich_with_rich_progress(
-                client=client,
-                songs=songs,
-                tracks=tracks,
-                db=db,
-                provider=provider,
-                refresh_native=refresh_native,
-                refresh_ai=refresh_ai,
-                include_lyric=include_lyric and settings.include_lyric,
-                console=console,
-                auth_scope=session,
-                source_scope=("qqmusic_cli", id(client)),
+            target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
+                client,
+                playlist_selector=playlist_selector,
+                empty_error="该歌单目前为空，无需排序。",
             )
-            if degraded_count > 0:
-                console.print(
-                    f"[yellow]⚠ 有 {degraded_count} 首歌曲的原生信号抓取遇到瞬时网络/限流异常，"
-                    "已跳过写入永久缓存，下次运行时将自动重试补齐。[/yellow]"
-                )
+            console.print(
+                f"已定位目标歌单：[bold cyan]{target_pl.title}[/bold cyan] "
+                f"(dirid={target_pl.dirid}, tid={target_pl.id}, 宣称曲目数={target_pl.songnum})"
+            )
 
-            anchor_song_ids: list[int] | None = None
-            anchor_song_pairs: list[tuple[int, int]] | None = None
-            if mode == SortMode.INCREMENTAL_INSERT and new_top_count == 0:
-                last_state = db.get_playlist_state(target_pl.dirid)
-                if last_state is not None:
-                    anchor_song_ids = last_state.song_ids
-                    anchor_song_pairs = last_state.song_pairs
-                else:
-                    console.print(
-                        "[yellow]提示：该歌单尚无历史排序基线，若想把刚添加到顶部的 K 首新歌精准插空，"
-                        "请追加 `--new-count K`，或先使用 `smooth_flow` 等模式完成首次排序。[/yellow]"
+            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+                with db.atomic(session):
+                    db.save_playlist_tracks_cache(
+                        dirid=target_pl.dirid,
+                        tid=target_pl.id,
+                        title=target_pl.title,
+                        declared_total=declared_total,
+                        tracks=[t.to_dict() for t in tracks],
+                        cloud_update_time=target_pl.update_time,
                     )
 
-            locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
-            result = sort_playlist(
-                ordered_natives,
-                ordered_profiles,
-                mode=mode,
-                anchor_song_ids=anchor_song_ids,
-                anchor_song_pairs=anchor_song_pairs,
-                track_pairs=[(t.song_id, t.song_type) for t in tracks],
-                incremental_order_source=incremental_order_source,
-                new_top_count=new_top_count,
-                shuffle_seed=shuffle_seed,
-                locked_positions=locked_positions,
-                loop_closure=loop_closure,
-            )
+                (
+                    ordered_natives,
+                    ordered_profiles,
+                    native_cache_hits,
+                    ai_cache_hits,
+                    degraded_count,
+                ) = await _enrich_with_rich_progress(
+                    client=client,
+                    songs=songs,
+                    tracks=tracks,
+                    db=db,
+                    provider=provider,
+                    refresh_native=refresh_native,
+                    refresh_ai=refresh_ai,
+                    include_lyric=include_lyric and settings.include_lyric,
+                    console=console,
+                    auth_scope=session,
+                    source_scope=("qqmusic_cli", id(client)),
+                )
+                if degraded_count > 0:
+                    console.print(
+                        f"[yellow]⚠ 有 {degraded_count} 首歌曲的原生信号抓取遇到瞬时网络/限流异常，"
+                        "已跳过写入永久缓存，下次运行时将自动重试补齐。[/yellow]"
+                    )
 
-            _render_sort_preview(
-                playlist_title=target_pl.title,
-                dirid=target_pl.dirid,
-                songs=songs,
-                natives=ordered_natives,
-                profiles=ordered_profiles,
-                result=result,
-                provider_key=provider.cache_key,
-                native_cache_hits=native_cache_hits,
-                ai_cache_hits=ai_cache_hits,
-                console=console,
-            )
+                anchor_song_ids: list[int] | None = None
+                anchor_song_pairs: list[tuple[int, int]] | None = None
+                if mode == SortMode.INCREMENTAL_INSERT and new_top_count == 0:
+                    last_state = db.get_playlist_state(target_pl.dirid)
+                    if last_state is not None:
+                        anchor_song_ids = last_state.song_ids
+                        anchor_song_pairs = last_state.song_pairs
+                    else:
+                        console.print(
+                            "[yellow]提示：该歌单尚无历史排序基线，若想把刚添加到顶部的 K 首新歌精准插空，"
+                            "请追加 `--new-count K`，或先使用 `smooth_flow` 等模式完成首次排序。[/yellow]"
+                        )
 
-            key = prepare(
-                Journal(db, session),
-                target_pl.dirid,
-                target_pl.id,
-                tracks,
-                result.ordered_indices,
-                mode=mode.value,
-                provider=provider.cache_key,
-                before=result.score_before,
-                after=result.score_after,
-                params={
-                    "locked_positions": locked_positions,
-                    "new_top_count": new_top_count,
-                    "incremental_order_source": incremental_order_source,
-                    "shuffle_seed": shuffle_seed,
-                    "loop_closure": result.loop_closure,
-                },
-            )
-            console.print("预演完成，未修改云端。确认这版顺序请执行")
-            console.print(
-                f"qmss sort dir:{target_pl.dirid} --mode {mode.value} --apply --operation {key}"
-            )
-            return result
+                locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
+                result = sort_playlist(
+                    ordered_natives,
+                    ordered_profiles,
+                    mode=mode,
+                    anchor_song_ids=anchor_song_ids,
+                    anchor_song_pairs=anchor_song_pairs,
+                    track_pairs=[(t.song_id, t.song_type) for t in tracks],
+                    incremental_order_source=incremental_order_source,
+                    new_top_count=new_top_count,
+                    shuffle_seed=shuffle_seed,
+                    locked_positions=locked_positions,
+                    loop_closure=loop_closure,
+                )
+
+                _render_sort_preview(
+                    playlist_title=target_pl.title,
+                    dirid=target_pl.dirid,
+                    songs=songs,
+                    natives=ordered_natives,
+                    profiles=ordered_profiles,
+                    result=result,
+                    provider_key=provider.cache_key,
+                    native_cache_hits=native_cache_hits,
+                    ai_cache_hits=ai_cache_hits,
+                    console=console,
+                )
+
+                key = prepare(
+                    Journal(db, session),
+                    target_pl.dirid,
+                    target_pl.id,
+                    tracks,
+                    result.ordered_indices,
+                    mode=mode.value,
+                    provider=provider.cache_key,
+                    before=result.score_before,
+                    after=result.score_after,
+                    params={
+                        "locked_positions": locked_positions,
+                        "new_top_count": new_top_count,
+                        "incremental_order_source": incremental_order_source,
+                        "shuffle_seed": shuffle_seed,
+                        "loop_closure": result.loop_closure,
+                    },
+                )
+                console.print("预演完成，未修改云端。确认这版顺序请执行")
+                console.print(
+                    f"qmss sort dir:{target_pl.dirid} --mode {mode.value} --apply --operation {key}"
+                )
+                return result
+        finally:
+            await close_provider_quietly(provider)
 
 
 def list_snapshots_workflow(
@@ -587,41 +598,43 @@ async def compare_playlist_workflow(
     settings.ensure_local_dirs()
     cred, session = await _require_account(settings, console)
     provider = create_provider(settings, override_mode=override_provider)
-
-    async with SafeQQMusicClient(
-        cred,
-        delay_min=settings.request_delay_min,
-        delay_max=settings.request_delay_max,
-        device_path=settings.device_cache_path,
-    ) as client:
-        target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
-            client,
-            playlist_selector=playlist_selector,
-            empty_error="该歌单目前为空，无法对比排序模式。",
-        )
-        with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            with db.atomic(session):
-                db.save_playlist_tracks_cache(
-                    dirid=target_pl.dirid,
-                    tid=target_pl.id,
-                    title=target_pl.title,
-                    declared_total=declared_total,
-                    tracks=[t.to_dict() for t in tracks],
-                    cloud_update_time=target_pl.update_time,
-                )
-            ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
-                client=client,
-                songs=songs,
-                tracks=tracks,
-                db=db,
-                provider=provider,
-                refresh_native=False,
-                refresh_ai=False,
-                include_lyric=include_lyric and settings.include_lyric,
-                console=console,
-                auth_scope=session,
-                source_scope=("qqmusic_cli", id(client)),
+    try:
+        async with SafeQQMusicClient(
+            cred,
+            delay_min=settings.request_delay_min,
+            delay_max=settings.request_delay_max,
+            device_path=settings.device_cache_path,
+        ) as client:
+            target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
+                client,
+                playlist_selector=playlist_selector,
+                empty_error="该歌单目前为空，无法对比排序模式。",
             )
+            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+                with db.atomic(session):
+                    db.save_playlist_tracks_cache(
+                        dirid=target_pl.dirid,
+                        tid=target_pl.id,
+                        title=target_pl.title,
+                        declared_total=declared_total,
+                        tracks=[t.to_dict() for t in tracks],
+                        cloud_update_time=target_pl.update_time,
+                    )
+                ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
+                    client=client,
+                    songs=songs,
+                    tracks=tracks,
+                    db=db,
+                    provider=provider,
+                    refresh_native=False,
+                    refresh_ai=False,
+                    include_lyric=include_lyric and settings.include_lyric,
+                    console=console,
+                    auth_scope=session,
+                    source_scope=("qqmusic_cli", id(client)),
+                )
+    finally:
+        await close_provider_quietly(provider)
 
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
     locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
@@ -666,48 +679,51 @@ async def proof_playlist_workflow(
     settings.ensure_local_dirs()
     cred, session = await _require_account(settings, console)
     provider = create_provider(settings, override_mode=override_provider)
-
-    async with SafeQQMusicClient(
-        cred,
-        delay_min=settings.request_delay_min,
-        delay_max=settings.request_delay_max,
-        device_path=settings.device_cache_path,
-    ) as client:
-        target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
-            client,
-            playlist_selector=playlist_selector,
-            empty_error="该歌单目前为空，无法生成排序实证对比。",
-        )
-        with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-            with db.atomic(session):
-                db.save_playlist_tracks_cache(
-                    dirid=target_pl.dirid,
-                    tid=target_pl.id,
-                    title=target_pl.title,
-                    declared_total=declared_total,
-                    tracks=[t.to_dict() for t in tracks],
-                    cloud_update_time=target_pl.update_time,
-                )
-            ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
-                client=client,
-                songs=songs,
-                tracks=tracks,
-                db=db,
-                provider=provider,
-                refresh_native=False,
-                refresh_ai=False,
-                include_lyric=settings.include_lyric,
-                console=console,
-                auth_scope=session,
-                source_scope=("qqmusic_cli", id(client)),
+    provider_key = provider.cache_key
+    try:
+        async with SafeQQMusicClient(
+            cred,
+            delay_min=settings.request_delay_min,
+            delay_max=settings.request_delay_max,
+            device_path=settings.device_cache_path,
+        ) as client:
+            target_pl, declared_total, songs, tracks = await _load_cli_playlist_tracks(
+                client,
+                playlist_selector=playlist_selector,
+                empty_error="该歌单目前为空，无法生成排序实证对比。",
             )
-            anchor_song_ids: list[int] | None = None
-            anchor_song_pairs: list[tuple[int, int]] | None = None
-            if mode == SortMode.INCREMENTAL_INSERT:
-                last_state = db.get_playlist_state(target_pl.dirid)
-                if last_state is not None:
-                    anchor_song_ids = last_state.song_ids
-                    anchor_song_pairs = last_state.song_pairs
+            with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+                with db.atomic(session):
+                    db.save_playlist_tracks_cache(
+                        dirid=target_pl.dirid,
+                        tid=target_pl.id,
+                        title=target_pl.title,
+                        declared_total=declared_total,
+                        tracks=[t.to_dict() for t in tracks],
+                        cloud_update_time=target_pl.update_time,
+                    )
+                ordered_natives, ordered_profiles, _, _, _ = await _enrich_with_rich_progress(
+                    client=client,
+                    songs=songs,
+                    tracks=tracks,
+                    db=db,
+                    provider=provider,
+                    refresh_native=False,
+                    refresh_ai=False,
+                    include_lyric=settings.include_lyric,
+                    console=console,
+                    auth_scope=session,
+                    source_scope=("qqmusic_cli", id(client)),
+                )
+                anchor_song_ids: list[int] | None = None
+                anchor_song_pairs: list[tuple[int, int]] | None = None
+                if mode == SortMode.INCREMENTAL_INSERT:
+                    last_state = db.get_playlist_state(target_pl.dirid)
+                    if last_state is not None:
+                        anchor_song_ids = last_state.song_ids
+                        anchor_song_pairs = last_state.song_pairs
+    finally:
+        await close_provider_quietly(provider)
 
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
     locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
@@ -735,7 +751,7 @@ async def proof_playlist_workflow(
         sim=sim,
         ordered_indices=res.ordered_indices,
         loop_closure=res.loop_closure,
-        provider_key=provider.cache_key,
+        provider_key=provider_key,
     )
     render_proof_report(report, console=console)
     return report
