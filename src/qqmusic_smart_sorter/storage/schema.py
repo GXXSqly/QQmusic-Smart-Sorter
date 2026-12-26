@@ -3,14 +3,21 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import sqlite3
+from array import array
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 6
+from ..domain import detect_song_version
+
+logger = logging.getLogger(__name__)
+
+SCHEMA_VERSION = 7
 
 
 @dataclass(frozen=True)
@@ -54,6 +61,65 @@ def utc_now_iso() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+def pack_embedding_blob(vec: list[float] | tuple[float, ...]) -> bytes | None:
+    """Pack a sequence of finite floats into lossless little-endian float64 bytes."""
+    if not vec:
+        return None
+    buf = array("d")
+    for val in vec:
+        fv = float(val)
+        if not math.isfinite(fv):
+            return None
+        buf.append(fv)
+    if buf.itemsize != 8:  # pragma: no cover - standard IEEE-754 float64
+        return None
+    return buf.tobytes()
+
+
+def unpack_embedding_blob(blob: bytes | memoryview | None) -> list[float]:
+    """Unpack float64 bytes back into a Python list[float] (empty on malformed length)."""
+    if not blob:
+        return []
+    raw = bytes(blob)
+    if len(raw) % 8 != 0:
+        return []
+    buf = array("d")
+    buf.frombytes(raw)
+    return buf.tolist()
+
+
+def build_native_search_fields(
+    song_id: int,
+    *,
+    title: str,
+    subtitle: str,
+    singers: list[str],
+    album: str,
+    genre: str,
+    is_original: int | None,
+) -> tuple[str, str]:
+    """Compute `(version_type, lowercase_search_text)` for fast SQLite pushdown."""
+    ver_code, ver_label = detect_song_version(
+        title,
+        subtitle=subtitle,
+        album=album,
+        singers=singers,
+        is_original=is_original,
+    )
+    search_text = " ".join(
+        [
+            str(song_id),
+            title,
+            subtitle,
+            " ".join(singers),
+            album,
+            genre,
+            ver_label,
+        ]
+    ).lower()
+    return ver_code, search_text
+
+
 def backup_before_upgrade(conn: sqlite3.Connection, db_path: Path) -> None:
     """Include committed WAL pages. An interrupted backup never replaces the live DB."""
     names = {
@@ -85,7 +151,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
         CREATE TABLE IF NOT EXISTS songs_native (
             song_id INTEGER PRIMARY KEY,
             payload_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            song_type INTEGER,
+            version_type TEXT,
+            search_text TEXT
         );
         CREATE INDEX IF NOT EXISTS idx_songs_native_updated_at
             ON songs_native(updated_at DESC);
@@ -111,6 +180,11 @@ def init_schema(conn: sqlite3.Connection) -> None:
             provider_key TEXT NOT NULL,
             payload_json TEXT NOT NULL,
             updated_at TEXT NOT NULL,
+            embedding_blob BLOB,
+            embedding_dim INTEGER NOT NULL DEFAULT -1,
+            detected_version TEXT,
+            provider_tag TEXT,
+            search_text TEXT,
             PRIMARY KEY (song_id, provider_key)
         );
         CREATE INDEX IF NOT EXISTS idx_songs_profile_provider
@@ -203,7 +277,129 @@ def init_schema(conn: sqlite3.Connection) -> None:
     if "last_state_pairs_json" not in archive_cols:
         conn.execute("ALTER TABLE account_playlist_archive ADD COLUMN last_state_pairs_json TEXT")
     _split_wide_archive_rows(conn)
+
+    # v7 additive columns: float32 BLOB embeddings + lightweight search/version metadata
+    native_cols = {row[1] for row in conn.execute("PRAGMA table_info(songs_native)").fetchall()}
+    if "song_type" not in native_cols:
+        conn.execute("ALTER TABLE songs_native ADD COLUMN song_type INTEGER")
+    if "version_type" not in native_cols:
+        conn.execute("ALTER TABLE songs_native ADD COLUMN version_type TEXT")
+    if "search_text" not in native_cols:
+        conn.execute("ALTER TABLE songs_native ADD COLUMN search_text TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_songs_native_version ON songs_native(version_type)"
+    )
+
+    profile_cols = {row[1] for row in conn.execute("PRAGMA table_info(songs_profile)").fetchall()}
+    if "embedding_blob" not in profile_cols:
+        conn.execute("ALTER TABLE songs_profile ADD COLUMN embedding_blob BLOB")
+    if "embedding_dim" not in profile_cols:
+        conn.execute("ALTER TABLE songs_profile ADD COLUMN embedding_dim INTEGER NOT NULL DEFAULT -1")
+    if "detected_version" not in profile_cols:
+        conn.execute("ALTER TABLE songs_profile ADD COLUMN detected_version TEXT")
+    if "provider_tag" not in profile_cols:
+        conn.execute("ALTER TABLE songs_profile ADD COLUMN provider_tag TEXT")
+    if "search_text" not in profile_cols:
+        conn.execute("ALTER TABLE songs_profile ADD COLUMN search_text TEXT")
+    conn.execute(
+        "CREATE INDEX IF NOT EXISTS idx_songs_profile_search ON songs_profile(song_id, search_text)"
+    )
+    conn.execute(
+        """
+        CREATE INDEX IF NOT EXISTS idx_songs_profile_missing_v7
+            ON songs_profile(provider_key, song_id)
+            WHERE embedding_dim <= 0 OR detected_version IS NULL OR detected_version = ''
+        """
+    )
+
+    _migrate_v7_rows(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def _migrate_v7_rows(conn: sqlite3.Connection) -> None:
+    """Backfill v7 metadata columns and compact float32 embedding BLOBs on existing rows."""
+    # 1) Migrate songs_native rows missing v7 scalar columns
+    native_rows = conn.execute(
+        "SELECT song_id, payload_json FROM songs_native "
+        "WHERE song_type IS NULL OR version_type IS NULL OR search_text IS NULL"
+    ).fetchall()
+    if native_rows:
+        updates: list[tuple[int, str, str, int]] = []
+        for song_id, raw_json in native_rows:
+            try:
+                data = json.loads(raw_json)
+                if not isinstance(data, dict):
+                    continue
+                singers = [str(s) for s in (data.get("singers") or []) if s]
+                raw_orig = data.get("is_original")
+                is_orig = int(raw_orig) if raw_orig is not None else None
+                ver_code, search_text = build_native_search_fields(
+                    int(song_id),
+                    title=str(data.get("title") or ""),
+                    subtitle=str(data.get("subtitle") or ""),
+                    singers=singers,
+                    album=str(data.get("album") or ""),
+                    genre=str(data.get("genre") or ""),
+                    is_original=is_orig,
+                )
+                song_type = int(data.get("song_type") or 0)
+                updates.append((song_type, ver_code, search_text, int(song_id)))
+            except (TypeError, ValueError):
+                logger.warning("Skipping corrupt songs_native row %s during v7 migration.", song_id)
+        if updates:
+            conn.executemany(
+                "UPDATE songs_native SET song_type=?, version_type=?, search_text=? WHERE song_id=?",
+                updates,
+            )
+
+    # 2) Migrate songs_profile rows still carrying JSON embeddings or missing search_text
+    profile_rows = conn.execute(
+        "SELECT song_id, provider_key, payload_json, embedding_blob, embedding_dim "
+        "FROM songs_profile WHERE embedding_dim < 0 OR search_text IS NULL"
+    ).fetchall()
+    if profile_rows:
+        p_updates: list[tuple[str, bytes | None, int, str, str, str, int, str]] = []
+        for song_id, pkey, raw_json, existing_blob, existing_dim in profile_rows:
+            try:
+                data = json.loads(raw_json)
+                if not isinstance(data, dict):
+                    continue
+                if existing_dim is not None and int(existing_dim) >= 0:
+                    blob = existing_blob
+                    dim = int(existing_dim)
+                    compact_json = raw_json
+                else:
+                    emb = data.get("embedding")
+                    blob = None
+                    dim = 0
+                    if isinstance(emb, list) and emb:
+                        blob = pack_embedding_blob(emb)
+                        dim = len(emb) if blob is not None else 0
+                        data["embedding"] = []
+                        compact_json = json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                    else:
+                        compact_json = raw_json
+                det_ver = str(data.get("detected_version") or "").strip()
+                ptag = str(data.get("provider_tag") or "")
+                p_search = " ".join(
+                    [
+                        str(data.get("primary_genre") or ""),
+                        str(data.get("sub_genre") or ""),
+                        str(data.get("vibe_summary") or ""),
+                        det_ver,
+                    ]
+                ).lower()
+                p_updates.append((compact_json, blob, dim, det_ver, ptag, p_search, int(song_id), str(pkey)))
+            except (TypeError, ValueError):
+                logger.warning(
+                    "Skipping corrupt songs_profile row (%s, %s) during v7 migration.", song_id, pkey
+                )
+        if p_updates:
+            conn.executemany(
+                "UPDATE songs_profile SET payload_json=?, embedding_blob=?, embedding_dim=?, "
+                "detected_version=?, provider_tag=?, search_text=? WHERE song_id=? AND provider_key=?",
+                p_updates,
+            )
 
 
 def split_state_rows(rows) -> tuple[list[list[object]], dict[str, list[object]]]:

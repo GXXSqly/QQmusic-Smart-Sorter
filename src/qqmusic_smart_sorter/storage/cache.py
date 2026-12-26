@@ -37,12 +37,16 @@ class SongCacheDB(_AccountStoreMixin, _SongStoreMixin, _PlaylistStoreMixin):
         self._atomic = False
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self._conn = sqlite3.connect(str(self.db_path))
+        self._conn = sqlite3.connect(str(self.db_path), timeout=10.0)
         try:
+            self._conn.execute("PRAGMA busy_timeout = 10000")
+            self._conn.execute("PRAGMA synchronous = NORMAL")
+            self._conn.execute("PRAGMA temp_store = MEMORY")
+            self._conn.execute("PRAGMA cache_size = -8000")
             current_version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
             if current_version < SCHEMA_VERSION:
                 backup_before_upgrade(self._conn, self.db_path)
-                self._conn.execute("PRAGMA journal_mode=WAL;")
+                self._conn.execute("PRAGMA journal_mode = WAL")
                 init_schema(self._conn)
                 self._commit()
         except BaseException:
@@ -55,12 +59,31 @@ class SongCacheDB(_AccountStoreMixin, _SongStoreMixin, _PlaylistStoreMixin):
 
     @contextmanager
     def atomic(self, session: tuple[int, int] | None = None):
-        """Only short SQLite transactions. Never await network I/O in this block."""
+        """Short exclusive write transaction (`BEGIN IMMEDIATE`). Never await network I/O here."""
         if self._atomic:
             self.check_session(session)
             yield
             return
         self._conn.execute("BEGIN IMMEDIATE")
+        self._atomic = True
+        try:
+            self.check_session(session)
+            yield
+            self._conn.commit()
+        except BaseException:
+            self._conn.rollback()
+            raise
+        finally:
+            self._atomic = False
+
+    @contextmanager
+    def read_atomic(self, session: tuple[int, int] | None = None):
+        """Consistent WAL MVCC read snapshot (`BEGIN`) without acquiring the global write lock."""
+        if self._atomic:
+            self.check_session(session)
+            yield
+            return
+        self._conn.execute("BEGIN")
         self._atomic = True
         try:
             self.check_session(session)

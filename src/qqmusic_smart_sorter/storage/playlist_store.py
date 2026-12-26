@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import sqlite3
 from collections.abc import Sequence
 from datetime import UTC, datetime
 
 from ..domain import PlaylistSafetyError
 from .schema import CachedPlaylistTracks, PlaylistCatalogItem, PlaylistStateRecord, utc_now_iso
+
+logger = logging.getLogger(__name__)
 
 
 class _PlaylistStoreMixin:
@@ -114,7 +117,14 @@ class _PlaylistStoreMixin:
         ).fetchone()
         if row is None:
             return None
-        song_ids = [int(x) for x in json.loads(row[3])]
+        try:
+            raw_ids = json.loads(row[3])
+            if not isinstance(raw_ids, list):
+                return None
+            song_ids = [int(x) for x in raw_ids]
+        except (TypeError, ValueError):
+            logger.warning("Skipping corrupt playlist_last_state row dirid=%s.", dirid)
+            return None
         return PlaylistStateRecord(
             dirid=int(row[0]),
             tid=int(row[1]),
@@ -130,7 +140,14 @@ class _PlaylistStoreMixin:
         ).fetchall()
         out: dict[int, PlaylistStateRecord] = {}
         for row in rows:
-            song_ids = [int(x) for x in json.loads(row[3])]
+            try:
+                raw_ids = json.loads(row[3])
+                if not isinstance(raw_ids, list):
+                    continue
+                song_ids = [int(x) for x in raw_ids]
+            except (TypeError, ValueError):
+                logger.warning("Skipping corrupt playlist_last_state row dirid=%s.", row[0])
+                continue
             out[int(row[0])] = PlaylistStateRecord(
                 dirid=int(row[0]),
                 tid=int(row[1]),
@@ -283,12 +300,19 @@ class _PlaylistStoreMixin:
         ).fetchone()
         if row is None:
             return None
+        try:
+            parsed_tracks = json.loads(row[4])
+            if not isinstance(parsed_tracks, list):
+                return None
+        except (TypeError, ValueError):
+            logger.warning("Skipping corrupt playlist_tracks_cache row dirid=%s.", dirid)
+            return None
         return CachedPlaylistTracks(
             dirid=int(row[0]),
             tid=int(row[1]),
             title=str(row[2]),
             declared_total=int(row[3]),
-            tracks=list(json.loads(row[4])),
+            tracks=list(parsed_tracks),
             updated_at=str(row[5]),
             cloud_update_time=int(row[6] or 0),
         )
@@ -298,18 +322,25 @@ class _PlaylistStoreMixin:
             "SELECT dirid, tid, title, declared_total, tracks_json, updated_at, cloud_update_time "
             "FROM playlist_tracks_cache"
         ).fetchall()
-        return {
-            int(row[0]): CachedPlaylistTracks(
+        out: dict[int, CachedPlaylistTracks] = {}
+        for row in rows:
+            try:
+                parsed_tracks = json.loads(row[4])
+                if not isinstance(parsed_tracks, list):
+                    continue
+            except (TypeError, ValueError):
+                logger.warning("Skipping corrupt playlist_tracks_cache row dirid=%s.", row[0])
+                continue
+            out[int(row[0])] = CachedPlaylistTracks(
                 dirid=int(row[0]),
                 tid=int(row[1]),
                 title=str(row[2]),
                 declared_total=int(row[3]),
-                tracks=list(json.loads(row[4])),
+                tracks=list(parsed_tracks),
                 updated_at=str(row[5]),
                 cloud_update_time=int(row[6] or 0),
             )
-            for row in rows
-        }
+        return out
 
     def update_playlist_catalog_entry(
         self,
