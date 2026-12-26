@@ -12,6 +12,7 @@ from typing import Any
 import numpy as np
 
 from ..config import SortMode
+from ..domain import detect_song_version
 from ..providers.base import SongMusicProfile, SongNativeFeatures
 from ..sorting import (
     SortResult,
@@ -62,7 +63,7 @@ def update_context_baseline(
     """Refresh baseline diff fields on an in-memory `LoadedPlaylistContext`."""
     anchor_ids = saved_state.song_ids if saved_state else None
     anchor_pairs = saved_state.song_pairs if saved_state else None
-    added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
+    added_cnt, removed_cnt, added_idx, ambiguous, _drifted = compute_track_baseline_diff(
         [(t.song_id, t.song_type) for t in ctx.tracks],
         anchor_ids,
         anchor_pairs,
@@ -72,7 +73,29 @@ def update_context_baseline(
     ctx.baseline_ambiguous = ambiguous
     ctx.added_since_baseline = added_cnt
     ctx.removed_since_baseline = removed_cnt
+    ctx.baseline_added_set = set(added_idx) if (anchor_ids is not None or anchor_pairs is not None) else None
     return ctx
+
+
+def _precompute_version_cache(
+    tracks: Sequence[TrackMeta],
+    natives: Sequence[SongNativeFeatures],
+    profiles: Sequence[SongMusicProfile],
+) -> list[tuple[str, str]]:
+    out: list[tuple[str, str]] = []
+    for track, native, prof in zip(tracks, natives, profiles, strict=True):
+        singers_list = list(track.singers) or list(native.singers) or ["未知歌手"]
+        out.append(
+            detect_song_version(
+                track.title,
+                subtitle=track.subtitle or native.subtitle,
+                album=track.album or native.album,
+                singers=singers_list,
+                is_original=track.ov if track.ov is not None else native.is_original,
+                ai_detected_version=prof.detected_version,
+            )
+        )
+    return out
 
 
 def build_loaded_playlist_context(
@@ -94,12 +117,13 @@ def build_loaded_playlist_context(
     """Assemble a `LoadedPlaylistContext` with baseline diff and fusion similarity matrix."""
     anchor_ids = saved_state.song_ids if saved_state else None
     anchor_pairs = saved_state.song_pairs if saved_state else None
-    added_cnt, removed_cnt, _added_idx, ambiguous, _drifted = compute_track_baseline_diff(
+    added_cnt, removed_cnt, added_idx, ambiguous, _drifted = compute_track_baseline_diff(
         [(t.song_id, t.song_type) for t in tracks],
         anchor_ids,
         anchor_pairs,
     )
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
+    version_cache = _precompute_version_cache(tracks, ordered_natives, ordered_profiles)
     return LoadedPlaylistContext(
         dirid=dirid,
         tid=tid,
@@ -119,6 +143,8 @@ def build_loaded_playlist_context(
         removed_since_baseline=removed_cnt,
         cached_at=cached_at,
         degraded_native_count=degraded_native_count,
+        baseline_added_set=set(added_idx) if (anchor_ids is not None or anchor_pairs is not None) else None,
+        version_cache=version_cache,
     )
 
 
@@ -151,7 +177,13 @@ def refresh_context_after_apply(
     ctx.baseline_ambiguous = False
     ctx.added_since_baseline = 0
     ctx.removed_since_baseline = 0
-    ctx.sort_cache.clear()
+    ctx.baseline_added_set = set()
+    if ctx.version_cache is not None and len(ctx.version_cache) == n:
+        ctx.version_cache = [ctx.version_cache[i] for i in idx]
+    else:
+        ctx.version_cache = _precompute_version_cache(ctx.tracks, ctx.natives, ctx.profiles)
+    with ctx._sort_lock:
+        ctx.sort_cache.clear()
     ctx.operation_id = ""
 
 
@@ -283,9 +315,13 @@ def compare_playlist_modes(
                 "loop_seam_before": res.loop_seam_before,
                 "loop_seam_after": res.loop_seam_after,
                 "after_energies": [round(ctx.profiles[i].energy, 2) for i in res.ordered_indices],
-                "head_title": ctx.tracks[res.ordered_indices[0]].title,
-                "mid_title": ctx.tracks[res.ordered_indices[len(ctx.tracks) // 2]].title,
-                "tail_title": ctx.tracks[res.ordered_indices[-1]].title,
+                "head_title": ctx.tracks[res.ordered_indices[0]].title if res.ordered_indices else "",
+                "mid_title": (
+                    ctx.tracks[res.ordered_indices[len(res.ordered_indices) // 2]].title
+                    if res.ordered_indices
+                    else ""
+                ),
+                "tail_title": ctx.tracks[res.ordered_indices[-1]].title if res.ordered_indices else "",
                 "block_count": len(set(res.block_labels)) if res.block_labels else None,
             }
         )

@@ -3,37 +3,51 @@
 from __future__ import annotations
 
 import json
+import logging
+import math
 import sqlite3
 from collections.abc import Sequence
 from pathlib import Path
 
-from ..domain import detect_song_version
+from ..domain import VERSION_LABELS, detect_song_version
 from ..providers.base import SongMusicProfile, SongNativeFeatures
-from .schema import utc_now_iso
+from .schema import (
+    build_native_search_fields,
+    pack_embedding_blob,
+    unpack_embedding_blob,
+    utc_now_iso,
+)
+
+logger = logging.getLogger(__name__)
 
 _SQLITE_IN_CHUNK = 500
 _STREAM_BATCH_SIZE = 128
 
 _SQL_TRIM_WS = "' ' || char(9) || char(10) || char(13) || char(12288)"
 _SQL_MISSING_VERSION_PRED = (
-    f"TRIM(COALESCE(json_extract(p.payload_json, '$.detected_version'), ''), {_SQL_TRIM_WS}) = '' "
+    f"(p.detected_version IS NULL OR p.detected_version = '') "
+    f"AND json_valid(p.payload_json) "
+    f"AND TRIM(COALESCE(json_extract(p.payload_json, '$.detected_version'), ''), {_SQL_TRIM_WS}) = '' "
     "AND COALESCE(json_extract(p.payload_json, '$.provider_tag'), '') NOT LIKE 'native_only%'"
 )
-_SQL_MISSING_EMBEDDING_PRED = "COALESCE(json_array_length(p.payload_json, '$.embedding'), 0) = 0"
+_SQL_MISSING_EMBEDDING_PRED = (
+    "p.embedding_dim <= 0 AND json_valid(p.payload_json) "
+    "AND COALESCE(json_array_length(p.payload_json, '$.embedding'), 0) = 0"
+)
 
 _SQL_NATIVE_LIGHT_COLS = """
-    song_id,
-    updated_at,
-    COALESCE(json_extract(payload_json, '$.title'), ''),
-    COALESCE(json_extract(payload_json, '$.subtitle'), ''),
-    COALESCE(json_extract(payload_json, '$.singers'), '[]'),
-    COALESCE(json_extract(payload_json, '$.album'), ''),
-    COALESCE(json_extract(payload_json, '$.cover_url'), ''),
-    json_extract(payload_json, '$.is_original'),
-    COALESCE(json_extract(payload_json, '$.bpm'), 0),
-    COALESCE(json_extract(payload_json, '$.genre'), ''),
-    COALESCE(json_extract(payload_json, '$.language'), ''),
-    COALESCE(json_extract(payload_json, '$.pub_time'), '')
+    n.song_id,
+    n.updated_at,
+    COALESCE(json_extract(n.payload_json, '$.title'), ''),
+    COALESCE(json_extract(n.payload_json, '$.subtitle'), ''),
+    COALESCE(json_extract(n.payload_json, '$.singers'), '[]'),
+    COALESCE(json_extract(n.payload_json, '$.album'), ''),
+    COALESCE(json_extract(n.payload_json, '$.cover_url'), ''),
+    json_extract(n.payload_json, '$.is_original'),
+    COALESCE(json_extract(n.payload_json, '$.bpm'), 0),
+    COALESCE(json_extract(n.payload_json, '$.genre'), ''),
+    COALESCE(json_extract(n.payload_json, '$.language'), ''),
+    COALESCE(json_extract(n.payload_json, '$.pub_time'), '')
 """
 
 _SQL_PROFILE_SUMMARY_COLS = """
@@ -52,8 +66,23 @@ _SQL_PROFILE_SUMMARY_COLS = """
         '$.acousticness',
         '$.vibe_summary'
     ),
-    COALESCE(json_array_length(payload_json, '$.embedding'), 0)
+    CASE
+        WHEN embedding_dim > 0 THEN embedding_dim
+        ELSE COALESCE(json_array_length(payload_json, '$.embedding'), 0)
+    END
 """
+
+_VERSION_LABEL_LOWER = tuple(lbl.lower() for lbl in VERSION_LABELS.values())
+
+
+def _safe_float(val: object, default: float = 5.0) -> float:
+    if val is None:
+        return default
+    try:
+        fv = float(val)
+        return fv if math.isfinite(fv) else default
+    except (TypeError, ValueError):
+        return default
 
 
 def _parse_singers_json(raw: object) -> list[str]:
@@ -67,6 +96,58 @@ def _parse_singers_json(raw: object) -> list[str]:
         except Exception:
             pass
     return []
+
+
+def _safe_parse_native(song_id: int, raw: object) -> SongNativeFeatures | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        return SongNativeFeatures.model_validate_json(raw)
+    except (ValueError, TypeError) as exc:
+        logger.warning("Skipping corrupt songs_native row song_id=%s: %s", song_id, type(exc).__name__)
+        return None
+
+
+def _safe_parse_profile(
+    song_id: int,
+    raw: object,
+    *,
+    embedding_blob: bytes | memoryview | None = None,
+) -> SongMusicProfile | None:
+    if not isinstance(raw, str):
+        return None
+    try:
+        prof = SongMusicProfile.model_validate_json(raw)
+    except (ValueError, TypeError) as exc:
+        logger.warning("Skipping corrupt songs_profile row song_id=%s: %s", song_id, type(exc).__name__)
+        return None
+    if embedding_blob is not None:
+        unpacked = unpack_embedding_blob(embedding_blob)
+        if unpacked:
+            return prof.model_copy(update={"embedding": unpacked})
+    return prof
+
+
+def _prepare_profile_row(
+    profile: SongMusicProfile,
+    provider_key: str,
+    now: str,
+) -> tuple[int, str, str, str, bytes | None, int, str, str, str]:
+    blob = pack_embedding_blob(profile.embedding) if profile.embedding else None
+    if blob is not None:
+        dim = len(profile.embedding)
+        compact = profile.model_copy(update={"embedding": []})
+        payload_json = compact.model_dump_json()
+    else:
+        dim = 0
+        compact = profile.model_copy(update={"embedding": []}) if profile.embedding else profile
+        payload_json = compact.model_dump_json()
+    det_ver = (profile.detected_version or "").strip()
+    ptag = profile.provider_tag or ""
+    search_text = " ".join(
+        [profile.primary_genre, profile.sub_genre, profile.vibe_summary, det_ver]
+    ).lower()
+    return (profile.song_id, provider_key, payload_json, now, blob, dim, det_ver, ptag, search_text)
 
 
 class _SongStoreMixin:
@@ -92,7 +173,10 @@ class _SongStoreMixin:
                 chunk,
             ).fetchall()
             for row in rows:
-                result[int(row[0])] = SongNativeFeatures.model_validate_json(row[1])
+                sid = int(row[0])
+                parsed = _safe_parse_native(sid, row[1])
+                if parsed is not None:
+                    result[sid] = parsed
         return result
 
     def native_versions(self, song_ids):
@@ -100,12 +184,15 @@ class _SongStoreMixin:
         versions = {}
         ids = list(set(song_ids))
         for i in range(0, len(ids), _SQLITE_IN_CHUNK):
-            batch = ids[i:i + _SQLITE_IN_CHUNK]
+            batch = ids[i : i + _SQLITE_IN_CHUNK]
             marks = ",".join("?" for _ in batch)
-            versions.update(self._conn.execute(
-                "SELECT song_id, COALESCE(generation,'legacy') FROM songs_native "
-                f"LEFT JOIN native_generation USING(song_id) WHERE song_id IN ({marks})", batch
-            ))
+            versions.update(
+                self._conn.execute(
+                    "SELECT song_id, COALESCE(generation,'legacy') FROM songs_native "
+                    f"LEFT JOIN native_generation USING(song_id) WHERE song_id IN ({marks})",
+                    batch,
+                )
+            )
         return versions
 
     def upsert_native(
@@ -120,16 +207,34 @@ class _SongStoreMixin:
         if not eligible:
             return 0
         now = utc_now_iso()
-        rows = [(f.song_id, f.model_dump_json(), now) for f in eligible]
+        rows = []
+        for f in eligible:
+            ver_code, search_text = build_native_search_fields(
+                f.song_id,
+                title=f.title,
+                subtitle=f.subtitle,
+                singers=list(f.singers),
+                album=f.album,
+                genre=f.genre,
+                is_original=f.is_original,
+            )
+            rows.append((f.song_id, f.model_dump_json(), now, int(f.song_type), ver_code, search_text))
         cursor = self._conn.executemany(
             """
-            INSERT INTO songs_native (song_id, payload_json, updated_at)
-            VALUES (?, ?, ?)
+            INSERT INTO songs_native (song_id, payload_json, updated_at, song_type, version_type, search_text)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(song_id) DO UPDATE SET
                 payload_json = excluded.payload_json,
-                updated_at = excluded.updated_at
-            WHERE COALESCE(json_extract(songs_native.payload_json, '$.song_type'), 0)
-                = COALESCE(json_extract(excluded.payload_json, '$.song_type'), 0)
+                updated_at = excluded.updated_at,
+                song_type = excluded.song_type,
+                version_type = excluded.version_type,
+                search_text = excluded.search_text
+            WHERE COALESCE(
+                songs_native.song_type,
+                CASE WHEN json_valid(songs_native.payload_json)
+                     THEN json_extract(songs_native.payload_json, '$.song_type') END,
+                0
+            ) = excluded.song_type
             """,
             rows,
         )
@@ -151,21 +256,29 @@ class _SongStoreMixin:
             chunk = unique_ids[start : start + _SQLITE_IN_CHUNK]
             placeholders = ",".join("?" for _ in chunk)
             rows = self._conn.execute(
-                f"SELECT song_id, payload_json FROM songs_profile "
+                f"SELECT song_id, payload_json, embedding_blob FROM songs_profile "
                 f"WHERE provider_key = ? AND song_id IN ({placeholders})",
                 [provider_key, *chunk],
             ).fetchall()
             for row in rows:
-                result[int(row[0])] = SongMusicProfile.model_validate_json(row[1])
+                sid = int(row[0])
+                parsed = _safe_parse_profile(sid, row[1], embedding_blob=row[2])
+                if parsed is not None:
+                    result[sid] = parsed
         return result
 
     def patch_missing_version(self, song_id: int, provider_key: str, version: str) -> bool:
         """Keep even unknown profile fields and vectors from the latest row."""
+        clean_ver = (version or "").strip()
         cursor = self._conn.execute(
-            "UPDATE songs_profile SET payload_json=json_set(payload_json, '$.detected_version', ?), updated_at=? "
+            "UPDATE songs_profile "
+            "SET payload_json=json_set(payload_json, '$.detected_version', ?), "
+            "    detected_version=?, updated_at=? "
             "WHERE song_id=? AND provider_key=? "
+            "AND json_valid(payload_json) "
+            "AND (detected_version IS NULL OR detected_version='') "
             "AND trim(COALESCE(json_extract(payload_json, '$.detected_version'), ''))=''",
-            (version, utc_now_iso(), song_id, provider_key),
+            (clean_ver, clean_ver, utc_now_iso(), song_id, provider_key),
         )
         self._commit()
         return cursor.rowcount == 1
@@ -178,14 +291,22 @@ class _SongStoreMixin:
         if not profiles:
             return
         now = utc_now_iso()
-        rows = [(p.song_id, provider_key, p.model_dump_json(), now) for p in profiles]
+        rows = [_prepare_profile_row(p, provider_key, now) for p in profiles]
         self._conn.executemany(
             """
-            INSERT INTO songs_profile (song_id, provider_key, payload_json, updated_at)
-            VALUES (?, ?, ?, ?)
+            INSERT INTO songs_profile (
+                song_id, provider_key, payload_json, updated_at,
+                embedding_blob, embedding_dim, detected_version, provider_tag, search_text
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(song_id, provider_key) DO UPDATE SET
                 payload_json = excluded.payload_json,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                embedding_blob = excluded.embedding_blob,
+                embedding_dim = excluded.embedding_dim,
+                detected_version = excluded.detected_version,
+                provider_tag = excluded.provider_tag,
+                search_text = excluded.search_text
             """,
             rows,
         )
@@ -227,8 +348,11 @@ class _SongStoreMixin:
         if local_view and not catalog:
             for d, detail in details.items():
                 if not self.tracks_stale(d) and len(detail.tracks) == detail.declared_total:
-                    legacy.update(t["song_id"] for t in detail.tracks
-                                  if "song_type" not in t and type(t.get("song_id")) is int)
+                    legacy.update(
+                        t["song_id"]
+                        for t in detail.tracks
+                        if "song_type" not in t and type(t.get("song_id")) is int
+                    )
         for d, tid in catalog.items():
             if self.tracks_stale(d):
                 continue
@@ -237,7 +361,11 @@ class _SongStoreMixin:
             if detail is not None:
                 if detail.tid != tid or len(detail.tracks) != detail.declared_total:
                     continue
-                pairs = [(t.get("song_id"), t.get("song_type")) for t in detail.tracks if isinstance(t, dict)]
+                pairs = [
+                    (t.get("song_id"), t.get("song_type"))
+                    for t in detail.tracks
+                    if isinstance(t, dict)
+                ]
             elif baseline and baseline.tid == tid and baseline.song_pairs:
                 pairs = baseline.song_pairs
             else:
@@ -246,9 +374,13 @@ class _SongStoreMixin:
                 if type(sid) is int and type(kind) is int:
                     types.setdefault(sid, set()).add(kind)
         return legacy | {
-            sid for sid, kind in self._conn.execute(
-                "SELECT song_id, json_extract(payload_json, '$.song_type') FROM songs_native"
-            ) if type(kind) is int and types.get(sid) == {kind}
+            sid
+            for sid, kind in self._conn.execute(
+                "SELECT song_id, COALESCE(song_type, "
+                "CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.song_type') END) "
+                "FROM songs_native"
+            )
+            if type(kind) is int and types.get(sid) == {kind}
         }
 
     def _fetch_profile_summaries(
@@ -266,12 +398,15 @@ class _SongStoreMixin:
             rows = self._conn.execute(
                 f"SELECT {_SQL_PROFILE_SUMMARY_COLS} "
                 f"FROM songs_profile "
-                f"WHERE song_id IN ({placeholders}) "
+                f"WHERE song_id IN ({placeholders}) AND json_valid(payload_json) "
                 f"ORDER BY updated_at DESC",
                 chunk,
             ).fetchall()
             for sid, pkey, pupdated, fields_json, emb_dim in rows:
-                fields = json.loads(fields_json) if isinstance(fields_json, str) else []
+                try:
+                    fields = json.loads(fields_json) if isinstance(fields_json, str) else []
+                except (ValueError, TypeError):
+                    fields = []
                 if not isinstance(fields, list) or len(fields) < 9:
                     fields = [None] * 9
                 grouped.setdefault(int(sid), []).append(
@@ -281,12 +416,12 @@ class _SongStoreMixin:
                         "sub_genre": str(fields[1] or ""),
                         "instrumentation": str(fields[2] or ""),
                         "detected_version": str(fields[3] or ""),
-                        "energy": float(5.0 if fields[4] is None else fields[4]),
-                        "valence": float(5.0 if fields[5] is None else fields[5]),
-                        "tempo_feel": float(5.0 if fields[6] is None else fields[6]),
-                        "acousticness": float(5.0 if fields[7] is None else fields[7]),
+                        "energy": _safe_float(fields[4], 5.0),
+                        "valence": _safe_float(fields[5], 5.0),
+                        "tempo_feel": _safe_float(fields[6], 5.0),
+                        "acousticness": _safe_float(fields[7], 5.0),
                         "vibe_summary": str(fields[8] or ""),
-                        "embedding_dim": int(emb_dim),
+                        "embedding_dim": int(emb_dim or 0),
                         "updated_at": str(pupdated),
                     }
                 )
@@ -402,7 +537,11 @@ class _SongStoreMixin:
         if not needle and not ver_need:
             if song_ids_filter is None:
                 total_matched = (
-                    int(self._conn.execute("SELECT COUNT(*) FROM songs_native").fetchone()[0])
+                    int(
+                        self._conn.execute(
+                            "SELECT COUNT(*) FROM songs_native WHERE json_valid(payload_json)"
+                        ).fetchone()[0]
+                    )
                     if count_total
                     else 0
                 )
@@ -410,8 +549,9 @@ class _SongStoreMixin:
                     return [], total_matched
                 native_rows = self._conn.execute(
                     f"SELECT {_SQL_NATIVE_LIGHT_COLS} "
-                    f"FROM songs_native "
-                    f"ORDER BY updated_at DESC "
+                    f"FROM songs_native AS n "
+                    f"WHERE json_valid(n.payload_json) "
+                    f"ORDER BY n.updated_at DESC "
                     f"LIMIT ? OFFSET ?",
                     (limit_n, offset_n),
                 ).fetchall()
@@ -421,7 +561,8 @@ class _SongStoreMixin:
                 total_matched = (
                     int(
                         self._conn.execute(
-                            f"SELECT COUNT(*) FROM songs_native WHERE song_id IN ({placeholders})",
+                            f"SELECT COUNT(*) FROM songs_native "
+                            f"WHERE song_id IN ({placeholders}) AND json_valid(payload_json)",
                             filter_ids,
                         ).fetchone()[0]
                     )
@@ -432,9 +573,9 @@ class _SongStoreMixin:
                     return [], total_matched
                 native_rows = self._conn.execute(
                     f"SELECT {_SQL_NATIVE_LIGHT_COLS} "
-                    f"FROM songs_native "
-                    f"WHERE song_id IN ({placeholders}) "
-                    f"ORDER BY updated_at DESC "
+                    f"FROM songs_native AS n "
+                    f"WHERE n.song_id IN ({placeholders}) AND json_valid(n.payload_json) "
+                    f"ORDER BY n.updated_at DESC "
                     f"LIMIT ? OFFSET ?",
                     [*filter_ids, limit_n, offset_n],
                 ).fetchall()
@@ -443,7 +584,8 @@ class _SongStoreMixin:
                 native_rows = []
                 matched_seen = 0
                 cur = self._conn.execute(
-                    f"SELECT {_SQL_NATIVE_LIGHT_COLS} FROM songs_native ORDER BY updated_at DESC"
+                    f"SELECT {_SQL_NATIVE_LIGHT_COLS} FROM songs_native AS n "
+                    f"WHERE json_valid(n.payload_json) ORDER BY n.updated_at DESC"
                 )
                 while True:
                     batch = cur.fetchmany(_STREAM_BATCH_SIZE)
@@ -474,24 +616,60 @@ class _SongStoreMixin:
                     items.append(item)
             return items, total_matched
 
-        # Filtered path (search and/or version_filter): stream lightweight scalar rows in bounded chunks
+        # Filtered path: push candidate pre-filtering into SQLite using indexed scalar columns
+        where_clauses: list[str] = ["json_valid(n.payload_json)"]
+        params: list[object] = []
         if in_pushdown:
             assert song_ids_filter is not None
             filter_ids = sorted(int(sid) for sid in song_ids_filter)
             placeholders = ",".join("?" for _ in filter_ids)
-            cur = self._conn.execute(
-                f"SELECT {_SQL_NATIVE_LIGHT_COLS} "
-                f"FROM songs_native "
-                f"WHERE song_id IN ({placeholders}) "
-                f"ORDER BY updated_at DESC",
-                filter_ids,
-            )
+            where_clauses.append(f"n.song_id IN ({placeholders})")
+            params.extend(filter_ids)
             post_filter_ids: set[int] | None = None
         else:
-            cur = self._conn.execute(
-                f"SELECT {_SQL_NATIVE_LIGHT_COLS} FROM songs_native ORDER BY updated_at DESC"
-            )
             post_filter_ids = song_ids_filter
+
+        if ver_need:
+            if ver_need == "live":
+                where_clauses.append(
+                    "(n.version_type IS NULL OR n.version_type LIKE 'live%' OR EXISTS ("
+                    "SELECT 1 FROM songs_profile p WHERE p.song_id = n.song_id "
+                    "AND (p.detected_version IS NULL OR p.detected_version LIKE 'live%')))"
+                )
+            else:
+                where_clauses.append(
+                    "(n.version_type IS NULL OR n.version_type = ? OR EXISTS ("
+                    "SELECT 1 FROM songs_profile p WHERE p.song_id = n.song_id "
+                    "AND (p.detected_version IS NULL OR p.detected_version = ?)))"
+                )
+                params.extend([ver_need, ver_need])
+
+        if needle:
+            like_pat = f"%{needle}%"
+            matches_ver_label = any(needle in lbl for lbl in _VERSION_LABEL_LOWER)
+            if matches_ver_label:
+                where_clauses.append(
+                    "(n.search_text IS NULL OR n.search_text LIKE ? OR EXISTS ("
+                    "SELECT 1 FROM songs_profile p WHERE p.song_id = n.song_id "
+                    "AND (p.search_text IS NULL OR p.search_text LIKE ? OR p.detected_version IS NULL OR p.detected_version != '')))"
+                )
+                params.extend([like_pat, like_pat])
+            else:
+                where_clauses.append(
+                    "(n.search_text IS NULL OR n.search_text LIKE ? OR EXISTS ("
+                    "SELECT 1 FROM songs_profile p WHERE p.song_id = n.song_id "
+                    "AND (p.search_text IS NULL OR p.search_text LIKE ?)))"
+                )
+                params.extend([like_pat, like_pat])
+
+        where_sql = " AND ".join(where_clauses)
+        cur = self._conn.execute(
+            f"SELECT {_SQL_NATIVE_LIGHT_COLS} "
+            f"FROM songs_native AS n "
+            f"WHERE {where_sql} "
+            f"ORDER BY n.updated_at DESC",
+            params,
+        )
 
         items = []
         matched_seen = 0
@@ -562,7 +740,7 @@ class _SongStoreMixin:
     # --- Incremental backfill queries ---
 
     def backfill_rows(self, provider_key, scope_ids=None):
-        """Snapshot of eligible inputs. Never deserialize vectors for the library view."""
+        """Snapshot of eligible inputs using v7 partial index (zero embedding deserialization)."""
         if not provider_key or provider_key.startswith("native_only"):
             return []
         rows = self._conn.execute(
@@ -570,73 +748,62 @@ class _SongStoreMixin:
                        ({_SQL_MISSING_VERSION_PRED}), ({_SQL_MISSING_EMBEDDING_PRED})
                 FROM songs_profile p JOIN songs_native n USING(song_id)
                 LEFT JOIN native_generation g USING(song_id)
-                WHERE p.provider_key=? ORDER BY p.song_id""", (provider_key,)
+                WHERE p.provider_key=?
+                  AND (p.embedding_dim <= 0 OR p.detected_version IS NULL OR p.detected_version = '')
+                ORDER BY p.song_id""",
+            (provider_key,),
         )
-        return [row for row in rows if (scope_ids is None or row[0] in scope_ids) and (row[3] or row[4])]
+        return [
+            row
+            for row in rows
+            if (scope_ids is None or row[0] in scope_ids) and (row[3] or row[4])
+        ]
 
     def list_natives_missing_version(self, provider_key: str) -> list[SongNativeFeatures]:
         """Return native features for songs whose cached AI profile under `provider_key` lacks `detected_version`."""
         if provider_key.startswith("native_only"):
             return []
-        try:
-            rows = self._conn.execute(
-                f"""
-                SELECT p.song_id, p.payload_json, n.payload_json
-                FROM songs_profile AS p
-                INNER JOIN songs_native AS n ON n.song_id = p.song_id
-                WHERE p.provider_key = ? AND {_SQL_MISSING_VERSION_PRED}
-                ORDER BY p.updated_at ASC
-                """,
-                (provider_key,),
-            ).fetchall()
-        except sqlite3.OperationalError:
-            rows = self._conn.execute(
-                """
-                SELECT p.song_id, p.payload_json, n.payload_json
-                FROM songs_profile AS p
-                INNER JOIN songs_native AS n ON n.song_id = p.song_id
-                WHERE p.provider_key = ?
-                ORDER BY p.updated_at ASC
-                """,
-                (provider_key,),
-            ).fetchall()
+        rows = self._conn.execute(
+            f"""
+            SELECT p.song_id, p.payload_json, p.embedding_blob, n.payload_json
+            FROM songs_profile AS p
+            INNER JOIN songs_native AS n ON n.song_id = p.song_id
+            WHERE p.provider_key = ?
+              AND (p.detected_version IS NULL OR p.detected_version = '')
+              AND {_SQL_MISSING_VERSION_PRED}
+            ORDER BY p.updated_at ASC
+            """,
+            (provider_key,),
+        ).fetchall()
         missing: list[SongNativeFeatures] = []
-        for _sid, pjson, njson in rows:
-            prof = SongMusicProfile.model_validate_json(pjson)
-            if prof.needs_version_backfill:
-                missing.append(SongNativeFeatures.model_validate_json(njson))
+        for sid, pjson, eblob, njson in rows:
+            prof = _safe_parse_profile(int(sid), pjson, embedding_blob=eblob)
+            if prof is not None and prof.needs_version_backfill:
+                nat = _safe_parse_native(int(sid), njson)
+                if nat is not None:
+                    missing.append(nat)
         return missing
 
     def count_profiles_missing_version(self, provider_key: str | None = None) -> int:
         """Count cached AI profiles missing `detected_version` (all AI providers if `provider_key` is None)."""
         if provider_key is not None and provider_key.startswith("native_only"):
             return 0
-        try:
-            if provider_key is not None:
-                row = self._conn.execute(
-                    f"SELECT COUNT(*) FROM songs_profile AS p "
-                    f"WHERE p.provider_key = ? AND {_SQL_MISSING_VERSION_PRED}",
-                    (provider_key,),
-                ).fetchone()
-            else:
-                row = self._conn.execute(
-                    f"SELECT COUNT(*) FROM songs_profile AS p "
-                    f"WHERE p.provider_key NOT LIKE 'native_only%' AND {_SQL_MISSING_VERSION_PRED}"
-                ).fetchone()
-            return int(row[0])
-        except sqlite3.OperationalError:
-            if provider_key is not None:
-                rows = self._conn.execute(
-                    "SELECT payload_json FROM songs_profile WHERE provider_key = ?",
-                    (provider_key,),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT payload_json FROM songs_profile WHERE provider_key NOT LIKE 'native_only%'"
-                ).fetchall()
-            return sum(
-                1 for (pjson,) in rows if SongMusicProfile.model_validate_json(pjson).needs_version_backfill
-            )
+        if provider_key is not None:
+            row = self._conn.execute(
+                f"SELECT COUNT(*) FROM songs_profile AS p "
+                f"WHERE p.provider_key = ? "
+                f"AND (p.detected_version IS NULL OR p.detected_version = '') "
+                f"AND {_SQL_MISSING_VERSION_PRED}",
+                (provider_key,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                f"SELECT COUNT(*) FROM songs_profile AS p "
+                f"WHERE p.provider_key NOT LIKE 'native_only%' "
+                f"AND (p.detected_version IS NULL OR p.detected_version = '') "
+                f"AND {_SQL_MISSING_VERSION_PRED}"
+            ).fetchone()
+        return int(row[0])
 
     def list_profiles_missing_embedding(
         self, provider_key: str
@@ -644,33 +811,23 @@ class _SongStoreMixin:
         """Return `(profile, native, updated_at)` for cached AI profiles lacking semantic embeddings."""
         if provider_key.startswith("native_only"):
             return []
-        try:
-            rows = self._conn.execute(
-                f"""
-                SELECT p.payload_json, n.payload_json, p.updated_at
-                FROM songs_profile AS p
-                LEFT JOIN songs_native AS n ON n.song_id = p.song_id
-                WHERE p.provider_key = ? AND {_SQL_MISSING_EMBEDDING_PRED}
-                ORDER BY p.updated_at ASC
-                """,
-                (provider_key,),
-            ).fetchall()
-        except sqlite3.OperationalError:
-            rows = self._conn.execute(
-                """
-                SELECT p.payload_json, n.payload_json, p.updated_at
-                FROM songs_profile AS p
-                LEFT JOIN songs_native AS n ON n.song_id = p.song_id
-                WHERE p.provider_key = ?
-                ORDER BY p.updated_at ASC
-                """,
-                (provider_key,),
-            ).fetchall()
+        rows = self._conn.execute(
+            f"""
+            SELECT p.song_id, p.payload_json, p.embedding_blob, n.payload_json, p.updated_at
+            FROM songs_profile AS p
+            LEFT JOIN songs_native AS n ON n.song_id = p.song_id
+            WHERE p.provider_key = ?
+              AND p.embedding_dim <= 0
+              AND {_SQL_MISSING_EMBEDDING_PRED}
+            ORDER BY p.updated_at ASC
+            """,
+            (provider_key,),
+        ).fetchall()
         missing: list[tuple[SongMusicProfile, SongNativeFeatures | None, str]] = []
-        for pjson, njson, updated_at in rows:
-            prof = SongMusicProfile.model_validate_json(pjson)
-            if not prof.embedding:
-                native = SongNativeFeatures.model_validate_json(njson) if njson else None
+        for sid, pjson, eblob, njson, updated_at in rows:
+            prof = _safe_parse_profile(int(sid), pjson, embedding_blob=eblob)
+            if prof is not None and not prof.embedding:
+                native = _safe_parse_native(int(sid), njson) if njson else None
                 missing.append((prof, native, str(updated_at)))
         return missing
 
@@ -690,9 +847,12 @@ class _SongStoreMixin:
         """
         if not embedding:
             return False
+        blob = pack_embedding_blob(list(embedding))
+        if blob is None:
+            return False
         row = self._conn.execute(
             """
-            SELECT payload_json
+            SELECT payload_json, embedding_blob, embedding_dim
             FROM songs_profile
             WHERE song_id = ? AND provider_key = ? AND updated_at = ?
             """,
@@ -700,13 +860,15 @@ class _SongStoreMixin:
         ).fetchone()
         if row is None:
             return False
-        current_prof = SongMusicProfile.model_validate_json(row[0])
-        if current_prof.embedding:
+        if row[1] is not None or int(row[2]) > 0:
+            return False
+        current_prof = _safe_parse_profile(int(song_id), row[0])
+        if current_prof is None or current_prof.embedding:
             return False
 
         patched = current_prof.model_copy(
             update={
-                "embedding": list(embedding),
+                "embedding": [],
                 "embedding_model": embedding_model,
             }
         )
@@ -716,10 +878,18 @@ class _SongStoreMixin:
         cur = self._conn.execute(
             """
             UPDATE songs_profile
-            SET payload_json = ?, updated_at = ?
+            SET payload_json = ?, embedding_blob = ?, embedding_dim = ?, updated_at = ?
             WHERE song_id = ? AND provider_key = ? AND updated_at = ?
             """,
-            (patched.model_dump_json(), now, int(song_id), provider_key, expected_updated_at),
+            (
+                patched.model_dump_json(),
+                blob,
+                len(embedding),
+                now,
+                int(song_id),
+                provider_key,
+                expected_updated_at,
+            ),
         )
         self._commit()
         return cur.rowcount == 1
@@ -728,59 +898,43 @@ class _SongStoreMixin:
         """Count cached AI profiles missing semantic embedding vectors."""
         if provider_key is not None and provider_key.startswith("native_only"):
             return 0
-        try:
-            if provider_key is not None:
-                row = self._conn.execute(
-                    f"SELECT COUNT(*) FROM songs_profile AS p "
-                    f"WHERE p.provider_key = ? AND {_SQL_MISSING_EMBEDDING_PRED}",
-                    (provider_key,),
-                ).fetchone()
-            else:
-                row = self._conn.execute(
-                    f"SELECT COUNT(*) FROM songs_profile AS p "
-                    f"WHERE p.provider_key NOT LIKE 'native_only%' AND {_SQL_MISSING_EMBEDDING_PRED}"
-                ).fetchone()
-            return int(row[0])
-        except sqlite3.OperationalError:
-            if provider_key is not None:
-                rows = self._conn.execute(
-                    "SELECT payload_json FROM songs_profile WHERE provider_key = ?",
-                    (provider_key,),
-                ).fetchall()
-            else:
-                rows = self._conn.execute(
-                    "SELECT payload_json FROM songs_profile WHERE provider_key NOT LIKE 'native_only%'"
-                ).fetchall()
-            return sum(
-                1 for (pjson,) in rows if not SongMusicProfile.model_validate_json(pjson).embedding
-            )
+        if provider_key is not None:
+            row = self._conn.execute(
+                f"SELECT COUNT(*) FROM songs_profile AS p "
+                f"WHERE p.provider_key = ? AND p.embedding_dim <= 0 AND {_SQL_MISSING_EMBEDDING_PRED}",
+                (provider_key,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                f"SELECT COUNT(*) FROM songs_profile AS p "
+                f"WHERE p.provider_key NOT LIKE 'native_only%' AND p.embedding_dim <= 0 "
+                f"AND {_SQL_MISSING_EMBEDDING_PRED}"
+            ).fetchone()
+        return int(row[0])
 
     def count_missing_profile_fields(self, provider_key: str | None = None) -> tuple[int, int]:
-        """Count `(missing_version, missing_embedding)` in a single SQLite pass."""
+        """Count `(missing_version, missing_embedding)` in a single partial-index SQLite pass."""
         if provider_key is not None and provider_key.startswith("native_only"):
             return 0, 0
-        try:
-            sql_select = (
-                f"SELECT "
-                f"COALESCE(SUM(CASE WHEN {_SQL_MISSING_VERSION_PRED} THEN 1 ELSE 0 END), 0), "
-                f"COALESCE(SUM(CASE WHEN {_SQL_MISSING_EMBEDDING_PRED} THEN 1 ELSE 0 END), 0) "
-                f"FROM songs_profile AS p "
-            )
-            if provider_key is not None:
-                row = self._conn.execute(
-                    f"{sql_select} WHERE p.provider_key = ?",
-                    (provider_key,),
-                ).fetchone()
-            else:
-                row = self._conn.execute(
-                    f"{sql_select} WHERE p.provider_key NOT LIKE 'native_only%'"
-                ).fetchone()
-            return int(row[0]), int(row[1])
-        except sqlite3.OperationalError:
-            return (
-                self.count_profiles_missing_version(provider_key),
-                self.count_profiles_missing_embedding(provider_key),
-            )
+        sql_select = (
+            f"SELECT "
+            f"COALESCE(SUM(CASE WHEN {_SQL_MISSING_VERSION_PRED} THEN 1 ELSE 0 END), 0), "
+            f"COALESCE(SUM(CASE WHEN {_SQL_MISSING_EMBEDDING_PRED} THEN 1 ELSE 0 END), 0) "
+            f"FROM songs_profile AS p "
+        )
+        partial_guard = (
+            "(p.embedding_dim <= 0 OR p.detected_version IS NULL OR p.detected_version = '')"
+        )
+        if provider_key is not None:
+            row = self._conn.execute(
+                f"{sql_select} WHERE p.provider_key = ? AND {partial_guard}",
+                (provider_key,),
+            ).fetchone()
+        else:
+            row = self._conn.execute(
+                f"{sql_select} WHERE p.provider_key NOT LIKE 'native_only%' AND {partial_guard}"
+            ).fetchone()
+        return int(row[0]), int(row[1])
 
     def delete_song_cache(self, song_id: int) -> bool:
         """Delete both native signals and AI profiles for one song so it can be re-analyzed."""

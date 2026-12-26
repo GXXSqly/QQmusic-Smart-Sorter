@@ -165,6 +165,8 @@ class OpenAICompatibleProvider(FeatureProvider):
                 base_delay=self._retry_base_delay,
                 op_name=f"openai.chat.completions.fallback({self._model})",
             )
+        if not getattr(resp, "choices", None):
+            return ""
         return (resp.choices[0].message.content or "").strip()
 
     @staticmethod

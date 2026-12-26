@@ -28,7 +28,7 @@ def build_auth_router(state: StudioState) -> APIRouter:
     @router.get("/api/status")
     async def get_status() -> dict[str, Any]:
         cfg = state.settings
-        auth_info = state.get_auth_summary()
+        auth_info = state.get_auth_summary(force_reload=True)
         with SongCacheDB(state.db_path) as db:
             cache_stats = db.stats()
 

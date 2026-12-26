@@ -4,37 +4,54 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import contextmanager
-from typing import Annotated, Literal
+from importlib import import_module
+from typing import Annotated, Any, Literal
 
 import typer
 from rich.console import Console
 from rich.table import Table
 
 from . import __version__
-from .auth import (
-    KeyringCredentialStore,
-    load_or_refresh_credential,
-    parse_login_type,
-    qr_login_interactive,
-    summarize_credential,
-)
 from .config import AIProviderMode, SortMode, get_settings
-from .phase0 import cleanup_last_phase0_playlist, run_phase0_verification
-from .providers import format_safe_upstream_error
-from .qqmusic import PlaylistSafetyError
-from .services import account_service
-from .storage import SongCacheDB
-from .workflow import (
-    check_ai_workflow,
-    compare_playlist_workflow,
-    diff_playlists_workflow,
-    list_playlists_workflow,
-    list_snapshots_workflow,
-    proof_playlist_workflow,
-    recover_workflow,
-    sort_playlist_workflow,
-    undo_snapshot_workflow,
-)
+
+_LAZY_EXPORTS: dict[str, tuple[str, str]] = {
+    "KeyringCredentialStore": (".auth", "KeyringCredentialStore"),
+    "load_or_refresh_credential": (".auth", "load_or_refresh_credential"),
+    "parse_login_type": (".auth", "parse_login_type"),
+    "qr_login_interactive": (".auth", "qr_login_interactive"),
+    "summarize_credential": (".auth", "summarize_credential"),
+    "cleanup_last_phase0_playlist": (".phase0", "cleanup_last_phase0_playlist"),
+    "run_phase0_verification": (".phase0", "run_phase0_verification"),
+    "format_safe_upstream_error": (".providers", "format_safe_upstream_error"),
+    "PlaylistSafetyError": (".domain", "PlaylistSafetyError"),
+    "account_service": (".services", "account_service"),
+    "SongCacheDB": (".storage", "SongCacheDB"),
+    "check_ai_workflow": (".workflow", "check_ai_workflow"),
+    "compare_playlist_workflow": (".workflow", "compare_playlist_workflow"),
+    "diff_playlists_workflow": (".workflow", "diff_playlists_workflow"),
+    "list_playlists_workflow": (".workflow", "list_playlists_workflow"),
+    "list_snapshots_workflow": (".workflow", "list_snapshots_workflow"),
+    "proof_playlist_workflow": (".workflow", "proof_playlist_workflow"),
+    "recover_workflow": (".workflow", "recover_workflow"),
+    "sort_playlist_workflow": (".workflow", "sort_playlist_workflow"),
+    "undo_snapshot_workflow": (".workflow", "undo_snapshot_workflow"),
+}
+
+
+def __getattr__(name: str) -> Any:
+    spec = _LAZY_EXPORTS.get(name)
+    if spec is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    mod_name, attr_name = spec
+    value = getattr(import_module(mod_name, __package__), attr_name)
+    globals()[name] = value
+    return value
+
+
+def _lazy(name: str) -> Any:
+    val = globals().get(name)
+    return val if val is not None else __getattr__(name)
+
 
 app = typer.Typer(
     name="qmss",
@@ -44,9 +61,9 @@ app = typer.Typer(
 console = Console()
 
 
-def _build_store() -> KeyringCredentialStore:
+def _build_store():
     settings = get_settings()
-    return KeyringCredentialStore(
+    return _lazy("KeyringCredentialStore")(
         service_name=settings.keyring_service_name,
         account_name=settings.keyring_account_name,
     )
@@ -88,12 +105,13 @@ def login(
 ) -> None:
     """Log in to QQ Music via QR code and save the credential securely in OS keyring."""
     with _auth_error_boundary("登录失败"):
+        acct_svc = _lazy("account_service")
         store = _build_store()
         db_path = get_settings().data_dir / "songs_profile.db"
-        before = account_service.snapshot(db_path, store)
-        qr_type = parse_login_type(method)
+        before = acct_svc.snapshot(db_path, store)
+        qr_type = _lazy("parse_login_type")(method)
         cred = asyncio.run(
-            qr_login_interactive(
+            _lazy("qr_login_interactive")(
                 qr_type,
                 store=None,
                 open_viewer=not no_open,
@@ -102,10 +120,10 @@ def login(
             )
         )
         # Keyring write + generation bump + account switch share one short account mutex.
-        account_service.save_new_login(db_path, store, cred, before)
+        acct_svc.save_new_login(db_path, store, cred, before)
         backend = store.backend_description()
         console.print(f"登录凭证已加密保存至本机系统钥匙串（{backend}），未写入任何明文文件。")
-        summary = summarize_credential(cred)
+        summary = _lazy("summarize_credential")(cred)
     console.print(
         f"[bold green]登录成功！[/bold green] musicid={summary.musicid} "
         f"| 登录方式={summary.login_type_label} | 凭证存储={backend}"
@@ -115,15 +133,18 @@ def login(
 @contextmanager
 def _auth_error_boundary(action: str):
     """One error boundary for auth commands: only reviewed fixed messages reach the terminal."""
+    acct_svc = _lazy("account_service")
     try:
         yield
     except typer.Exit:
         raise
-    except account_service.LoginChangedError as exc:
+    except acct_svc.LoginChangedError as exc:
         console.print(str(exc), markup=False)
         raise typer.Exit(code=1) from None
     except Exception as exc:
-        console.print(f"[bold red]{action}：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]{action}：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from None
 
 
@@ -134,10 +155,10 @@ def whoami() -> None:
         settings = get_settings()
         store = _build_store()
         cred, _ = asyncio.run(
-            account_service.validate_and_commit(
+            _lazy("account_service").validate_and_commit(
                 settings.data_dir / "songs_profile.db",
                 store,
-                lambda: load_or_refresh_credential(
+                lambda: _lazy("load_or_refresh_credential")(
                     store,
                     device_path=settings.device_cache_path,
                     on_status=console.print,
@@ -150,7 +171,7 @@ def whoami() -> None:
             console.print("[yellow]当前未登录或本机凭证已失效，请运行 `qmss login` 重新扫码登录。[/yellow]")
             raise typer.Exit(code=1)
         backend = store.backend_description()
-        summary = summarize_credential(cred)
+        summary = _lazy("summarize_credential")(cred)
     table = Table(title="当前本机加密登录态（脱敏视图）", show_header=False)
     table.add_column("Field", style="cyan")
     table.add_column("Value")
@@ -167,7 +188,7 @@ def logout() -> None:
     """Delete saved QQ Music credential from the local OS keyring."""
     with _auth_error_boundary("退出登录失败"):
         store = _build_store()
-        removed = account_service.logout(get_settings().data_dir / "songs_profile.db", store)
+        removed = _lazy("account_service").logout(get_settings().data_dir / "songs_profile.db", store)
         backend = store.backend_description()
     if removed:
         console.print(f"[green]已从本机钥匙串（{backend}）清除登录凭证。[/green]")
@@ -189,9 +210,11 @@ def check_ai(
     """Run a 1-song sanitized connectivity test against the configured AI/Native feature provider."""
     settings = get_settings()
     try:
-        asyncio.run(check_ai_workflow(settings, override_provider=provider, console=console))
+        asyncio.run(_lazy("check_ai_workflow")(settings, override_provider=provider, console=console))
     except Exception as exc:
-        console.print(f"[bold red]AI Provider 校验失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]AI Provider 校验失败：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from exc
 
 
@@ -200,9 +223,11 @@ def playlists() -> None:
     """List your created QQ Music playlists (read-only) and local cache status."""
     settings = get_settings()
     try:
-        asyncio.run(list_playlists_workflow(settings, console=console))
+        asyncio.run(_lazy("list_playlists_workflow")(settings, console=console))
     except Exception as exc:
-        console.print(f"[bold red]获取歌单列表失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]获取歌单列表失败：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from exc
 
 
@@ -286,9 +311,10 @@ def sort(
 ) -> None:
     """Analyze and smart-sort a QQ Music playlist (safe dry-run by default; pass --apply to sync)."""
     settings = get_settings()
+    safety_err = _lazy("PlaylistSafetyError")
     try:
         asyncio.run(
-            sort_playlist_workflow(
+            _lazy("sort_playlist_workflow")(
                 settings,
                 playlist_selector=playlist,
                 mode=mode,
@@ -306,11 +332,13 @@ def sort(
                 console=console,
             )
         )
-    except PlaylistSafetyError as exc:
+    except safety_err as exc:
         console.print(str(exc), markup=False)
         raise typer.Exit(1) from None
     except Exception as exc:
-        console.print(f"[bold red]歌单排序失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]歌单排序失败：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from exc
 
 
@@ -343,7 +371,7 @@ def compare(
     settings = get_settings()
     try:
         asyncio.run(
-            compare_playlist_workflow(
+            _lazy("compare_playlist_workflow")(
                 settings,
                 playlist_selector=playlist,
                 override_provider=provider,
@@ -354,7 +382,9 @@ def compare(
             )
         )
     except Exception as exc:
-        console.print(f"[bold red]模式对比失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]模式对比失败：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from exc
 
 
@@ -409,7 +439,7 @@ def proof(
     settings = get_settings()
     try:
         asyncio.run(
-            proof_playlist_workflow(
+            _lazy("proof_playlist_workflow")(
                 settings,
                 playlist_selector=playlist,
                 mode=mode,
@@ -422,7 +452,9 @@ def proof(
             )
         )
     except Exception as exc:
-        console.print(f"[bold red]排序实证对比失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]排序实证对比失败：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from exc
 
 
@@ -438,9 +470,11 @@ def diff(
     """Patrol tracked playlists against QQ Music cloud and report additions/deletions."""
     settings = get_settings()
     try:
-        asyncio.run(diff_playlists_workflow(settings, show_all=all_playlists, console=console))
+        asyncio.run(_lazy("diff_playlists_workflow")(settings, show_all=all_playlists, console=console))
     except Exception as exc:
-        console.print(f"[bold red]歌单变更巡检失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]歌单变更巡检失败：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from exc
 
 
@@ -477,6 +511,7 @@ def cache(
     from .services import refresh_missing_embeddings, refresh_missing_version_profiles
     from .services.privacy import shared_lyric_gate, sync_lyric_privacy
 
+    song_cache_db = _lazy("SongCacheDB")
     settings = get_settings()
     db_path = settings.data_dir / "songs_profile.db"
 
@@ -501,7 +536,7 @@ def cache(
                     if task_id is not None:
                         progress.update(task_id, completed=current, description=message)
 
-                with SongCacheDB(db_path) as db:
+                with song_cache_db(db_path) as db:
                     outcome = asyncio.run(
                         refresh_missing_version_profiles(
                             settings,
@@ -565,7 +600,7 @@ def cache(
                     if task_id is not None:
                         progress.update(task_id, completed=current, description=message)
 
-                with SongCacheDB(db_path) as db:
+                with song_cache_db(db_path) as db:
                     emb_outcome = asyncio.run(
                         refresh_missing_embeddings(
                             settings,
@@ -596,7 +631,7 @@ def cache(
             console.print(f"[bold red]{safe_msg}[/bold red]")
             raise typer.Exit(code=1) from exc
 
-    with SongCacheDB(db_path) as db:
+    with song_cache_db(db_path) as db:
         items = db.list_cached_songs(search=search, version_filter=version, limit=limit)
         stats = db.stats()
         size_kb = db.db_size_bytes() / 1024.0
@@ -667,7 +702,7 @@ def snapshots(
     """List saved pre-sort playlist snapshots available for `qmss undo`."""
     with _auth_error_boundary("读取快照失败"):
         settings = get_settings()
-        list_snapshots_workflow(settings, dirid=dirid, limit=limit, console=console)
+        _lazy("list_snapshots_workflow")(settings, dirid=dirid, limit=limit, console=console)
 
 
 @app.command()
@@ -690,9 +725,10 @@ def recover(
     ),
 ) -> None:
     """Check an interrupted sync or restore without sending a reorder."""
+    safety_err = _lazy("PlaylistSafetyError")
     try:
         ok = asyncio.run(
-            recover_workflow(
+            _lazy("recover_workflow")(
                 get_settings(),
                 dirid,
                 console,
@@ -701,11 +737,11 @@ def recover(
                 conflict_token=token,
             )
         )
-    except PlaylistSafetyError as exc:
+    except safety_err as exc:
         console.print(str(exc), markup=False)
         raise typer.Exit(1) from None
     except Exception as exc:
-        console.print(format_safe_upstream_error(exc, action="核验失败"))
+        console.print(_lazy("format_safe_upstream_error")(exc, action="核验失败"))
         raise typer.Exit(1) from None
     if not ok:
         raise typer.Exit(1)
@@ -731,9 +767,10 @@ def undo(
 ) -> None:
     """Restore a playlist to its pre-sort order from a saved JSON snapshot."""
     settings = get_settings()
+    safety_err = _lazy("PlaylistSafetyError")
     try:
         ok = asyncio.run(
-            undo_snapshot_workflow(
+            _lazy("undo_snapshot_workflow")(
                 settings,
                 snapshot_id=snapshot_id,
                 apply=apply,
@@ -745,12 +782,14 @@ def undo(
         raise typer.Exit(code=0 if ok else 1)
     except typer.Exit:
         raise
-    except PlaylistSafetyError as exc:
+    except safety_err as exc:
         # Only our own reviewed safety messages are shown verbatim; everything else is summarized.
         console.print(str(exc), markup=False)
         raise typer.Exit(1) from None
     except Exception as exc:
-        console.print(f"[bold red]回滚失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]回滚失败：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from None
 
 
@@ -880,11 +919,11 @@ def verify_phase0(
     settings = get_settings()
     try:
         if cleanup:
-            ok = asyncio.run(cleanup_last_phase0_playlist(settings, console=console))
+            ok = asyncio.run(_lazy("cleanup_last_phase0_playlist")(settings, console=console))
             raise typer.Exit(code=0 if ok else 1)
 
         ok = asyncio.run(
-            run_phase0_verification(
+            _lazy("run_phase0_verification")(
                 settings,
                 song_count=count,
                 login_method=method,
@@ -897,5 +936,7 @@ def verify_phase0(
     except typer.Exit:
         raise
     except Exception as exc:
-        console.print(f"[bold red]Phase 0 验真异常中止：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
+        console.print(
+            f"[bold red]Phase 0 验真异常中止：[/bold red]{_lazy('format_safe_upstream_error')(exc, action='请求失败')}"
+        )
         raise typer.Exit(code=1) from exc

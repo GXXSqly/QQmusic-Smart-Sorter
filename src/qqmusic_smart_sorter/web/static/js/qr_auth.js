@@ -101,7 +101,7 @@ export async function cancelActiveQrSession({ bumpSeq = true } = {}) {
     _qrStartAbort.abort();
     _qrStartAbort = null;
   }
-  clearInterval(state.qrPollTimer);
+  clearTimeout(state.qrPollTimer);
   state.qrPollTimer = null;
   const sid = state.qrSessionId;
   state.qrSessionId = null;
@@ -174,8 +174,8 @@ export async function startQrLogin(method = 'wx') {
     frame.innerHTML = `<img src="${data.qr_data_url}" alt="QQ 音乐扫码登录二维码" />`;
     setQrStatusUI('scan', data.message || '请使用手机扫描二维码', { showRefresh: false });
 
-    clearInterval(state.qrPollTimer);
-    state.qrPollTimer = setInterval(() => pollQrStatus(data.session_id, reqSeq), 1200);
+    clearTimeout(state.qrPollTimer);
+    state.qrPollTimer = setTimeout(() => pollQrStatus(data.session_id, reqSeq), 1200);
   } catch (err) {
     if (err.name === 'AbortError' || reqSeq !== _qrRequestSeq) {
       return;
@@ -197,15 +197,17 @@ async function pollQrStatus(sessionId, reqSeq) {
 
     if (data.status === 'scan') {
       setQrStatusUI('scan', data.message, { showRefresh: false });
+      state.qrPollTimer = setTimeout(() => pollQrStatus(sessionId, reqSeq), 1200);
       return;
     }
     if (data.status === 'confirm') {
       setQrStatusUI('confirm', data.message, { showRefresh: false });
+      state.qrPollTimer = setTimeout(() => pollQrStatus(sessionId, reqSeq), 1200);
       return;
     }
 
     // Terminal state: stop polling
-    clearInterval(state.qrPollTimer);
+    clearTimeout(state.qrPollTimer);
     state.qrPollTimer = null;
     state.qrSessionId = null;
 
@@ -236,7 +238,7 @@ async function pollQrStatus(sessionId, reqSeq) {
       { showRefresh: true },
     );
   } catch (err) {
-    clearInterval(state.qrPollTimer);
+    clearTimeout(state.qrPollTimer);
     state.qrPollTimer = null;
     state.qrSessionId = null;
     setQrStatusUI('error', err.message, { showRefresh: true });

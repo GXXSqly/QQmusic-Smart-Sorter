@@ -8,12 +8,26 @@ Concrete adapters:
 
 from __future__ import annotations
 
+import math
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 
 from pydantic import BaseModel, Field
 
 CURRENT_PROFILE_SCHEMA_VERSION = 2
+
+
+def _sanitize_embedding(vec: Sequence[float] | None) -> list[float]:
+    """Return a clean list of finite floats, or [] if the vector contains NaN/Inf."""
+    if not vec:
+        return []
+    out: list[float] = []
+    for val in vec:
+        fval = float(val)
+        if not math.isfinite(fval):
+            return []
+        out.append(fval)
+    return out
 
 
 class SongNativeFeatures(BaseModel):
@@ -142,12 +156,13 @@ class FeatureProvider(ABC):
 
         enriched: list[SongMusicProfile] = []
         for profile, vec in zip(profiles, vectors, strict=True):
+            clean_vec = _sanitize_embedding(vec)
             enriched.append(
                 profile.model_copy(
                     update={
                         "provider_tag": profile.provider_tag or self.cache_key,
-                        "embedding": list(vec),
-                        "embedding_model": self.embedding_model_name if vec else "",
+                        "embedding": clean_vec,
+                        "embedding_model": self.embedding_model_name if clean_vec else "",
                     }
                 )
             )

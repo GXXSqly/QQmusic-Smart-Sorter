@@ -374,15 +374,19 @@ export async function confirmDismissRecover() {
 }
 
 let undoRequestSeq = 0;
+let snapshotsListSeq = 0;
 
 export async function openSnapshotsModal() {
   pendingUndoPreview = null;
   undoRequestSeq += 1; // drop any in-flight preview from a previous open
-  document.getElementById('snapshotsModal').style.display = 'flex';
+  const listSeq = ++snapshotsListSeq;
+  const modal = document.getElementById('snapshotsModal');
+  modal.style.display = 'flex';
   const body = document.getElementById('snapshotsBody');
   body.innerHTML = '<div style="padding:14px;color:var(--muted);">正在读取本地快照...</div>';
   try {
     const data = await api('/api/snapshots');
+    if (listSeq !== snapshotsListSeq || modal.style.display === 'none') return;
     const snaps = data.snapshots || [];
     const damagedBanner = data.damaged_count
       ? `<div class="inline-error-box" style="margin-bottom:12px;">⚠ 检测到 ${data.damaged_count} 份历史快照文件损坏或版本不兼容，已自动跳过，其余可读快照如下。</div>`
@@ -420,6 +424,7 @@ export async function openSnapshotsModal() {
         </table>
       </div>`;
   } catch (err) {
+    if (listSeq !== snapshotsListSeq || modal.style.display === 'none') return;
     body.innerHTML = `
       <div class="inline-error-box">读取历史快照失败：${escapeHtml(err.message)}</div>
       <button class="btn sm soft-emerald" type="button" onclick="openSnapshotsModal()">重试读取</button>`;

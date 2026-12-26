@@ -180,7 +180,7 @@ export async function loadCacheLibrary(options = {}) {
     const embBanner = document.getElementById('cacheEmbBanner');
     const missingEmbCnt = Number(data.missing_embedding_count || 0);
     if (embBanner) {
-      if (missingEmbCnt > 0 && !state.demoMode && data.default_provider_key && !data.default_provider_key.startsWith('native_only')) {
+      if (missingEmbCnt > 0 && !(state.status && state.status.demo_mode) && data.default_provider_key && !data.default_provider_key.startsWith('native_only')) {
         embBanner.style.display = 'flex';
         document.getElementById('cacheEmbText').innerHTML =
           `检测到 <strong>${missingEmbCnt} 首</strong> 缓存曲目缺少真实语义向量（Embedding，排序时仅回退至词频匹配）。点右侧一键极速补全（<strong>仅补向量、不重跑大模型打标</strong>，耗时数秒且费用极低）。`;
@@ -255,9 +255,13 @@ export async function backfillMissingVersions() {
   if (progressPct) progressPct.textContent = '0%';
   if (barFill) barFill.style.width = '4%';
 
-  const pollTimer = setInterval(async () => {
+  let pollStopped = false;
+  let pollTimer = null;
+  const pollLoop = async () => {
+    if (pollStopped) return;
     try {
       const p = await api('/api/cache/refresh_versions/progress');
+      if (pollStopped) return;
       const pct = Math.max(4, Number(p.percent || 0));
       if (progressText && p.message) progressText.textContent = p.message;
       if (progressPct) {
@@ -266,8 +270,11 @@ export async function backfillMissingVersions() {
       if (barFill) barFill.style.width = `${pct}%`;
     } catch (_) {
       // Ignore transient poll errors while main request runs
+    } finally {
+      if (!pollStopped) pollTimer = setTimeout(pollLoop, 450);
     }
-  }, 450);
+  };
+  pollTimer = setTimeout(pollLoop, 450);
 
   try {
     const res = await api('/api/cache/refresh_versions', {
@@ -290,7 +297,8 @@ export async function backfillMissingVersions() {
       await loadCacheLibrary();
     }
   } finally {
-    clearInterval(pollTimer);
+    pollStopped = true;
+    clearTimeout(pollTimer);
     btn.disabled = false;
     btn.textContent = oldLabel;
     if (progressWrap) progressWrap.style.display = 'none';
@@ -315,9 +323,13 @@ export async function backfillMissingEmbeddings() {
   if (progressPct) progressPct.textContent = '0%';
   if (barFill) barFill.style.width = '4%';
 
-  const pollTimer = setInterval(async () => {
+  let pollStopped = false;
+  let pollTimer = null;
+  const pollLoop = async () => {
+    if (pollStopped) return;
     try {
       const p = await api('/api/cache/refresh_versions/progress');
+      if (pollStopped) return;
       const pct = Math.max(4, Number(p.percent || 0));
       if (progressText && p.message) progressText.textContent = p.message;
       if (progressPct) {
@@ -326,8 +338,11 @@ export async function backfillMissingEmbeddings() {
       if (barFill) barFill.style.width = `${pct}%`;
     } catch (_) {
       // Ignore transient poll errors while main request runs
+    } finally {
+      if (!pollStopped) pollTimer = setTimeout(pollLoop, 400);
     }
-  }, 400);
+  };
+  pollTimer = setTimeout(pollLoop, 400);
 
   try {
     const res = await api('/api/cache/refresh_embeddings', {
@@ -356,7 +371,8 @@ export async function backfillMissingEmbeddings() {
       await loadCacheLibrary();
     }
   } finally {
-    clearInterval(pollTimer);
+    pollStopped = true;
+    clearTimeout(pollTimer);
     btn.disabled = false;
     btn.textContent = oldLabel;
     if (progressWrap) progressWrap.style.display = 'none';

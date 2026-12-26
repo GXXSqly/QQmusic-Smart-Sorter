@@ -9,6 +9,7 @@ and never re-activates an old account.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,6 +19,8 @@ from qqmusic_api import Credential
 from ..auth import KeyringCredentialStore
 from ..domain import PlaylistSafetyError
 from ..storage import SongCacheDB
+
+logger = logging.getLogger(__name__)
 
 LOGIN_CHANGED = "登录状态在校验期间发生变化（可能已切换或退出账号），请重新运行命令。"
 
@@ -41,8 +44,15 @@ class AccountSnapshot:
 
 def snapshot(db_path: Path, store: KeyringCredentialStore) -> AccountSnapshot:
     """Read generation and keyring together inside the account mutex."""
-    with SongCacheDB(db_path) as db, db.atomic():
-        return AccountSnapshot(db.session(), store.load())
+    with SongCacheDB(db_path) as db, db.read_atomic():
+        try:
+            cred = store.load()
+        except PlaylistSafetyError:
+            raise
+        except Exception as exc:
+            logger.warning("OS keyring read failed in account snapshot: %s", type(exc).__name__)
+            cred = None
+        return AccountSnapshot(db.session(), cred)
 
 
 def commit_validated(

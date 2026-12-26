@@ -136,7 +136,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
         cfg = state.settings
         normalized_scope = "account" if scope.strip().lower() == "account" else "all"
         cred, session = state.sync_account()  # keyring read + activation in one account mutex
-        auth_info = state.get_auth_summary()
+        auth_info = state.get_auth_summary(force_reload=False)
 
         default_provider_key: str | None = None
         if state.demo_mode:
@@ -147,27 +147,61 @@ def build_cache_router(state: StudioState) -> APIRouter:
             except Exception:
                 default_provider_key = None
 
-        with SongCacheDB(db_path) as db, db.atomic(session):
-            account_song_ids = db.get_active_account_song_ids(local_view=True) if state.demo_mode or cred else set()
-            authorized = db.get_active_account_song_ids() if normalized_scope == "account" and (state.demo_mode or cred) else set()
-            song_filter = account_song_ids if normalized_scope == "account" else None
-            songs, total_matched = db.list_cached_songs_page(
-                search=q,
-                version_filter=version,
-                limit=limit,
-                offset=offset,
-                song_ids_filter=song_filter,
-            )
-            stats = db.stats()
-            size_bytes = db.db_size_bytes()
-            resolved_db_path = (
-                "隔离演示沙盒临时 SQLite（退出自动清理，不触碰真实数据）"
-                if state.demo_mode
-                else str(db.db_path.resolve())
-            )
-            rows, version_token, policy = _snapshot(db, session, default_provider_key, normalized_scope, authorized)
-            missing_ver_count = sum(r[3] for r in rows)
-            missing_emb_count = sum(r[4] for r in rows)
+        def _query_db():
+            with SongCacheDB(db_path) as db, db.read_atomic(session):
+                account_song_ids = (
+                    db.get_active_account_song_ids(local_view=True)
+                    if state.demo_mode or cred
+                    else set()
+                )
+                authorized = (
+                    db.get_active_account_song_ids()
+                    if normalized_scope == "account" and (state.demo_mode or cred)
+                    else set()
+                )
+                song_filter = account_song_ids if normalized_scope == "account" else None
+                songs, total_matched = db.list_cached_songs_page(
+                    search=q,
+                    version_filter=version,
+                    limit=limit,
+                    offset=offset,
+                    song_ids_filter=song_filter,
+                )
+                stats = db.stats()
+                size_bytes = db.db_size_bytes()
+                resolved_db_path = (
+                    "隔离演示沙盒临时 SQLite（退出自动清理，不触碰真实数据）"
+                    if state.demo_mode
+                    else str(db.db_path.resolve())
+                )
+                rows, version_token, policy = _snapshot(
+                    db, session, default_provider_key, normalized_scope, authorized
+                )
+                return (
+                    account_song_ids,
+                    songs,
+                    total_matched,
+                    stats,
+                    size_bytes,
+                    resolved_db_path,
+                    rows,
+                    version_token,
+                    policy,
+                )
+
+        (
+            account_song_ids,
+            songs,
+            total_matched,
+            stats,
+            size_bytes,
+            resolved_db_path,
+            rows,
+            version_token,
+            policy,
+        ) = await asyncio.to_thread(_query_db)
+        missing_ver_count = sum(r[3] for r in rows)
+        missing_emb_count = sum(r[4] for r in rows)
         return {
             "task_version": version_token,
             "include_lyric": cfg.include_lyric and policy[0] is not False,

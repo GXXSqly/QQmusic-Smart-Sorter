@@ -124,7 +124,7 @@ class WebQRAuthManager:
             mime = getattr(qr, "mimetype", None) or "image/png"
             b64 = base64.b64encode(qr.data).decode("ascii")
             qr_data_url = f"data:{mime};base64,{b64}"
-        except Exception:
+        except BaseException:
             try:
                 await client.__aexit__(None, None, None)
             except Exception:

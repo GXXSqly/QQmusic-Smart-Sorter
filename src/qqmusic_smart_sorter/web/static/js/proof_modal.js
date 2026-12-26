@@ -67,14 +67,20 @@ function renderNeighborRow(dirLabel, nb) {
     </div>`;
 }
 
+let _proofSeq = 0;
+let _compareSeq = 0;
+
 export async function openProofModal() {
   if (state.currentDirid === null || !state.preview) return;
+  const dirid = state.currentDirid;
+  const seq = ++_proofSeq;
   const p = state.preview;
-  document.getElementById('proofModal').style.display = 'flex';
+  const modal = document.getElementById('proofModal');
+  modal.style.display = 'flex';
   const body = document.getElementById('proofBody');
   body.innerHTML = '<div style="color:var(--muted);padding:16px;">正在基于独立外部客观指标生成排序实证对比...</div>';
   try {
-    const r = await api(`/api/playlists/${state.currentDirid}/proof`, {
+    const r = await api(`/api/playlists/${dirid}/proof`, {
       method: 'POST',
       body: JSON.stringify({
         mode: p.mode,
@@ -85,6 +91,7 @@ export async function openProofModal() {
         loop_closure: Boolean(p.loop_closure),
       }),
     });
+    if (seq !== _proofSeq || state.currentDirid !== dirid || modal.style.display === 'none') return;
 
     const m = r.metrics || {};
     const metricCards = [];
@@ -433,6 +440,7 @@ export async function openProofModal() {
 
       ${dupSectionHtml}`;
   } catch (err) {
+    if (seq !== _proofSeq || modal.style.display === 'none') return;
     body.innerHTML = `
       <div class="inline-error-box" style="margin-bottom:10px;">生成实证对比失败：${escapeHtml(err.message)}</div>
       <button class="btn sm soft-emerald" type="button" onclick="openProofModal()">重新生成对比</button>`;
@@ -441,16 +449,19 @@ export async function openProofModal() {
 
 export async function openCompareModal(overrideLoopClosure = null) {
   if (state.currentDirid === null) return;
+  const dirid = state.currentDirid;
+  const seq = ++_compareSeq;
   const p = state.preview;
   const useLoop = overrideLoopClosure !== null
     ? Boolean(overrideLoopClosure)
     : Boolean(p ? p.loop_closure : state.loopClosure);
 
-  document.getElementById('compareModal').style.display = 'flex';
+  const modal = document.getElementById('compareModal');
+  modal.style.display = 'flex';
   const body = document.getElementById('compareBody');
   body.innerHTML = '<div style="color:var(--muted);padding:14px;">正在按统一口径计算 6 种全单方案...</div>';
   try {
-    const data = await api(`/api/playlists/${state.currentDirid}/compare`, {
+    const data = await api(`/api/playlists/${dirid}/compare`, {
       method: 'POST',
       body: JSON.stringify({
         locked_positions: state.lockedPositions,
@@ -458,6 +469,7 @@ export async function openCompareModal(overrideLoopClosure = null) {
         loop_closure: useLoop,
       }),
     });
+    if (seq !== _compareSeq || state.currentDirid !== dirid || modal.style.display === 'none') return;
     const rows = data.comparisons || [];
     const baseScore = rows.length ? rows[0].score_before.toFixed(3) : '—';
     const actualEngine = p ? (p.is_native_engine ? '无 Key 原生模式（规则估计）' : p.provider_key) : '';
@@ -503,6 +515,7 @@ export async function openCompareModal(overrideLoopClosure = null) {
         </tbody>
       </table>`;
   } catch (err) {
+    if (seq !== _compareSeq || modal.style.display === 'none') return;
     body.innerHTML = `
       <div class="inline-error-box" style="margin-bottom:10px;">比较 6 种全单方案失败：${escapeHtml(err.message)}</div>
       <button class="btn sm soft-emerald" type="button" onclick="openCompareModal(${useLoop})">重新计算</button>`;

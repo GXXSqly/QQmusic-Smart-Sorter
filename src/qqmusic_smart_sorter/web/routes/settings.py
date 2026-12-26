@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, HTTPException
@@ -26,13 +27,17 @@ def build_settings_router(state: StudioState) -> APIRouter:
 
     @router.get("/api/settings")
     async def get_settings_view() -> dict[str, Any]:
-        if not state.demo_mode and env_fingerprint(state.env_path) != state.env_fingerprint:
-            with env_file_lock(state.env_path):
-                _reload_from_file()
-        with SongCacheDB(state.db_path) as db:
-            stats = db.stats()
-            size_kb = round(db.db_size_bytes() / 1024.0, 1)
-            resolved_db_path = str(db.db_path.resolve())
+        def _load():
+            if not state.demo_mode and env_fingerprint(state.env_path) != state.env_fingerprint:
+                with env_file_lock(state.env_path):
+                    _reload_from_file()
+            with SongCacheDB(state.db_path) as db:
+                stats = db.stats()
+                size_kb = round(db.db_size_bytes() / 1024.0, 1)
+                resolved_db_path = str(db.db_path.resolve())
+            return stats, size_kb, resolved_db_path
+
+        stats, size_kb, resolved_db_path = await asyncio.to_thread(_load)
         view = build_settings_view(state.settings, env_path=state.env_path)
         if state.demo_mode:
             view["env_path"] = "演示沙盒隔离配置（不读写本机 .env）"
@@ -83,13 +88,19 @@ def build_settings_router(state: StudioState) -> APIRouter:
             )
             if not state.demo_mode:
                 # Locked read-check-write: refuses if `.env` changed since this process read it.
-                saved_fingerprint = update_env_file(
-                    state.env_path, env_updates, expected_fingerprint=state.env_fingerprint,
+                saved_fingerprint = await asyncio.to_thread(
+                    update_env_file,
+                    state.env_path,
+                    env_updates,
+                    expected_fingerprint=state.env_fingerprint,
                     privacy_db=state.db_path,
                 )
         except ConfigConflictError as exc:
-            with env_file_lock(state.env_path):
-                _reload_from_file()
+            def _reload_locked():
+                with env_file_lock(state.env_path):
+                    _reload_from_file()
+
+            await asyncio.to_thread(_reload_locked)
             raise HTTPException(status_code=409, detail=str(exc)) from None
         except ValueError as exc:
             raise HTTPException(status_code=400, detail="请检查配置值、接口地址和模型设置。") from exc
@@ -101,19 +112,24 @@ def build_settings_router(state: StudioState) -> APIRouter:
             set_lyric_privacy(state.db_path, new_settings.include_lyric)
         if not state.demo_mode:
             # Re-read through the same source rules as a fresh CLI or web instance.
-            with env_file_lock(state.env_path):
-                if env_fingerprint(state.env_path) != saved_fingerprint:
-                    _reload_from_file()
-                    raise HTTPException(409, "配置已再次变化，请重新打开设置。")
-                fresh = Settings(_env_file=state.env_path)
-                saved = {
-                    name: getattr(fresh, name) for name, field in Settings.model_fields.items()
-                    if field.alias in env_updates
-                }
-                new_settings = new_settings.model_copy(update=saved)
-                new_settings._environment_fields = fresh._environment_fields
-                new_settings._env_snapshot = fresh._env_snapshot
-                state.env_fingerprint = saved_fingerprint
+            def _verify_and_read():
+                with env_file_lock(state.env_path):
+                    if env_fingerprint(state.env_path) != saved_fingerprint:
+                        _reload_from_file()
+                        return None
+                    return Settings(_env_file=state.env_path)
+
+            fresh = await asyncio.to_thread(_verify_and_read)
+            if fresh is None:
+                raise HTTPException(409, "配置已再次变化，请重新打开设置。")
+            saved = {
+                name: getattr(fresh, name) for name, field in Settings.model_fields.items()
+                if field.alias in env_updates
+            }
+            new_settings = new_settings.model_copy(update=saved)
+            new_settings._environment_fields = fresh._environment_fields
+            new_settings._env_snapshot = fresh._env_snapshot
+            state.env_fingerprint = saved_fingerprint
         state.apply_updated_settings(new_settings)
         view = build_settings_view(state.settings, env_path=state.env_path)
         view["config_version"] = state.env_fingerprint

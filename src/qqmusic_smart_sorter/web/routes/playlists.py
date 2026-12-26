@@ -47,7 +47,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     def engine_view(session, policy=None):
         cfg = state.settings
         if policy is None:
-            with SongCacheDB(db_path) as db, db.atomic(session):
+            with SongCacheDB(db_path) as db, db.read_atomic(session):
                 policy = db.lyric_privacy()
         return {
             "version": state.page_version(session, 0, 0, ("engine", cfg.model_dump_json(), policy)),
@@ -94,7 +94,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             return _catalog_payload(cached_catalog, tracked_map, cache_stats, from_cache=True, session=session)
 
         if not force_cloud:
-            with SongCacheDB(db_path) as db, db.atomic(session):
+            with SongCacheDB(db_path) as db, db.read_atomic(session):
                 cached_catalog = db.load_playlist_catalog()
                 if cached_catalog:
                     tracked_map = db.list_playlist_states()
@@ -199,7 +199,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         unowned = not state.demo_mode and not session[0]
         if unowned and (req.force_cloud or req.refresh_native or req.refresh_ai):
             raise HTTPException(401, "归属不明的歌单仅允许查看本地缓存。")
-        with SongCacheDB(db_path) as db, db.atomic(session):
+        with SongCacheDB(db_path) as db, db.read_atomic(session):
             policy = db.lyric_privacy()
             _, privacy_version = policy
             if not state.demo_mode and not unowned and (req.provider or req.engine_version is not None):
@@ -246,7 +246,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         if state.demo_mode or (not req.force_cloud and not req.refresh_native and not req.refresh_ai):
             existing_ctx = state.loaded.get(dirid)
             if existing_ctx is not None and existing_ctx.provider_key == provider_key:
-                with SongCacheDB(db_path) as db, db.atomic(session):
+                with SongCacheDB(db_path) as db, db.read_atomic(session):
                     db.check_playlist(dirid, existing_ctx.tid)
                     if not state.demo_mode and not unowned and existing_ctx.tid != entry.tid:
                         raise HTTPException(409, "目录已变化，请重新选择歌单。")
@@ -264,10 +264,14 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     existing_ctx = None
             if existing_ctx is not None and existing_ctx.provider_key == provider_key:
                 update_context_baseline(existing_ctx, saved_state)
-                res = get_or_compute_sort(
-                    existing_ctx, mode=default_sort_mode_for_context(existing_ctx)
+                res = await asyncio.to_thread(
+                    get_or_compute_sort,
+                    existing_ctx,
+                    mode=default_sort_mode_for_context(existing_ctx),
                 )
-                return confirmable_preview(state, session, existing_ctx, res, load_source="memory")
+                return await asyncio.to_thread(
+                    confirmable_preview, state, session, existing_ctx, res, load_source="memory"
+                )
 
         # Fast Path 2: Persistent SQLite track + native (+ AI) cache (<35 ms across F5 & restarts!)
         if state.demo_mode or (not req.force_cloud and not req.refresh_native):
@@ -381,10 +385,11 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         raise HTTPException(409, "歌单已经更新，请重新加载。")
                     db.check_session(session)
                     ordered_profiles = [profile_map[sid] for sid in song_ids]
-                    with db.atomic(session):
+                    with db.read_atomic(session):
                         db.check_revision(dirid, revision)
                         saved_state = db.get_playlist_state(dirid)
-                    ctx = build_loaded_playlist_context(
+                    ctx = await asyncio.to_thread(
+                        build_loaded_playlist_context,
                         dirid=cached_pl.dirid,
                         tid=cached_pl.tid,
                         title=cached_pl.title,
@@ -401,8 +406,12 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     ctx.native_versions = versions
                     state.loaded[dirid] = ctx
 
-                    res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
-                    return confirmable_preview(state, session, ctx, res, load_source="sqlite")
+                    res = await asyncio.to_thread(
+                        get_or_compute_sort, ctx, mode=default_sort_mode_for_context(ctx)
+                    )
+                    return await asyncio.to_thread(
+                        confirmable_preview, state, session, ctx, res, load_source="sqlite"
+                    )
 
         if state.demo_mode:
             raise HTTPException(status_code=404, detail=f"演示沙盒中不存在 dirid={dirid} 的示例歌单。")
@@ -528,7 +537,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
             prog.stage = "computing"
             prog.message = "正在计算融合相似度矩阵..."
-            ctx = build_loaded_playlist_context(
+            ctx = await asyncio.to_thread(
+                build_loaded_playlist_context,
                 dirid=resolved_pl.dirid,
                 tid=resolved_pl.tid,
                 title=resolved_pl.title,
@@ -548,8 +558,12 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             prog.stage = "done"
             prog.message = "加载完成"
 
-            res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
-            return confirmable_preview(state, session, ctx, res, load_source="cloud")
+            res = await asyncio.to_thread(
+                get_or_compute_sort, ctx, mode=default_sort_mode_for_context(ctx)
+            )
+            return await asyncio.to_thread(
+                confirmable_preview, state, session, ctx, res, load_source="cloud"
+            )
         except asyncio.CancelledError:
             if state.progress.get(dirid) is prog:
                 prog.stage = "error"
