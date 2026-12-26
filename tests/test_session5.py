@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from qqmusic_api import Credential, CredentialExpiredError
 
+from qqmusic_smart_sorter import __version__
 from qqmusic_smart_sorter.config import AIProviderMode, Settings, SortMode
 from qqmusic_smart_sorter.launcher import (
     build_app_window_command,
@@ -638,6 +639,7 @@ def test_launcher_fast_probe_and_macos_bundle_builder(tmp_path: Path) -> None:
     assert (built / "Contents" / "Info.plist").is_file()
     plist = plistlib.loads((built / "Contents" / "Info.plist").read_bytes())
     assert plist["CFBundleExecutable"] == "launch"
+    assert plist["CFBundleShortVersionString"] == plist["CFBundleVersion"] == __version__
     assert plist["LSUIElement"] is True
 
     launcher_bytes = (built / "Contents" / "MacOS" / "launch").read_bytes()

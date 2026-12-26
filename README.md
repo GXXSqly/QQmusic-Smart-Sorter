@@ -14,7 +14,7 @@ AI 只做音乐理解与画像，确定性数学算法完成全局曲序编排 �
 [![Platform: Windows & macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-b54522.svg)](#quick-start)
 [![Local-First](https://img.shields.io/badge/Local--First-127.0.0.1%20Only-52635c.svg)](#why-qr-is-safe)
 
-**简体中文** | [English](README_EN.md)
+**简体中文** | [English](README_EN.md) · [v0.2.0 更新说明](docs/releases/v0.2.0.md)
 
 [⬇️ 免装一键包下载](#quick-start) · [🎬 18 秒演示](#demo-preview) · [🔐 扫码为什么安全](#why-qr-is-safe) · [🧪 纯国语爆剧实证](#algorithm-proof) · [📸 全流程画廊](#ui-gallery) · [🎮 零账号试玩](#offline-demo)
 

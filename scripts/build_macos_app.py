@@ -20,6 +20,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 APP_DISPLAY_NAME = "QQ 音乐智能理歌台"
@@ -76,6 +77,8 @@ def _build_icns_from_png(png_path: Path, icns_out: Path) -> bool:
 
 def build_macos_app_bundle(project_root: Path, output_app: Path) -> Path:
     """Create a lightweight zero-Terminal `.app` bundle wrapping `scripts/launch_studio.py`."""
+    with (project_root / "pyproject.toml").open("rb") as manifest:
+        version = tomllib.load(manifest)["project"]["version"]
     contents = output_app / "Contents"
     macos_dir = contents / "MacOS"
     resources_dir = contents / "Resources"
@@ -99,8 +102,8 @@ def build_macos_app_bundle(project_root: Path, output_app: Path) -> Path:
         "CFBundleInfoDictionaryVersion": "6.0",
         "CFBundleName": APP_DISPLAY_NAME,
         "CFBundlePackageType": "APPL",
-        "CFBundleShortVersionString": "0.1.0",
-        "CFBundleVersion": "1",
+        "CFBundleShortVersionString": version,
+        "CFBundleVersion": version,
         "LSMinimumSystemVersion": "12.0",
         "NSHighResolutionCapable": True,
         "LSUIElement": True,

@@ -14,7 +14,7 @@ AI handles only music understanding & tagging; deterministic mathematical algori
 [![Platform: Windows & macOS](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-b54522.svg)](#quick-start)
 [![Local-First](https://img.shields.io/badge/Local--First-127.0.0.1%20Only-52635c.svg)](#why-qr-is-safe)
 
-[简体中文](README.md) | **English**
+[简体中文](README.md) | **English** · [What's new in v0.2.0](docs/releases/v0.2.0.md#english)
 
 [⬇️ Standalone Download](#quick-start) · [🎬 18s Demo](#demo-preview) · [🔐 Why QR Login Is Safe](#why-qr-is-safe) · [🧪 Real-Data Proof](#algorithm-proof) · [📸 UI Gallery](#ui-gallery) · [🎮 Offline Sandbox](#offline-demo)
 

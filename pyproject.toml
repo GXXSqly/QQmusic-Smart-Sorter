@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "qqmusic-smart-sorter"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI-assisted & rule-based smart playlist sorter for QQ Music with safe in-place cloud sync."
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
