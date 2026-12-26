@@ -514,7 +514,9 @@ def cache(
                             ),
                         )
                     )
-            if outcome.updated_count == 0:
+            if not outcome.ok:
+                console.print(f"[bold yellow]{outcome.message}[/bold yellow]")
+            elif outcome.updated_count == 0:
                 console.print(f"[green]{outcome.message}[/green]")
             else:
                 console.print(f"[bold green]✅ {outcome.message}[/bold green]")

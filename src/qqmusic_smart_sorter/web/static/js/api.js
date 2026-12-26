@@ -60,6 +60,26 @@ export function closeModal(id) {
   if (el) el.style.display = 'none';
 }
 
+// Only an explicit selection under the current directory may override the default.
+export function installEngine(engine, reset = false) {
+  const changed = Boolean(state.engine && state.engine.version !== engine.version);
+  if (!state.engine || reset || changed) {
+    state.providerChoice = null;
+    document.getElementById('providerSelect').value = engine.default_provider;
+  }
+  state.engine = engine;
+  Object.assign(state.status, {
+    default_provider: engine.default_provider,
+    provider_chip: engine.provider_chip,
+    include_lyric: engine.include_lyric,
+  });
+  return changed;
+}
+
+export function chooseProvider(provider) {
+  if (state.engine) state.providerChoice = { provider, version: state.engine.version };
+}
+
 // Chain only requests sharing this tab's analysis. A queued edit can use the
 // preceding edit's operation ID, never one from a different load or tab.
 let edits = null;
@@ -70,7 +90,11 @@ export async function api(url, opts = {}) {
     if (match[2] === 'load') {
       edits = null;
       const catalog_version = state.playlists.find(item => item.dirid === id)?.catalog_version;
-      opts = { ...opts, body: JSON.stringify({ ...JSON.parse(opts.body), catalog_version }) };
+      const body = { ...JSON.parse(opts.body), catalog_version, engine_version: state.engine?.version };
+      delete body.provider;
+      if (state.providerChoice && state.providerChoice.version === body.engine_version)
+        body.provider = state.providerChoice.provider;
+      opts = { ...opts, body: JSON.stringify(body) };
     } else {
       const p = state.preview;
       if (!p || p.dirid !== id) throw new Error('请重新选择歌单。');

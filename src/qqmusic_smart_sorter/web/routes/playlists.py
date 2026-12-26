@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -26,6 +27,7 @@ from ...services import (
     build_loaded_playlist_context,
     default_sort_mode_for_context,
     enrich_playlist_tracks,
+    format_provider_chip_text,
     get_or_compute_sort,
     patrol_demo_playlists_diff,
     patrol_playlists_diff,
@@ -42,6 +44,19 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     router = APIRouter(tags=["playlists"])
     db_path = state.db_path
 
+    def engine_view(session, policy=None):
+        cfg = state.settings
+        if policy is None:
+            with SongCacheDB(db_path) as db, db.atomic(session):
+                policy = db.lyric_privacy()
+        return {
+            "version": state.page_version(session, 0, 0, ("engine", cfg.model_dump_json(), policy)),
+            "default_provider": cfg.ai_provider.value,
+            "provider_chip": format_provider_chip_text(cfg),
+            "include_lyric": cfg.include_lyric and policy[0] is not False,
+            "service": cfg.openai_base_url if not state.demo_mode else "",
+        }
+
     def _catalog_payload(
         catalog: list[PlaylistCatalogItem],
         tracked_map: dict[int, Any],
@@ -49,6 +64,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         *,
         from_cache: bool,
         session=(0, 0),
+        policy=None,
     ) -> dict[str, Any]:
         state.catalog_by_dirid = {pl.dirid: pl for pl in catalog}
         for dirid, ctx in list(state.loaded.items()):
@@ -59,6 +75,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         for item in items:
             item["catalog_version"] = state.page_version(session, item["dirid"], item["tid"])
         return {
+            "engine": engine_view(session, policy),
             "playlists": items,
             "cache_stats": cache_stats,
             "from_cache": from_cache,
@@ -68,6 +85,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
     @router.get("/api/playlists")
     async def list_playlists(force_cloud: bool = Query(default=False)) -> dict[str, Any]:
         session = state.begin_session()
+        state.check_config()
         if state.demo_mode:
             with SongCacheDB(db_path) as db:
                 cached_catalog = db.load_playlist_catalog()
@@ -82,7 +100,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     tracked_map = db.list_playlist_states()
                     cache_stats = db.stats()
                     return _catalog_payload(
-                        cached_catalog, tracked_map, cache_stats, from_cache=True, session=session
+                        cached_catalog, tracked_map, cache_stats, from_cache=True, session=session, policy=db.lyric_privacy()
                     )
 
         with SongCacheDB(db_path) as db:
@@ -103,6 +121,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
     @router.post("/api/diff")
     async def patrol_diff(req: DiffPatrolRequest | None = None) -> dict[str, Any]:
+        state.check_config()
         active_dirid = req.active_dirid if req is not None else None
         if state.demo_mode:
             with SongCacheDB(db_path) as db:
@@ -115,6 +134,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 item["catalog_version"] = state.page_version((0, 0), item["dirid"], item["tid"])
             return {
                 "diffs": [d.to_dict() for d in diffs],
+                "engine": engine_view((0, 0)),
                 "playlists": refreshed_playlists,
                 "from_cache": True,
                 "active_changed": False,
@@ -151,6 +171,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         for item in refreshed_playlists:
             item["catalog_version"] = state.page_version(session, item["dirid"], item["tid"])
         return {
+            "engine": engine_view(session),
             "diffs": [d.to_dict() for d in patrol.diffs],
             "playlists": refreshed_playlists,
             "from_cache": False,
@@ -179,7 +200,11 @@ def build_playlists_router(state: StudioState) -> APIRouter:
         if unowned and (req.force_cloud or req.refresh_native or req.refresh_ai):
             raise HTTPException(401, "归属不明的歌单仅允许查看本地缓存。")
         with SongCacheDB(db_path) as db, db.atomic(session):
-            _, privacy_version = db.lyric_privacy()
+            policy = db.lyric_privacy()
+            _, privacy_version = policy
+            if not state.demo_mode and not unowned and (req.provider or req.engine_version is not None):
+                if req.engine_version != engine_view(session, policy)["version"]:
+                    raise HTTPException(409, "引擎设置或歌词授权已变化，请刷新后重新选择。")
             known_stale = db.tracks_stale(dirid) and not unowned
             if known_stale:
                 req.force_cloud = True
@@ -226,7 +251,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     if not state.demo_mode and not unowned and existing_ctx.tid != entry.tid:
                         raise HTTPException(409, "目录已变化，请重新选择歌单。")
                     saved_state = db.get_playlist_state(dirid)
-                    cached_now = None if db.tracks_stale(dirid) else db.load_playlist_tracks_cache(dirid)
+                    cached_now = (db.load_playlist_tracks_cache(dirid)
+                                  if not db.tracks_stale(dirid) and existing_ctx.inputs_current(db) else None)
                 memory_stale = cached_now is None or ordered_identity(
                     cached_now.tid,
                     [(int(t["song_id"]), int(t.get("song_type", 0))) for t in cached_now.tracks],
@@ -268,6 +294,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                                native_map[t.song_id].song_type == t.song_type for t in tracks):
                             ready = True
                             ordered_natives = [native_map[sid] for sid in song_ids]
+                            # A rebuilt native row can be newer than a playlist's cached label.
+                            tracks = [replace(track, title=native.title or track.title)
+                                      for track, native in zip(tracks, ordered_natives, strict=True)]
                             if not unowned:
                                 backfill_missing_covers(tracks, ordered_natives, db, native_map=native_map)
                             versions = db.native_versions(song_ids)
@@ -311,6 +340,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         try:
                             new_profiles = await coalesce_ai_enrichment(
                                 missing_ai=missing_ai,
+                                is_current=lambda: state.progress.get(dirid) is prog,
                                 versions=versions,
                                 db=db,
                                 provider=provider,
@@ -368,6 +398,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         saved_state=saved_state,
                         cached_at=cached_pl.updated_at,
                     )
+                    ctx.native_versions = versions
                     state.loaded[dirid] = ctx
 
                     res = get_or_compute_sort(ctx, mode=default_sort_mode_for_context(ctx))
@@ -462,6 +493,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 cached_meta = db.load_playlist_tracks_cache(resolved_pl.dirid)
                 cached_at = cached_meta.updated_at if cached_meta else ""
 
+                versions = {}
                 (
                     ordered_natives,
                     ordered_profiles,
@@ -474,6 +506,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     db=db,
                     provider_key=provider_key,
                     provider_factory=_make_provider,
+                    input_versions=versions,
                     is_current=lambda: state.progress.get(dirid) is prog,
                     close_provider=True,
                     fetch_native_fn=_fetch_native_locked,
@@ -510,6 +543,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 cached_at=cached_at,
                 degraded_native_count=degraded_count,
             )
+            ctx.native_versions = versions
             state.loaded[dirid] = ctx
             prog.stage = "done"
             prog.message = "加载完成"

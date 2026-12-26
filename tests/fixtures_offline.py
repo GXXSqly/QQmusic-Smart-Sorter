@@ -138,6 +138,7 @@ class StudioClient(TestClient):
                 for item in result.json()["playlists"]:
                     if item["dirid"] == int(dirid):
                         data["catalog_version"] = item["catalog_version"]
+                        data.setdefault("engine_version", result.json()["engine"]["version"])
         elif action != "load":
             data.setdefault("operation_id", getattr(self, "_ops", {}).get(dirid))
             data.setdefault("source_version", getattr(self, "_sources", {}).get(dirid))

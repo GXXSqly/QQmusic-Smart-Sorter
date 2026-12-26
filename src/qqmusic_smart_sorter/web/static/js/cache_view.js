@@ -102,7 +102,8 @@ function confirmBackfill(vector) {
   }
   const count = vector ? page.missing_embedding_count : page.missing_version_count;
   const scope = page.scope === 'all' ? '本机全部账号的共享曲库' : '当前账号关联曲库';
-  const lyric = !vector && page.include_lyric ? '可能包含最多 140 字歌词和 4 个关联歌单标题。' : '';
+  const lyric = vector ? '' : '可能包含最多 4 个关联歌单标题。'
+    + (page.include_lyric ? '可能包含最多 140 字歌词。' : '不发送歌词。');
   if (!count || !confirm(`要为${scope}中缺少${vector ? '向量' : '版本'}的 ${count} 首歌补全吗？搜索和分页只影响展示。\n服务 ${page.service} · ${page.default_provider_key}\n${lyric}可能产生费用。`)) return null;
   return { scope: page.scope, task_version: page.task_version, confirm_all: page.scope === 'all' };
 }
@@ -273,10 +274,12 @@ export async function backfillMissingVersions() {
       method: 'POST',
       body: JSON.stringify(task),
     });
-    if (barFill) barFill.style.width = '100%';
-    if (progressPct) progressPct.textContent = '100%';
-    if (progressText) progressText.textContent = res.message || '补全完成！';
-    showToast(res.message || '增量补全完成！');
+    const total = res.updated_count + res.remaining_missing;
+    const pct = total ? Math.round(100 * res.updated_count / total) : 100;
+    if (barFill) barFill.style.width = pct + '%';
+    if (progressPct) progressPct.textContent = pct + '%';
+    if (progressText) progressText.textContent = res.message;
+    showToast(res.message, !res.ok);
     await loadCacheLibrary();
     renderBackfillResultModal(res);
   } catch (err) {
@@ -387,7 +390,7 @@ function renderBackfillResultModal(res) {
             ${versionPillHtml(item.new_version_type, item.new_version_label)}
           </div>
         </div>`).join('')
-    : `<div class="health-empty">✓ 本次复核的 ${res.updated_count || 0} 首曲目均经 AI 确认版本准确，未发现隐藏翻唱或误标曲目！</div>`;
+    : `<div class="health-empty">本次已补全的标签中没有版本变动。</div>`;
 
   body.innerHTML = `
     <div class="health-summary">
@@ -397,7 +400,7 @@ function renderBackfillResultModal(res) {
           <div style="font-size:12.5px;color:var(--muted);margin-top:4px;">${escapeHtml(res.message || '')}</div>
         </div>
         <span class="badge ${changes.length ? 'diff' : 'tracked'}">
-          ${changes.length ? `共纠正 ${changes.length} 首标签` : '全部核验无误'}
+          ${res.remaining_missing ? `仍缺 ${res.remaining_missing} 首` : '版本标签已补全'}
         </span>
       </div>
       ${breakdownHtml ? `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:12px;">${breakdownHtml}</div>` : ''}

@@ -106,7 +106,7 @@
             </div>
           </div>
           <div class="hero-actions">
-            <select id="providerSelect" class="ctrl" aria-label="切换本歌单特征引擎" onchange="reloadCurrentPlaylist(false)">
+            <select id="providerSelect" class="ctrl" aria-label="切换本歌单特征引擎" onchange="changePlaylistProvider(this.value)">
               <option value="gemini_ai_studio">Gemini 4 Neon（AI Studio 主力）</option>
               <option value="gemini_vertex">Google Cloud Vertex AI</option>
               <option value="openai_compatible">OpenAI 兼容 / 本地模型</option>

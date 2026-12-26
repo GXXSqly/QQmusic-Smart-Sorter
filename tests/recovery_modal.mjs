@@ -158,3 +158,27 @@ await Promise.all(['preview','evaluate_custom','proof','compare'].map(action =>
   api('/api/playlists/1/'+action, {method:'POST',body:'{}'})));
 assert.deepEqual(sent.map(x=>x.operation_id),['preview','op1','op2','op3']);
 assert.ok(sent.every(x=>x.source_version==='analysis'));
+
+// Installing a new directory must not carry an old selector into /load.
+const { installEngine, chooseProvider } = await import('../src/qqmusic_smart_sorter/web/static/js/api.js');
+state.playlists = [{dirid: 1, catalog_version: 'new'}];
+installEngine({version: 'a', default_provider: 'openai_compatible'});
+chooseProvider('openai_compatible');
+assert.equal(installEngine({version:'b', default_provider:'native_only', include_lyric:false}), true);
+assert.equal(element('providerSelect').value, 'native_only');
+assert.equal(state.status.include_lyric, false);
+let loadBody;
+globalThis.fetch = async (_, opts) => {
+  loadBody = JSON.parse(opts.body);
+  return {ok:true, json:async () => ({})};
+};
+const load = () => api('/api/playlists/1/load', {method:'POST', body:JSON.stringify({provider:'openai_compatible'})});
+await load();
+assert.equal(loadBody.provider, undefined);
+assert.equal(loadBody.engine_version, 'b');
+chooseProvider('gemini_ai_studio');
+await load();
+assert.equal(loadBody.provider, 'gemini_ai_studio');
+installEngine({version:'c', default_provider:'native_only', include_lyric:true});
+await load();
+assert.equal(loadBody.provider, undefined);

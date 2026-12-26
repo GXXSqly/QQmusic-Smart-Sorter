@@ -116,8 +116,13 @@ class LoadedPlaylistContext:
     cached_at: str = ""
     degraded_native_count: int = 0
     operation_id: str = ""
+    native_versions: dict[int, str] | None = None
     analysis_id: str = field(default_factory=lambda: uuid4().hex)
     sort_cache: dict[tuple[Any, ...], SortResult] = field(default_factory=dict)
+
+    def inputs_current(self, db) -> bool:
+        return (self.native_versions is None or
+                db.native_versions(t.song_id for t in self.tracks) == self.native_versions)
 
 
 @dataclass(frozen=True)

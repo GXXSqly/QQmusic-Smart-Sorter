@@ -193,7 +193,8 @@ def test_same_order_new_context(studio, action, monkeypatch):
         )
         with SongCacheDB(app.state.studio.db_path) as db:
             db.upsert_profiles([SongMusicProfile(song_id=i) for i in (1, 2, 3)], "gemini_ai_studio:sample")
-        new = c.post(BASE + "load", json=dict(**body, provider="gemini_ai_studio")).json()
+        version = c.get("/api/playlists").json()["engine"]["version"]
+        new = c.post(BASE + "load", json=dict(**body, provider="gemini_ai_studio", engine_version=version)).json()
         assert new["provider_key"] != old["provider_key"]
         r = c.post(
             BASE + action,

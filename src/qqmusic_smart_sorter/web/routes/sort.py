@@ -47,6 +47,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
         with SongCacheDB(db_path) as db, db.atomic(session):
             if req.operation_id and Journal(db, session).get(req.operation_id).status != "preview":
                 raise HTTPException(409, "预览已处理，请重新加载。")
+            if not ctx.inputs_current(db):
+                raise HTTPException(409, "歌曲分析输入已改变，请重新加载。")
             db.check_source_order(ctx.dirid, ctx.tid, [(t.song_id, t.song_type) for t in ctx.tracks])
 
     @router.post("/api/playlists/{dirid}/preview")
@@ -208,7 +210,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 if live is not None:
                     state.catalog_by_dirid = {p.dirid: p for p in db.load_playlist_catalog()}
                     if (
-                        ctx is not None
+                        not result.get('details_stale')
+                        and ctx is not None
                         and ctx.operation_id == op.key
                         and state.loaded.get(dirid) is ctx
                     ):

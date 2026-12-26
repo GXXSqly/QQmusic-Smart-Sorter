@@ -308,7 +308,7 @@ export async function executeApply() {
     if (refreshed === false || state.currentDirid !== p.dirid) return;
     const current = state.preview;
     const catalogReady = await _callbacks.loadPlaylists();
-    if (refreshed && catalogReady && current === state.preview && typeof _callbacks.onPlaylistApplied === 'function') {
+    if (!res.details_stale && refreshed && catalogReady && current === state.preview && typeof _callbacks.onPlaylistApplied === 'function') {
       await _callbacks.onPlaylistApplied(p.dirid, p.title, ticket);
     }
   } catch (err) {

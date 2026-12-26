@@ -7,7 +7,11 @@ from qqmusic_smart_sorter.qqmusic import SafeQQMusicClient
 
 
 @pytest.fixture(autouse=True)
-def offline_only(monkeypatch):
+def offline_only(monkeypatch, tmp_path):
+    # A TestClient saving settings must never touch the developer's .env.
+    monkeypatch.setattr("qqmusic_smart_sorter.web.state.get_env_file_path", lambda: tmp_path / ".env")
+    monkeypatch.setattr("qqmusic_smart_sorter.config.get_env_file_path", lambda: tmp_path / ".env")
+
     def forbidden(*args, **kwargs):
         pytest.fail("Unexpected access to a live service during an offline test")
 

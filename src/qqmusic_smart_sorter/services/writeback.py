@@ -134,9 +134,18 @@ async def prepare_undo(client, journal, snapshot, allow_diff):
     if snapshot.owner != journal.session[0] or (client is not None and snapshot.version != 2):
         raise PlaylistSafetyError("无法确认快照归属，仅可只读查看。")
     d, tid = snapshot.dirid, snapshot.tid
+    db = journal.db
+    revision = db.playlist_revision(d)
     entry = await catalog_entry(client, journal.db, d, tid)
     current = await read_tracks(client, journal.db, d, tid)
     details = restore_order_details(current, snapshot, allow_diff)
+    with db.atomic(journal.session):
+        db.check_playlist(d, tid)
+        db.check_revision(d, revision)
+        if db.tracks_stale(d) and entry[2] == len(current):
+            # A new undo preview has just re-read the full detail.
+            db.save_playlist_tracks_cache(dirid=d, tid=tid, title=entry[1], declared_total=len(current),
+                                          tracks=[t.to_dict() for t in current], cloud_update_time=0)
     order = details["order"]
     key = prepare(
         journal,
@@ -220,7 +229,7 @@ def _backup(folder, owner, op, title, live, target):
     return snap.snapshot_id
 
 
-def _finish(journal, op, title, tracks, stamp, snapshot):
+def _finish(journal, op, title, tracks, stamp, snapshot, revision, *, demo):
     db = journal.db
     n = len(tracks)
     result = {
@@ -236,6 +245,13 @@ def _finish(journal, op, title, tracks, stamp, snapshot):
     }
     with db.atomic(journal.session):
         db.check_playlist(op.dirid, op.tid)
+        if db.playlist_revision(op.dirid) != revision:
+            # A newer observation won the race. Record the receipt only.
+            db.mark_tracks_stale(op.dirid)
+            result.update(details_stale=True, cloud_update_time=0,
+                          message="曾核验目标一致，随后歌单信息又有变化，请重新加载。")
+            journal.record(op.key, "done", result)
+            return result
         rows = [(p.dirid, p.tid, p.title, p.songnum, p.cloud_update_time) for p in db.load_playlist_catalog()]
         item = (op.dirid, op.tid, title, n, stamp)
         if any(p[0] == op.dirid for p in rows):
@@ -258,6 +274,10 @@ def _finish(journal, op, title, tracks, stamp, snapshot):
             song_ids=[t.song_id for t in tracks],
             song_pairs=[(t.song_id, t.song_type) for t in tracks],
         )
+        result["details_stale"] = not demo and not stamp
+        if result["details_stale"]:
+            db.mark_tracks_stale(op.dirid)
+            result["message"] += "目录时间不可靠，下次加载将重新读取云端。"
         journal.record(op.key, "done", result)
     return result
 
@@ -365,17 +385,33 @@ async def execute(
                     if _pairs(target) != expected:
                         raise PlaylistSafetyError("目标校验未通过。")
                     snapshot = _backup(folder, session[0], op, entry[1], live, target)
-                journal.claim(op.key, snapshot)
+                try:
+                    revision = journal.claim(op.key, snapshot, revision)
+                except PlaylistSafetyError:
+                    journal.discard_preview(op.key)
+                    raise
                 pending = op.key
                 if changed and client is not None:
 
                     def guard():
-                        db.check_session(session)
-                        db.check_playlist(d, tid)
+                        nonlocal sent, pending
+                        try:
+                            with db.atomic(session):
+                                db.check_playlist(d, tid)
+                                db.check_revision(d, revision)
+                                if db.tracks_stale(d):
+                                    raise PlaylistSafetyError("歌单已变化，请重新加载并预览。")
+                        except PlaylistSafetyError:
+                            journal.cancel_unsent(op.key)
+                            pending = None
+                            raise
+                        sent = True
 
-                    guard()
-                    hooks = {"before_send": guard} if isinstance(client, SafeQQMusicClient) else {}
-                    sent = True
+                    hooks = {}
+                    if isinstance(client, SafeQQMusicClient):
+                        hooks["before_send"] = guard
+                    else:
+                        guard()
                     accepted = await client.reorder_songs_safe(
                         dirid=d, tid=tid, current_songs=_pairs(live), target_songs=expected, **hooks
                     )
@@ -475,7 +511,8 @@ async def execute(
                 stamp = 0
             journal.record(op.key, "local")
             local = True
-            return _finish(journal, op, entry[1], live, stamp, snapshot), live
+            result = _finish(journal, op, entry[1], live, stamp, snapshot, revision, demo=client is None)
+            return result, live
         except Exception as exc:
             if not pending and journal.pending(d, tid) == op.key:
                 pending = op.key

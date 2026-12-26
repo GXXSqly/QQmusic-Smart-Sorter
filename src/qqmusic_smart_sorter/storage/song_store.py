@@ -159,6 +159,17 @@ class _SongStoreMixin:
                 result[int(row[0])] = SongMusicProfile.model_validate_json(row[1])
         return result
 
+    def patch_missing_version(self, song_id: int, provider_key: str, version: str) -> bool:
+        """Keep even unknown profile fields and vectors from the latest row."""
+        cursor = self._conn.execute(
+            "UPDATE songs_profile SET payload_json=json_set(payload_json, '$.detected_version', ?), updated_at=? "
+            "WHERE song_id=? AND provider_key=? "
+            "AND trim(COALESCE(json_extract(payload_json, '$.detected_version'), ''))=''",
+            (version, utc_now_iso(), song_id, provider_key),
+        )
+        self._commit()
+        return cursor.rowcount == 1
+
     def upsert_profiles(
         self,
         profiles: Sequence[SongMusicProfile],
@@ -200,28 +211,45 @@ class _SongStoreMixin:
     def db_size_bytes(self) -> int:
         return self.db_path.stat().st_size if self.db_path.exists() else 0
 
-    def get_active_account_song_ids(self) -> set[int]:
-        """Collect distinct `song_id` values belonging to the active account's cached/tracked playlists."""
-        ids: set[int] = set()
-        for (tracks_json,) in self._conn.execute(
-            "SELECT tracks_json FROM playlist_tracks_cache"
-        ).fetchall():
-            try:
-                for item in json.loads(tracks_json):
-                    sid = item.get("song_id") if isinstance(item, dict) else None
-                    if sid is not None:
-                        ids.add(int(sid))
-            except Exception:
+    def get_active_account_song_ids(self, *, local_view: bool = False) -> set[int]:
+        """Only a unique, typed association can authorize the shared native row.
+
+        Prefer current details over history. A legacy ID-only baseline cannot
+        authorize either type and missing or stale directories are excluded.
+        """
+        types: dict[int, set[int]] = {}
+        catalog = {p.dirid: p.tid for p in self.load_playlist_catalog()}
+        details = self.load_all_playlist_tracks_cache()
+        history = self.list_playlist_states()
+        # Very old caches have no directory or typed rows. Keep the local
+        # browser useful, but never let ID-only associations authorize a send.
+        legacy = set()
+        if local_view and not catalog:
+            for d, detail in details.items():
+                if not self.tracks_stale(d) and len(detail.tracks) == detail.declared_total:
+                    legacy.update(t["song_id"] for t in detail.tracks
+                                  if "song_type" not in t and type(t.get("song_id")) is int)
+        for d, tid in catalog.items():
+            if self.tracks_stale(d):
                 continue
-        for (song_ids_json,) in self._conn.execute(
-            "SELECT song_ids_json FROM playlist_last_state"
-        ).fetchall():
-            try:
-                for sid in json.loads(song_ids_json):
-                    ids.add(int(sid))
-            except Exception:
+            detail = details.get(d)
+            baseline = history.get(d)
+            if detail is not None:
+                if detail.tid != tid or len(detail.tracks) != detail.declared_total:
+                    continue
+                pairs = [(t.get("song_id"), t.get("song_type")) for t in detail.tracks if isinstance(t, dict)]
+            elif baseline and baseline.tid == tid and baseline.song_pairs:
+                pairs = baseline.song_pairs
+            else:
                 continue
-        return ids
+            for sid, kind in pairs:
+                if type(sid) is int and type(kind) is int:
+                    types.setdefault(sid, set()).add(kind)
+        return legacy | {
+            sid for sid, kind in self._conn.execute(
+                "SELECT song_id, json_extract(payload_json, '$.song_type') FROM songs_native"
+            ) if type(kind) is int and types.get(sid) == {kind}
+        }
 
     def _fetch_profile_summaries(
         self,

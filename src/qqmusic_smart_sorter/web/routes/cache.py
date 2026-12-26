@@ -148,7 +148,8 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 default_provider_key = None
 
         with SongCacheDB(db_path) as db, db.atomic(session):
-            account_song_ids = db.get_active_account_song_ids() if state.demo_mode or cred else set()
+            account_song_ids = db.get_active_account_song_ids(local_view=True) if state.demo_mode or cred else set()
+            authorized = db.get_active_account_song_ids() if normalized_scope == "account" and (state.demo_mode or cred) else set()
             song_filter = account_song_ids if normalized_scope == "account" else None
             songs, total_matched = db.list_cached_songs_page(
                 search=q,
@@ -164,7 +165,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 if state.demo_mode
                 else str(db.db_path.resolve())
             )
-            rows, version_token, policy = _snapshot(db, session, default_provider_key, normalized_scope, account_song_ids)
+            rows, version_token, policy = _snapshot(db, session, default_provider_key, normalized_scope, authorized)
             missing_ver_count = sum(r[3] for r in rows)
             missing_emb_count = sum(r[4] for r in rows)
         return {
@@ -218,9 +219,9 @@ def build_cache_router(state: StudioState) -> APIRouter:
         prog = state.version_backfill_progress
 
         def _done(outcome: Any) -> None:
-            prog.stage = "done"
+            prog.stage = "done" if outcome.ok else "error"
             prog.current = outcome.updated_count
-            prog.total = outcome.updated_count
+            prog.total = outcome.updated_count + outcome.remaining_missing
             prog.message = outcome.message
 
         gate, selection = _authorize(req, 3)
@@ -236,6 +237,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 on_progress=cb,
                 lyric_gate=gate,
                 selection=selection,
+                account_only=req.scope == "account",
             ),
             on_done=_done,
         )
@@ -286,6 +288,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 on_progress=cb,
                 lyric_gate=gate,
                 selection=selection,
+                account_only=req.scope == "account",
             ),
             on_done=_done,
         )

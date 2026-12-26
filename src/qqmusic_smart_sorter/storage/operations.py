@@ -76,15 +76,37 @@ class Journal:
             key, row[1], row[2], row[3], json.loads(row[4]), row[5], json.loads(row[6]) if row[6] else None
         )
 
-    def claim(self, key: str, snapshot: str | None):
+    def claim(self, key: str, snapshot: str | None, revision: int | None = None) -> int:
         with self.db.atomic(self.session):
             op = self.get(key)
             self.db.check_playlist(op.dirid, op.tid)
+            if revision is not None:
+                self.db.check_revision(op.dirid, revision)
+                if self.db.tracks_stale(op.dirid):
+                    raise PlaylistSafetyError("歌单详情已失效，请先重新加载并预览。")
             if op.status != "preview" or self.pending(op.dirid, op.tid):
                 raise PlaylistSafetyError("已有操作待核验，请先检查云端状态。")
             self.sql("UPDATE playlist_operations SET status='pending',snapshot=? WHERE operation=?", (snapshot, key))
             self.db.update_playlist_catalog_entry(dirid=op.dirid, cloud_update_time=0)
             self.sql("UPDATE playlist_tracks_cache SET cloud_update_time=0 WHERE dirid=?", (op.dirid,))
+
+            return self.db.playlist_revision(op.dirid)
+
+    def discard_preview(self, key: str):
+        with self.db.atomic():
+            self.sql(
+                "DELETE FROM playlist_operations WHERE operation=? AND owner=? AND generation=? AND status='preview'",
+                (key, *self.session),
+            )
+
+    def cancel_unsent(self, key: str):
+        # Called only from the pre-send hook. Even a session change cannot
+        # turn this specific, provably unsent claim into an uncertain write.
+        with self.db.atomic():
+            self.sql(
+                "DELETE FROM playlist_operations WHERE operation=? AND owner=? AND generation=? AND status='pending'",
+                (key, *self.session),
+            )
 
     def record(self, key: str, status: str, result: dict | None = None):
         with self.db.atomic(self.session):

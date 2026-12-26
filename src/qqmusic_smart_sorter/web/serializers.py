@@ -46,6 +46,8 @@ def source_version(state, session, ctx):
 
 
 def confirmable_preview(state, session, ctx, result, *, load_source, params=None):
+    from fastapi import HTTPException
+
     from ..storage import SongCacheDB
     payload = serialize_preview(ctx, result, load_source=load_source)
     payload["source_version"] = source_version(state, session, ctx)
@@ -53,6 +55,8 @@ def confirmable_preview(state, session, ctx, result, *, load_source, params=None
         return dict(payload, read_only=True, pending=False, operation_id=None)
     state.check_config()
     with SongCacheDB(state.db_path) as db, db.atomic(session):
+        if not ctx.inputs_current(db):
+            raise HTTPException(409, "歌曲分析输入已改变，请重新加载。")
         db.check_source_order(ctx.dirid, ctx.tid, [(t.song_id, t.song_type) for t in ctx.tracks])
         journal = Journal(db, session)
         if params and params.get("operation_id"):

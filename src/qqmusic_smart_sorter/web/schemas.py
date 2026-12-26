@@ -14,6 +14,7 @@ class StartQRLoginRequest(BaseModel):
 
 
 class LoadPlaylistRequest(BaseModel):
+    engine_version: str | None = None
     catalog_version: str | None = None
     provider: AIProviderMode | None = None
     force_cloud: bool = False

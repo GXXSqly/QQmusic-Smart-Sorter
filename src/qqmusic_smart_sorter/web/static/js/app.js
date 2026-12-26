@@ -4,6 +4,8 @@ import { previewTopCount } from './api.js';
 import {
   DISC_SVG,
   api,
+  installEngine,
+  chooseProvider,
   closeModal,
   escapeHtml,
   showToast,
@@ -272,34 +274,43 @@ function clearMissingPreview(playlists) {
 }
 
 function resetDirectoryState() {
+  state.providerChoice = null;
+  if (state.engine) document.getElementById('providerSelect').value = state.engine.default_provider;
   resetPatrol();
   clearOperationNotices();
   clearMissingPreview([]);
 }
 
-function installDirectory(items) {
+function installDirectory({ playlists: items, engine }) {
   const prior = state.playlists;
   state.playlists = items || [];
-  const changed = prior.some(old => !state.playlists.some(p =>
+  const directoryChanged = prior.some(old => !state.playlists.some(p =>
     old.dirid === p.dirid && old.tid === p.tid && old.catalog_version === p.catalog_version));
+  const changed = installEngine(engine, directoryChanged) || directoryChanged;
+  renderAiPill(state.status);
+  const hint = engine.include_lyric ? '允许最多 140 字歌词' : '不发送歌词';
+  const service = engine.service ? '兼容服务 ' + engine.service + ' · ' : '';
+  document.getElementById('providerSelect').title = service + hint + ' · 最多 4 个关联歌单标题';
   if (changed) resetDirectoryState();
   return changed;
 }
 
 let catalogVersion = 0;
-async function loadPlaylists({ forceCloud = false } = {}) {
+async function loadPlaylists({ forceCloud = false, refreshSettings = true } = {}) {
   const version = ++catalogVersion;
   try {
     const url = forceCloud ? '/api/playlists?force_cloud=true' : '/api/playlists';
     const data = await api(url);
     if (version !== catalogVersion) return;
-    const changed = installDirectory(data.playlists);
+    const changed = installDirectory(data);
     document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     updateCacheIndicators(data.cache_stats);
     renderPlaylists();
     if (changed) {
-      state.status = await api('/api/status');
-      renderAuthPill(state.status.auth);
+      const status = await api('/api/status');
+      if (version !== catalogVersion) return false;
+      state.status.auth = status.auth;
+      renderAuthPill(status.auth);
       showToast('账号、配置或目录已变化，请重新选择并检查云端变化。', true);
     }
     return !changed;
@@ -307,6 +318,12 @@ async function loadPlaylists({ forceCloud = false } = {}) {
     if (version !== catalogVersion) return false;
     resetDirectoryState();
     state.playlists = [];
+    if (err.status === 409 && refreshSettings) {
+      await api('/api/settings');
+      if (version === catalogVersion) await loadPlaylists({ refreshSettings: false });
+      showToast('配置已变化，请重新选择歌单。', true);
+      return false;
+    }
     if (err.status === 401) {
       document.getElementById('playlistList').innerHTML = `
         <div style="padding:18px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">
@@ -377,10 +394,12 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
     });
     if (version !== catalogVersion) return;
     if (Array.isArray(data.playlists)) {
-      if (installDirectory(data.playlists)) {
+      if (installDirectory(data)) {
         document.getElementById('tabPlCount').textContent = String(state.playlists.length);
-        state.status = await api('/api/status');
-        renderAuthPill(state.status.auth);
+        const status = await api('/api/status');
+        if (version !== catalogVersion) return;
+        state.status.auth = status.auth;
+        renderAuthPill(status.auth);
         renderPlaylists();
         showToast('账号或歌单已变化，请重新选择。', true);
         return;
@@ -439,6 +458,7 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
       resetDirectoryState();
       state.playlists = [];
       renderPlaylists();
+      if (err.status === 409) await loadPlaylists();
     }
     if (err.status === 401 && !fromLogin) {
       openAuthModal({ autoStartQr: true });
@@ -544,7 +564,6 @@ async function reloadCurrentPlaylist(forceCloud = false) {
     loadErr.style.display = 'none';
     loadErr.innerHTML = '';
   }
-  const provider = document.getElementById('providerSelect').value;
   document.getElementById('emptyState').style.display = 'none';
   startProgressPolling(dirid, {
     immediate: forceCloud,
@@ -553,7 +572,7 @@ async function reloadCurrentPlaylist(forceCloud = false) {
   try {
     const data = await api(`/api/playlists/${dirid}/load`, {
       method: 'POST',
-      body: JSON.stringify({ provider, force_cloud: Boolean(forceCloud) }),
+      body: JSON.stringify({ force_cloud: Boolean(forceCloud) }),
     });
     if (!acceptPreview(data, version)) return false;
     stopProgressPolling();
@@ -942,6 +961,7 @@ Object.assign(window, {
   renderPlaylists,
   runDiffPatrol,
   selectPlaylist,
+  changePlaylistProvider(provider) { chooseProvider(provider); return reloadCurrentPlaylist(false); },
   reloadCurrentPlaylist,
   switchMode,
   setIncrementalOrderSource,

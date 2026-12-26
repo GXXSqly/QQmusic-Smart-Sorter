@@ -28,6 +28,7 @@ from ..providers import (
     close_provider_quietly,
     create_provider,
 )
+from ..providers.prompts import VALID_AI_DETECTED_VERSIONS
 from ..providers.send_policy import LyricGate, OutboundCancelled, reset_lyric_gate, set_lyric_gate
 from ..qqmusic import SafeQQMusicClient
 from ..qqmusic.client import validate_complete
@@ -55,6 +56,7 @@ def _silence_unobserved_exception(task: asyncio.Task[Any]) -> None:
 class _InFlightCall(Generic[_T]):
     task: asyncio.Task[_T]
     waiters: int = 0
+    consumers: dict[object, LyricGate] | None = None
 
 
 class _AsyncSingleflight:
@@ -70,6 +72,9 @@ class _AsyncSingleflight:
         self,
         key: Hashable,
         factory: Callable[[], Awaitable[_T]],
+        *,
+        consumers: dict[object, LyricGate] | None = None,
+        consumer: LyricGate | None = None,
     ) -> _T:
         entry = self._entries.get(key)
         if entry is None:
@@ -81,13 +86,19 @@ class _AsyncSingleflight:
                     if self._entries.get(key) is entry:
                         self._entries.pop(key, None)
 
-            entry = _InFlightCall(task=asyncio.create_task(_runner()))
+            entry = _InFlightCall(task=asyncio.create_task(_runner()), consumers=consumers)
             self._entries[key] = entry
 
+        ticket = object()
+        if consumer is not None:
+            assert entry.consumers is not None
+            entry.consumers[ticket] = consumer
         entry.waiters += 1
         try:
             return await asyncio.shield(entry.task)
         finally:
+            if entry.consumers is not None:
+                entry.consumers.pop(ticket, None)
             entry.waiters -= 1
             if entry.waiters <= 0:
                 if not entry.task.done():
@@ -129,11 +140,16 @@ async def enrich_with_gate(
     provider: FeatureProvider,
     songs: Sequence[SongNativeFeatures],
     gate: LyricGate,
+    *,
+    versions_only: bool = False,
 ) -> list[SongMusicProfile]:
     """Run `provider.enrich_profiles` with `gate` re-checked before every actual send."""
     token = set_lyric_gate(gate)
     try:
-        return await provider.enrich_profiles(provider_inputs(songs, gate()))
+        inputs = provider_inputs(songs, gate())
+        if versions_only and isinstance(provider, FeatureProvider):
+            return await provider.analyze_songs(inputs)
+        return await provider.enrich_profiles(inputs)
     finally:
         reset_lyric_gate(token)
 
@@ -165,6 +181,7 @@ async def coalesce_ai_enrichment(
     lyric_gate: LyricGate | None = None,
     close_after: bool = False,
     versions: dict[int, str] | None = None,
+    is_current: Callable[[], bool] | None = None,
 ) -> list[SongMusicProfile]:
     """Coalesce identical in-flight AI profile enrichment calls scoped by DB, auth, source, and policy.
 
@@ -194,8 +211,24 @@ async def coalesce_ai_enrichment(
         tuple((versions.get(s.song_id), hashlib.sha256(s.model_dump_json().encode()).digest()) for s in sanitized),
     )
 
+    # The first task owns the SDK, but any still-authorized waiter can keep it alive.
+    consumers: dict[object, LyricGate] = {}
+
+    def consumer():
+        if is_current and not is_current():
+            raise OutboundCancelled("加载请求已失效。")
+        return lyric_gate() if lyric_gate else True
+
     def current_input():
-        allowed = lyric_gate() if lyric_gate else True
+        permissions = []
+        for check in consumers.values():
+            try:
+                permissions.append(check())
+            except OutboundCancelled:
+                continue
+        if not permissions:
+            raise OutboundCancelled("没有仍有效的分析请求，已停止发送。")
+        allowed = all(permissions)
         # A first waiter can be cancelled and close its DB while the shared task continues.
         with SongCacheDB(db.db_path) as current:
             check_native_versions(current, versions, ids)
@@ -232,7 +265,7 @@ async def coalesce_ai_enrichment(
                 await close_provider_quietly(provider)
 
     try:
-        return await sf.do(key, _run)
+        return await sf.do(key, _run, consumers=consumers, consumer=consumer)
     finally:
         if close_after and not started:
             await close_provider_quietly(provider)
@@ -254,6 +287,7 @@ async def enrich_playlist_tracks(
     provider_scope: Hashable | None = None,
     lyric_gate: LyricGate | None = None,
     close_provider: bool = False,
+    input_versions: dict[int, str] | None = None,
     is_current: Callable[[], bool] | None = None,
     provider_key: str | None = None,
     provider_factory: Callable[[], FeatureProvider] | None = None,
@@ -394,6 +428,8 @@ async def enrich_playlist_tracks(
         with db.atomic():
             check_native_versions(db, inputs, shared_ids)
             versions = db.native_versions(types_by_id)
+            if input_versions is not None:
+                input_versions.update(versions)
             owners = db.get_native_map(shared_ids)
             matched = [sid for sid in shared_ids if sid in owners and owners[sid].song_type == native_map[sid].song_type]
             cached_profiles = {} if refresh_ai else db.get_profile_map(matched, effective_provider_key)
@@ -417,6 +453,7 @@ async def enrich_playlist_tracks(
             handed_off = should_close
             new_profiles = await coalesce_ai_enrichment(
                 close_after=should_close,
+                is_current=is_current,
                 versions=versions,
                 missing_ai=[native_map[k] for k in missing_keys],
                 db=db,
@@ -477,6 +514,7 @@ async def patrol_playlists_diff(
         revs_before = db.playlist_revisions()
         tracked_map = db.list_playlist_states()
         cached_tracks_map = db.load_all_playlist_tracks_cache()
+        stale = {d for d in cached_tracks_map if db.tracks_stale(d)}
     loaded_ids = loaded_song_ids_by_dirid or {}
     loaded_idents = loaded_identity_by_dirid or {}
 
@@ -517,6 +555,7 @@ async def patrol_playlists_diff(
         cached = cached_tracks_map.get(dirid)
         fingerprint_unchanged = (
             cached is not None
+            and dirid not in stale
             and cached.tid == pl.id
             and cached.declared_total == len(cached.tracks)
             and cached.cloud_update_time > 0
@@ -650,10 +689,17 @@ def check_native_versions(db, expected, ids):
         raise OutboundCancelled("歌曲缓存已改变，已丢弃过期分析，请重新加载。")
 
 
-def _batch_gate(db, versions, ids, gate):
+def _check_membership(db, ids, account_only):
+    if account_only and not set(ids).issubset(db.get_active_account_song_ids()):
+        raise OutboundCancelled("账号关联曲目已变化，请刷新曲库并重新确认。")
+
+
+def _batch_gate(db, versions, ids, gate, account_only):
     def check():
         allowed = gate() if gate else True
-        check_native_versions(db, versions, ids)
+        with db.atomic():
+            _check_membership(db, ids, account_only)
+            check_native_versions(db, versions, ids)
         return allowed
 
     return check
@@ -668,6 +714,7 @@ async def _refresh_missing_version_profiles_impl(
     batch_size: int = 12,
     on_progress: Callable[[int, int, str], None] | None = None,
     lyric_gate: LyricGate | None = None,
+    account_only: bool = False,
     selection: Callable[[SongCacheDB, str], set[int]] | None = None,
 ) -> VersionBackfillOutcome:
     """Incrementally re-analyze ONLY cached AI profiles missing `detected_version`.
@@ -736,19 +783,30 @@ async def _refresh_missing_version_profiles_impl(
         chunk = [n for n in chunk if n.song_id in present]
         if not chunk:
             continue
-        batch_gate = _batch_gate(db, versions, [n.song_id for n in chunk], lyric_gate)
+        batch_gate = _batch_gate(db, versions, [n.song_id for n in chunk], lyric_gate, account_only)
         refreshed_chunk = await enrich_with_gate(
             ai_provider,
             provider_inputs(chunk, settings.include_lyric),
             combined_lyric_gate(settings.include_lyric, batch_gate),
+            versions_only=True,
         )
         if lyric_gate:
             lyric_gate()
         with db.atomic(session):
             if privacy != db.lyric_privacy() or not settings.config_current():
                 raise OutboundCancelled()
+            _check_membership(db, [n.song_id for n in chunk], account_only)
             check_native_versions(db, versions, [n.song_id for n in chunk])
-            db.upsert_profiles(refreshed_chunk, provider_key)
+            # Version repair is a field patch, never a replacement analysis.
+            requested = {n.song_id for n in chunk}
+            refreshed_chunk = [
+                p for p in refreshed_chunk
+                if p.song_id in requested
+                and p.detected_version in VALID_AI_DETECTED_VERSIONS
+                and not p.provider_tag.endswith(":fallback")
+                and not p.provider_tag.startswith("native_only")
+                and db.patch_missing_version(p.song_id, provider_key, p.detected_version)
+            ]
 
         for prof in refreshed_chunk:
             updated_ids.add(prof.song_id)
@@ -792,14 +850,12 @@ async def _refresh_missing_version_profiles_impl(
     remaining = (db.count_profiles_missing_version(provider_key) if allowed is None
                  else sum(r[3] for r in db.backfill_rows(provider_key, allowed)))
     changed_cnt = len(changes)
-    summary_msg = (
-        f"已完成 {len(updated_ids)} 首曲目的 AI 细粒度版本识别，其中发现并纠正了 {changed_cnt} 首曲目的版本标签！"
-        if changed_cnt > 0
-        else f"已完成 {len(updated_ids)} 首曲目的 AI 细粒度版本复核，全部曲目标签均已确认准确！"
-    )
+    summary_msg = f"已补全 {len(updated_ids)} 首的版本标签，其中 {changed_cnt} 首与原判断不同，仍缺 {remaining} 首。"
+    if remaining:
+        summary_msg += "未取得有效结果的曲目保留原画像，可稍后重试。"
 
     return VersionBackfillOutcome(
-        ok=True,
+        ok=remaining == 0,
         provider_key=provider_key,
         updated_count=len(updated_ids),
         updated_song_ids=updated_ids,
@@ -819,6 +875,7 @@ async def _refresh_missing_embeddings_impl(
     batch_size: int = 12,
     on_progress: Callable[[int, int, str], None] | None = None,
     lyric_gate: LyricGate | None = None,
+    account_only: bool = False,
     selection: Callable[[SongCacheDB, str], set[int]] | None = None,
 ) -> EmbeddingBackfillOutcome:
     """Fill missing semantic embedding vectors for cached AI profiles WITHOUT re-running LLM tagging."""
@@ -866,7 +923,7 @@ async def _refresh_missing_embeddings_impl(
         chunk = [item for item in chunk if item[1].song_id in present]
         if not chunk:
             continue
-        batch_gate = _batch_gate(db, versions, [n.song_id for _, n, _ in chunk], lyric_gate)
+        batch_gate = _batch_gate(db, versions, [n.song_id for _, n, _ in chunk], lyric_gate, account_only)
         texts = [prof.embedding_input_text(nat) for prof, nat, _ver in chunk]
         batch_gate()
         token = set_lyric_gate(combined_lyric_gate(settings.include_lyric, batch_gate))
@@ -887,6 +944,7 @@ async def _refresh_missing_embeddings_impl(
             # A deleted track is skipped independently. A replacement invalidates
             # the task before it can patch a new row with an old embedding.
             current = db.native_versions(n.song_id for _, n, _ in chunk)
+            _check_membership(db, current, account_only)
             if any(versions.get(i) != v for i, v in current.items()):
                 raise OutboundCancelled("歌曲已重建，请重新补全。")
             for (prof, _nat, expected_ver), vec in zip(chunk, vectors, strict=True):
@@ -945,6 +1003,7 @@ async def refresh_missing_version_profiles(
     batch_size: int = 12,
     on_progress: Callable[[int, int, str], None] | None = None,
     lyric_gate: LyricGate | None = None,
+    account_only: bool = False,
     selection: Callable[[SongCacheDB, str], set[int]] | None = None,
 ) -> VersionBackfillOutcome:
     """Public entry; closes the provider afterwards when it was created here."""
@@ -962,6 +1021,7 @@ async def refresh_missing_version_profiles(
             override_mode=override_mode,
             provider=ai_provider,
             selection=selection,
+            account_only=account_only,
             batch_size=batch_size,
             on_progress=on_progress,
             lyric_gate=lyric_gate,
@@ -980,6 +1040,7 @@ async def refresh_missing_embeddings(
     batch_size: int = 12,
     on_progress: Callable[[int, int, str], None] | None = None,
     lyric_gate: LyricGate | None = None,
+    account_only: bool = False,
     selection: Callable[[SongCacheDB, str], set[int]] | None = None,
 ) -> EmbeddingBackfillOutcome:
     """Public entry; closes the provider afterwards when it was created here."""
@@ -997,6 +1058,7 @@ async def refresh_missing_embeddings(
             override_mode=override_mode,
             provider=ai_provider,
             selection=selection,
+            account_only=account_only,
             batch_size=batch_size,
             on_progress=on_progress,
             lyric_gate=lyric_gate,
