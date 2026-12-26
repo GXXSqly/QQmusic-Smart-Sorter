@@ -181,8 +181,13 @@ async def load_or_refresh_credential(
     *,
     device_path: str | None = None,
     on_status: StatusCallback | None = None,
+    persist_refreshed: bool = True,
 ) -> Credential | None:
-    """Load credential from keyring, validate against QQ Music, and auto-refresh if expired."""
+    """Load credential from keyring, validate against QQ Music, and auto-refresh if expired.
+
+    With `persist_refreshed=False` a refreshed credential is only returned; the caller must
+    re-check the account under the shared account mutex before saving it.
+    """
 
     def emit(msg: str) -> None:
         if on_status is not None:
@@ -201,6 +206,8 @@ async def load_or_refresh_credential(
         try:
             refreshed = await client.login.refresh_credential(cred)
             if refreshed.is_valid():
+                if not persist_refreshed:
+                    return refreshed
                 store.save(refreshed)
                 emit("登录凭证已自动刷新并更新到系统钥匙串。")
                 return refreshed

@@ -7,7 +7,7 @@ import sqlite3
 from typing import Any
 
 from ..domain import PlaylistSafetyError
-from .schema import utc_now_iso
+from .schema import join_state_rows, split_state_rows, utc_now_iso
 
 
 class _AccountStoreMixin:
@@ -127,25 +127,30 @@ class _AccountStoreMixin:
         state_rows = self._conn.execute(
             "SELECT dirid, tid, title, song_ids_json, updated_at, song_pairs_json FROM playlist_last_state"
         ).fetchall()
+        # Archive rows stay 5 columns wide so the released v0.1.0 build can still switch back.
+        narrow_state, state_pairs = split_state_rows(state_rows)
 
         self._conn.execute(
             """
             INSERT INTO account_playlist_archive (
-                account_id, catalog_json, tracks_cache_json, last_state_json, updated_at
+                account_id, catalog_json, tracks_cache_json, last_state_json, updated_at,
+                last_state_pairs_json
             )
-            VALUES (?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?)
             ON CONFLICT(account_id) DO UPDATE SET
                 catalog_json = excluded.catalog_json,
                 tracks_cache_json = excluded.tracks_cache_json,
                 last_state_json = excluded.last_state_json,
-                updated_at = excluded.updated_at
+                updated_at = excluded.updated_at,
+                last_state_pairs_json = excluded.last_state_pairs_json
             """,
             (
                 current_id,
                 json.dumps([list(r) for r in catalog_rows], ensure_ascii=False),
                 json.dumps([list(r) for r in tracks_rows], ensure_ascii=False),
-                json.dumps([list(r) for r in state_rows], ensure_ascii=False),
+                json.dumps(narrow_state, ensure_ascii=False),
                 now,
+                json.dumps(state_pairs, ensure_ascii=False),
             ),
         )
 
@@ -156,7 +161,7 @@ class _AccountStoreMixin:
 
         # 3) Restore incoming account's archived playlist tables if previously seen
         archived = self._conn.execute(
-            "SELECT catalog_json, tracks_cache_json, last_state_json "
+            "SELECT catalog_json, tracks_cache_json, last_state_json, last_state_pairs_json "
             "FROM account_playlist_archive WHERE account_id = ?",
             (new_id,),
         ).fetchone()
@@ -183,10 +188,7 @@ class _AccountStoreMixin:
                     [tuple(r) for r in restored_tracks],
                 )
             if restored_state:
-                normalized_state = [
-                    (tuple(r) if len(r) >= 6 else (*tuple(r), None))
-                    for r in restored_state
-                ]
+                normalized_state = join_state_rows(restored_state, archived[3])
                 self._conn.executemany(
                     """
                     INSERT INTO playlist_last_state (

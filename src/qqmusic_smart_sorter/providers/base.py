@@ -109,6 +109,10 @@ class FeatureProvider(ABC):
     def embedding_model_name(self) -> str:
         return ""
 
+    async def aclose(self) -> None:
+        """Release network resources held by the provider (no-op by default)."""
+        return None
+
     @abstractmethod
     async def analyze_songs(
         self,

@@ -19,7 +19,14 @@ from qqmusic_api.models.base import Song
 
 from ..config import AIProviderMode, Settings
 from ..domain import detect_song_version
-from ..providers import FeatureProvider, SongMusicProfile, SongNativeFeatures, create_provider
+from ..providers import (
+    FeatureProvider,
+    SongMusicProfile,
+    SongNativeFeatures,
+    close_provider_quietly,
+    create_provider,
+)
+from ..providers.send_policy import LyricGate, reset_lyric_gate, set_lyric_gate
 from ..qqmusic import SafeQQMusicClient
 from ..qqmusic.client import validate_complete
 from ..storage import SongCacheDB
@@ -107,6 +114,28 @@ def provider_inputs(songs: Sequence[SongNativeFeatures], include_lyric: bool) ->
                                  "fetch_errors": []}) for s in songs]
 
 
+def combined_lyric_gate(include_lyric: bool, gate: LyricGate | None) -> LyricGate:
+    """Lyrics may leave only if allowed at start AND still allowed at the moment of each send."""
+    def _gate() -> bool:
+        allowed_now = True if gate is None else bool(gate())  # may raise OutboundCancelled
+        return bool(include_lyric) and allowed_now
+
+    return _gate
+
+
+async def enrich_with_gate(
+    provider: FeatureProvider,
+    songs: Sequence[SongNativeFeatures],
+    gate: LyricGate,
+) -> list[SongMusicProfile]:
+    """Run `provider.enrich_profiles` with `gate` re-checked before every actual send."""
+    token = set_lyric_gate(gate)
+    try:
+        return await provider.enrich_profiles(songs)
+    finally:
+        reset_lyric_gate(token)
+
+
 async def coalesce_ai_enrichment(
     *,
     missing_ai: Sequence[SongNativeFeatures],
@@ -116,9 +145,18 @@ async def coalesce_ai_enrichment(
     refresh_ai: bool = False,
     auth_scope: Hashable | None = None,
     provider_scope: Hashable | None = None,
+    lyric_gate: LyricGate | None = None,
+    close_after: bool = False,
 ) -> list[SongMusicProfile]:
-    """Coalesce identical in-flight AI profile enrichment calls scoped by DB, auth, source, and policy."""
+    """Coalesce identical in-flight AI profile enrichment calls scoped by DB, auth, source, and policy.
+
+    With `close_after=True` the provider's lifetime is owned here: the shared task that
+    actually uses it closes it when done; a caller whose provider was never used (it joined
+    an existing task, or the task never started) closes its own provider.
+    """
     if not missing_ai:
+        if close_after:
+            await close_provider_quietly(provider)
         return []
     db_scope = str(db.db_path.resolve())
     effective_auth = auth_scope if auth_scope is not None else db.session()
@@ -134,8 +172,24 @@ async def coalesce_ai_enrichment(
         tuple(int(s.song_id) for s in missing_ai),
     )
     sanitized = provider_inputs(missing_ai, include_lyric)
+    gate = combined_lyric_gate(include_lyric, lyric_gate)
     sf = _get_loop_singleflight()
-    return await sf.do(key, lambda: provider.enrich_profiles(sanitized))
+    started = False
+
+    async def _run() -> list[SongMusicProfile]:
+        nonlocal started
+        started = True
+        try:
+            return await enrich_with_gate(provider, sanitized, gate)
+        finally:
+            if close_after:
+                await close_provider_quietly(provider)
+
+    try:
+        return await sf.do(key, _run)
+    finally:
+        if close_after and not started:
+            await close_provider_quietly(provider)
 
 
 async def enrich_playlist_tracks(
@@ -152,6 +206,8 @@ async def enrich_playlist_tracks(
     auth_scope: Hashable | None = None,
     source_scope: Hashable | None = None,
     provider_scope: Hashable | None = None,
+    lyric_gate: LyricGate | None = None,
+    close_provider: bool = False,
 ) -> tuple[list[SongNativeFeatures], list[SongMusicProfile], int, int, int]:
     """Resolve native signals & AI profiles for `songs` using SQLite cache + degraded-fetch protection.
 
@@ -162,97 +218,121 @@ async def enrich_playlist_tracks(
 
     Returns `(ordered_natives, ordered_profiles, native_cache_hits, ai_cache_hits, degraded_native_count)`.
     """
-    song_ids = [s.id for s in songs]
-    native_map = {} if refresh_native else db.get_native_map(song_ids)
+    # With `close_provider=True` the provider is closed here unless handed to the shared AI task.
+    handed_off = False
+    try:
+        song_ids = [s.id for s in songs]
+        native_map = {} if refresh_native else db.get_native_map(song_ids)
 
-    seen_missing: set[int] = set()
-    missing_native_songs: list[Song] = []
-    for s in songs:
-        if s.id not in native_map and s.id not in seen_missing:
-            seen_missing.add(s.id)
-            missing_native_songs.append(s)
+        seen_missing: set[int] = set()
+        missing_native_songs: list[Song] = []
+        for s in songs:
+            if s.id not in native_map and s.id not in seen_missing:
+                seen_missing.add(s.id)
+                missing_native_songs.append(s)
 
-    native_hits = sum(1 for s in songs if s.id in native_map)
-    degraded_count = 0
-    db_scope = str(db.db_path.resolve())
-    effective_auth = auth_scope if auth_scope is not None else db.session()
-    effective_source = source_scope if source_scope is not None else id(fetch_native_fn)
+        native_hits = sum(1 for s in songs if s.id in native_map)
+        degraded_count = 0
+        db_scope = str(db.db_path.resolve())
+        effective_auth = auth_scope if auth_scope is not None else db.session()
+        effective_source = source_scope if source_scope is not None else id(fetch_native_fn)
 
-    if missing_native_songs:
-        preserved = db.get_native_map(song_ids) if refresh_native and not include_lyric else {}
-        sf = _get_loop_singleflight()
-        total_missing = len(missing_native_songs)
-        for idx, s in enumerate(missing_native_songs, start=1):
-            if on_progress is not None:
-                on_progress("fetching_native", idx, total_missing, f"限速拉取原生信号 ({idx}/{total_missing}): {s.name}")
+        if missing_native_songs:
+            preserved = db.get_native_map(song_ids) if refresh_native and not include_lyric else {}
+            sf = _get_loop_singleflight()
+            total_missing = len(missing_native_songs)
+            for idx, s in enumerate(missing_native_songs, start=1):
+                if on_progress is not None:
+                    on_progress("fetching_native", idx, total_missing, f"限速拉取原生信号 ({idx}/{total_missing}): {s.name}")
 
-            if not refresh_native:
-                fresh_cached = db.get_native_map([s.id]).get(s.id)
-                if fresh_cached is not None:
-                    native_map[s.id] = fresh_cached
-                    continue
+                if not refresh_native:
+                    fresh_cached = db.get_native_map([s.id]).get(s.id)
+                    if fresh_cached is not None:
+                        native_map[s.id] = fresh_cached
+                        continue
 
-            native_key = (
-                "native",
-                db_scope,
-                effective_auth,
-                effective_source,
-                bool(include_lyric),
-                bool(refresh_native),
-                int(s.id),
-                int(getattr(s, "type", 0) or 0),
-                str(getattr(s, "mid", "") or ""),
-            )
-            feat = await sf.do(native_key, lambda song=s: fetch_native_fn(song))  # type: ignore[arg-type,misc]
-            native_map[s.id] = feat
-            if feat.fetch_degraded:
-                degraded_count += 1
-            else:
-                if s.id in preserved:
-                    feat = feat.model_copy(update={"lyric_snippet": preserved[s.id].lyric_snippet})
-                    native_map[s.id] = feat
-                db.upsert_native([feat])
+                native_key = (
+                    "native",
+                    db_scope,
+                    effective_auth,
+                    effective_source,
+                    bool(include_lyric),
+                    bool(refresh_native),
+                    int(s.id),
+                    int(getattr(s, "type", 0) or 0),
+                    str(getattr(s, "mid", "") or ""),
+                )
+                feat = await sf.do(native_key, lambda song=s: fetch_native_fn(song))  # type: ignore[arg-type,misc]
+                native_map[s.id] = feat
+                if feat.fetch_degraded:
+                    degraded_count += 1
+                else:
+                    if s.id in preserved:
+                        feat = feat.model_copy(update={"lyric_snippet": preserved[s.id].lyric_snippet})
+                        native_map[s.id] = feat
+                    db.upsert_native([feat])
 
-    ordered_natives = [native_map[s.id] for s in songs]
+        ordered_natives = [native_map[s.id] for s in songs]
 
-    # Backfill missing cover_url for songs cached prior to cover_url support (0 extra API calls)
-    backfill_missing_covers(tracks, ordered_natives, db, native_map=native_map)
+        # Backfill missing cover_url for songs cached prior to cover_url support (0 extra API calls)
+        backfill_missing_covers(tracks, ordered_natives, db, native_map=native_map)
 
-    provider_key = provider.cache_key
-    profile_map = {} if refresh_ai else db.get_profile_map(song_ids, provider_key)
-    missing_ai = [
-        native_map[sid]
-        for sid in dict.fromkeys(song_ids)
-        if sid not in profile_map
-    ]
-    ai_hits = sum(1 for s in songs if s.id in profile_map)
-
-    if missing_ai:
-        if on_progress is not None:
-            on_progress(
-                "analyzing_ai",
-                0,
-                len(missing_ai),
-                f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
-            )
-        new_profiles = await coalesce_ai_enrichment(
-            missing_ai=missing_ai,
-            db=db,
-            provider=provider,
-            include_lyric=include_lyric,
-            refresh_ai=refresh_ai,
-            auth_scope=effective_auth,
-            provider_scope=provider_scope,
-        )
-        cacheable_profiles = [
-            p for p in new_profiles if not native_map[p.song_id].fetch_degraded
+        provider_key = provider.cache_key
+        profile_map = {} if refresh_ai else db.get_profile_map(song_ids, provider_key)
+        missing_ai = [
+            native_map[sid]
+            for sid in dict.fromkeys(song_ids)
+            if sid not in profile_map
         ]
-        db.upsert_profiles(cacheable_profiles, provider_key)
-        for p in new_profiles:
-            profile_map[p.song_id] = p
+        ai_hits = sum(1 for s in songs if s.id in profile_map)
 
-    ordered_profiles = [profile_map[s.id] for s in songs]
-    return ordered_natives, ordered_profiles, native_hits, ai_hits, degraded_count
+        if missing_ai:
+            if on_progress is not None:
+                on_progress(
+                    "analyzing_ai",
+                    0,
+                    len(missing_ai),
+                    f"正在调用 {provider_key} 为 {len(missing_ai)} 首歌生成乐评画像与向量...",
+                )
+            handed_off = close_provider
+            new_profiles = await coalesce_ai_enrichment(
+                close_after=close_provider,
+                missing_ai=missing_ai,
+                db=db,
+                provider=provider,
+                include_lyric=include_lyric,
+                refresh_ai=refresh_ai,
+                auth_scope=effective_auth,
+                provider_scope=provider_scope,
+                lyric_gate=lyric_gate,
+            )
+            cacheable_profiles = [
+                p for p in new_profiles if not native_map[p.song_id].fetch_degraded
+            ]
+            db.upsert_profiles(cacheable_profiles, provider_key)
+            for p in new_profiles:
+                profile_map[p.song_id] = p
+
+        ordered_profiles = [profile_map[s.id] for s in songs]
+        return ordered_natives, ordered_profiles, native_hits, ai_hits, degraded_count
+
+    finally:
+        if close_provider and not handed_off:
+            await close_provider_quietly(provider)
+
+
+def ordered_identity(tid: int, pairs: Sequence[tuple[int, int]]) -> tuple[int, tuple[tuple[int, int, int], ...]]:
+    """Playlist identity used for invalidation: tid + ordered (song_id, song_type, occurrence).
+
+    Comparing IDs alone misses a swap of the same ID with different types, e.g. (1,0)<->(1,1).
+    """
+    seen: dict[tuple[int, int], int] = {}
+    items: list[tuple[int, int, int]] = []
+    for sid, stype in pairs:
+        key = (int(sid), int(stype or 0))
+        seen[key] = seen.get(key, 0) + 1
+        items.append((*key, seen[key]))
+    return int(tid), tuple(items)
 
 
 async def patrol_playlists_diff(
@@ -262,16 +342,26 @@ async def patrol_playlists_diff(
     session: tuple[int,int] | None = None,
     active_dirid: int | None = None,
     loaded_song_ids_by_dirid: dict[int, list[int]] | None = None,
+    loaded_identity_by_dirid: dict[int, tuple] | None = None,
 ) -> DiffPatrolResult:
     """Patrol tracked playlists (and optional `active_dirid`) with `(songnum, update_time)` fingerprint skip.
 
-    Used by BOTH Web `/api/diff` and CLI `qmss diff`.
+    Used by BOTH Web `/api/diff` and CLI `qmss diff`. Loaded contexts are compared by
+    `ordered_identity` (preferred) or, for legacy callers, by song IDs only.
     """
     session = session or db.session()
     db.check_session(session)
     tracked_map = db.list_playlist_states()
     cached_tracks_map = db.load_all_playlist_tracks_cache()
     loaded_ids = loaded_song_ids_by_dirid or {}
+    loaded_idents = loaded_identity_by_dirid or {}
+
+    def _loaded_differs(dirid: int, tid: int, pairs: Sequence[tuple[int, int]]) -> bool:
+        if dirid in loaded_idents:
+            return loaded_idents[dirid] != ordered_identity(tid, pairs)
+        if dirid in loaded_ids:
+            return loaded_ids[dirid] != [sid for sid, _ in pairs]
+        return False
 
     playlists = await client.list_created_playlists()
     valid = [pl for pl in playlists if not pl.invalid]
@@ -334,14 +424,15 @@ async def patrol_playlists_diff(
             cur_titles = [s.name for s in current_songs]
 
             if dirid == active_dirid:
-                prev_ids = (
-                    loaded_ids.get(dirid)
-                    if dirid in loaded_ids
-                    else ([int(t["song_id"]) for t in cached.tracks] if cached else None)
-                )
-                cur_ids_for_active = [sid for sid, _ in cur_pairs]
-                if prev_ids is not None and prev_ids != cur_ids_for_active:
-                    active_changed = True
+                if dirid in loaded_idents or dirid in loaded_ids:
+                    active_changed = _loaded_differs(dirid, pl.id, cur_pairs)
+                elif cached is not None:
+                    cached_pairs = [
+                        (int(t["song_id"]), int(t.get("song_type", 0))) for t in cached.tracks
+                    ]
+                    active_changed = ordered_identity(cached.tid, cached_pairs) != ordered_identity(
+                        pl.id, cur_pairs
+                    )
 
         saved = tracked_map.get(dirid)
         if saved is not None and saved.tid == pl.id:
@@ -380,7 +471,7 @@ async def patrol_playlists_diff(
                 tracks=[t.to_dict() for t in track_metas],
                 cloud_update_time=cloud_ut,
             )
-            if dirid in loaded_ids and loaded_ids[dirid] != [t.song_id for t in track_metas]:
+            if _loaded_differs(dirid, tid, [(t.song_id, t.song_type) for t in track_metas]):
                 changed_dirids.add(dirid)
 
         invalidated_dirids: set[int] = set()
@@ -411,7 +502,7 @@ async def patrol_playlists_diff(
     )
 
 
-async def refresh_missing_version_profiles(
+async def _refresh_missing_version_profiles_impl(
     settings: Settings,
     db: SongCacheDB,
     *,
@@ -419,6 +510,7 @@ async def refresh_missing_version_profiles(
     provider: FeatureProvider | None = None,
     batch_size: int = 12,
     on_progress: Callable[[int, int, str], None] | None = None,
+    lyric_gate: LyricGate | None = None,
 ) -> VersionBackfillOutcome:
     """Incrementally re-analyze ONLY cached AI profiles missing `detected_version`.
 
@@ -475,7 +567,11 @@ async def refresh_missing_version_profiles(
                 total,
                 f"正在由 AI 识别第 {start + 1}~{end} / {total} 首曲目的精细版本（每批自动存盘）...",
             )
-        refreshed_chunk = await ai_provider.enrich_profiles(provider_inputs(chunk, settings.include_lyric))
+        refreshed_chunk = await enrich_with_gate(
+            ai_provider,
+            provider_inputs(chunk, settings.include_lyric),
+            combined_lyric_gate(settings.include_lyric, lyric_gate),
+        )
         db.upsert_profiles(refreshed_chunk, provider_key)
 
         for prof in refreshed_chunk:
@@ -537,7 +633,7 @@ async def refresh_missing_version_profiles(
     )
 
 
-async def refresh_missing_embeddings(
+async def _refresh_missing_embeddings_impl(
     settings: Settings,
     db: SongCacheDB,
     *,
@@ -545,6 +641,7 @@ async def refresh_missing_embeddings(
     provider: FeatureProvider | None = None,
     batch_size: int = 12,
     on_progress: Callable[[int, int, str], None] | None = None,
+    lyric_gate: LyricGate | None = None,
 ) -> EmbeddingBackfillOutcome:
     """Fill missing semantic embedding vectors for cached AI profiles WITHOUT re-running LLM tagging."""
     ai_provider = provider or create_provider(settings, override_mode=override_mode)
@@ -582,7 +679,11 @@ async def refresh_missing_embeddings(
                 f"正在为第 {start + 1}~{end} / {total} 首缓存曲目补全语义向量（不重跑大模型打标）...",
             )
         texts = [prof.embedding_input_text(nat) for prof, nat, _ver in chunk]
-        vectors = await ai_provider.embed_texts(texts)
+        token = set_lyric_gate(combined_lyric_gate(settings.include_lyric, lyric_gate))
+        try:
+            vectors = await ai_provider.embed_texts(texts)
+        finally:
+            reset_lyric_gate(token)
         if len(vectors) != len(chunk):
             raise RuntimeError(
                 f"向量接口返回数量异常（期望 {len(chunk)} 条，实际 {len(vectors)} 条），已中止以避免残缺落盘。"
@@ -632,3 +733,59 @@ async def refresh_missing_embeddings(
         embedding_dim=emb_dim,
         message=summary_msg,
     )
+
+
+async def refresh_missing_version_profiles(
+    settings: Settings,
+    db: SongCacheDB,
+    *,
+    override_mode: AIProviderMode | None = None,
+    provider: FeatureProvider | None = None,
+    batch_size: int = 12,
+    on_progress: Callable[[int, int, str], None] | None = None,
+    lyric_gate: LyricGate | None = None,
+) -> VersionBackfillOutcome:
+    """Public entry; closes the provider afterwards when it was created here."""
+    owned = provider is None
+    ai_provider = provider or create_provider(settings, override_mode=override_mode)
+    try:
+        return await _refresh_missing_version_profiles_impl(
+            settings,
+            db,
+            override_mode=override_mode,
+            provider=ai_provider,
+            batch_size=batch_size,
+            on_progress=on_progress,
+            lyric_gate=lyric_gate,
+        )
+    finally:
+        if owned:
+            await close_provider_quietly(ai_provider)
+
+
+async def refresh_missing_embeddings(
+    settings: Settings,
+    db: SongCacheDB,
+    *,
+    override_mode: AIProviderMode | None = None,
+    provider: FeatureProvider | None = None,
+    batch_size: int = 12,
+    on_progress: Callable[[int, int, str], None] | None = None,
+    lyric_gate: LyricGate | None = None,
+) -> EmbeddingBackfillOutcome:
+    """Public entry; closes the provider afterwards when it was created here."""
+    owned = provider is None
+    ai_provider = provider or create_provider(settings, override_mode=override_mode)
+    try:
+        return await _refresh_missing_embeddings_impl(
+            settings,
+            db,
+            override_mode=override_mode,
+            provider=ai_provider,
+            batch_size=batch_size,
+            on_progress=on_progress,
+            lyric_gate=lyric_gate,
+        )
+    finally:
+        if owned:
+            await close_provider_quietly(ai_provider)

@@ -497,7 +497,7 @@ export async function openCompareModal(overrideLoopClosure = null) {
               <td>${c.min_seam_before.toFixed(3)} → <strong>${c.min_seam_after.toFixed(3)}</strong></td>
               <td style="white-space:nowrap;">${loopCell}</td>
               <td style="font-size:12px;color:var(--ink-2);line-height:1.55;">1. ${escapeHtml(c.head_title)}<br/>… ${escapeHtml(c.mid_title)}<br/>尾. ${escapeHtml(c.tail_title)}</td>
-              <td><button class="btn sm soft-emerald" type="button" onclick="closeModal('compareModal'); switchMode('${c.mode}')">${isCurrent ? '保持' : '采用'}</button></td>
+              <td><button class="btn sm soft-emerald" type="button" onclick="closeModal('compareModal'); adoptComparedMode('${c.mode}', ${useLoop}, ${Number(data.shuffle_seed ?? state.shuffleSeed) || 0})">${isCurrent ? '保持' : '采用'}</button></td>
             </tr>`;
           }).join('')}
         </tbody>

@@ -8,7 +8,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from ...providers import create_provider, format_safe_upstream_error
+from ...providers import OutboundCancelled, format_safe_upstream_error, provider_cache_key
 from ...services import (
     DEMO_PROVIDER_KEY,
     refresh_missing_embeddings,
@@ -70,6 +70,10 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 prog.stage = "error"
                 prog.message = "补全任务已取消"
                 raise
+            except OutboundCancelled as exc:
+                prog.stage = "error"
+                prog.message = str(exc)
+                raise HTTPException(status_code=409, detail=prog.message) from None
             except ValueError as exc:
                 safe_msg = format_safe_upstream_error(exc, extra_secrets=_active_secrets())
                 prog.stage = "error"
@@ -108,7 +112,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
             default_provider_key = DEMO_PROVIDER_KEY
         else:
             try:
-                default_provider_key = create_provider(cfg).cache_key
+                default_provider_key = provider_cache_key(cfg)  # no SDK client is created
             except Exception:
                 default_provider_key = None
 
@@ -190,6 +194,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 db,
                 override_mode=override_mode,
                 on_progress=cb,
+                lyric_gate=state.outbound_gate(state.settings),
             ),
             on_done=_done,
         )
@@ -237,6 +242,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 db,
                 override_mode=override_mode,
                 on_progress=cb,
+                lyric_gate=state.outbound_gate(state.settings),
             ),
             on_done=_done,
         )

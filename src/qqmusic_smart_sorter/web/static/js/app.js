@@ -522,6 +522,15 @@ async function switchMode(mode) {
   await refreshPreview();
 }
 
+// "采用" from the 6-mode comparison: keep exactly the basis the table was scored with
+// (same loop setting, seed and locks) instead of re-applying the mode's own default.
+async function adoptComparedMode(mode, loopClosure, shuffleSeed) {
+  state.currentMode = mode;
+  state.loopClosure = Boolean(loopClosure);
+  if (Number.isFinite(Number(shuffleSeed))) state.shuffleSeed = Number(shuffleSeed);
+  await refreshPreview();
+}
+
 async function setIncrementalOrderSource(source) {
   state.incrementalOrderSource = source === 'history' ? 'history' : 'current';
   await refreshPreview();
@@ -856,6 +865,7 @@ Object.assign(window, {
   onRowDragEnd,
   openProofModal,
   openCompareModal,
+  adoptComparedMode,
   openApplyModal,
   executeApply,
   confirmDismissRecover,

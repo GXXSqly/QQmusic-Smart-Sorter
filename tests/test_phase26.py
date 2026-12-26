@@ -388,10 +388,10 @@ def test_legacy_cache_version_backfill_endpoint(tmp_path: Path, monkeypatch: pyt
         "qqmusic_smart_sorter.services.playlist_service.create_provider",
         lambda _cfg, override_mode=None: _FakeBackfillProvider(),
     )
-    monkeypatch.setattr(
-        "qqmusic_smart_sorter.web.routes.cache.create_provider",
-        lambda _cfg, override_mode=None: _FakeBackfillProvider(),
-    )
+    # The library listing derives the cache key purely (no SDK client is ever created there).
+    from qqmusic_smart_sorter.providers import provider_cache_key
+
+    assert provider_cache_key(settings) == pkey
 
     app = create_web_app(settings)
     with TestClient(app) as client:

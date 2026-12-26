@@ -10,7 +10,13 @@ from qqmusic_api.models.base import Song
 
 from ...config import AIProviderMode
 from ...domain import PlaylistSafetyError
-from ...providers import SongNativeFeatures, create_provider, format_safe_upstream_error
+from ...providers import (
+    OutboundCancelled,
+    SongNativeFeatures,
+    create_provider,
+    format_safe_upstream_error,
+    provider_cache_key,
+)
 from ...qqmusic import SafeQQMusicClient
 from ...qqmusic.client import validate_complete
 from ...services import (
@@ -25,7 +31,7 @@ from ...services import (
     patrol_playlists_diff,
     update_context_baseline,
 )
-from ...services.playlist_service import coalesce_ai_enrichment
+from ...services.playlist_service import coalesce_ai_enrichment, ordered_identity
 from ...storage import PlaylistCatalogItem, SongCacheDB
 from ..schemas import DiffPatrolRequest, LoadPlaylistRequest
 from ..serializers import confirmable_preview, serialize_catalog_items
@@ -105,8 +111,9 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             }
 
         session = state.begin_session()
-        loaded_ids = {
-            dirid: [t.song_id for t in ctx.tracks] for dirid, ctx in state.loaded.items()
+        loaded_idents = {
+            dirid: ordered_identity(ctx.tid, [(t.song_id, t.song_type) for t in ctx.tracks])
+            for dirid, ctx in state.loaded.items()
         }
 
         async def _run(client: SafeQQMusicClient):
@@ -116,7 +123,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     db,
                     session=session,
                     active_dirid=active_dirid,
-                    loaded_song_ids_by_dirid=loaded_ids,
+                    loaded_identity_by_dirid=loaded_idents,
                 )
                 return patrol_res, db.list_playlist_states()
 
@@ -161,16 +168,24 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                 if selected_mode == AIProviderMode.NATIVE_ONLY
                 else DEMO_PROVIDER_KEY
             )
-            provider = None
         else:
             try:
-                provider = create_provider(cfg, override_mode=req.provider)
+                # Pure computation: no SDK client is created until a request will really be sent.
+                provider_key = provider_cache_key(cfg, override_mode=req.provider)
             except Exception as exc:
                 raise HTTPException(
                     status_code=400,
                     detail=format_safe_upstream_error(exc, action="特征引擎初始化失败"),
                 ) from exc
-            provider_key = provider.cache_key
+
+        def _make_provider():
+            try:
+                return create_provider(cfg, override_mode=req.provider)
+            except Exception as exc:
+                raise HTTPException(
+                    status_code=400,
+                    detail=format_safe_upstream_error(exc, action="特征引擎初始化失败"),
+                ) from exc
 
         # Fast Path 1: In-memory session cache (<5 ms, 0 network calls)
         if state.demo_mode or (not req.force_cloud and not req.refresh_native and not req.refresh_ai):
@@ -180,6 +195,17 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     db.check_session(session)
                     db.check_playlist(dirid, existing_ctx.tid)
                     saved_state = db.get_playlist_state(dirid)
+                    cached_now = db.load_playlist_tracks_cache(dirid)
+                memory_stale = cached_now is not None and ordered_identity(
+                    cached_now.tid,
+                    [(int(t["song_id"]), int(t.get("song_type", 0))) for t in cached_now.tracks],
+                ) != ordered_identity(
+                    existing_ctx.tid, [(t.song_id, t.song_type) for t in existing_ctx.tracks]
+                )
+                if memory_stale:
+                    state.loaded.pop(dirid, None)
+                    existing_ctx = None
+            if existing_ctx is not None and existing_ctx.provider_key == provider_key:
                 update_context_baseline(existing_ctx, saved_state)
                 res = get_or_compute_sort(
                     existing_ctx, mode=default_sort_mode_for_context(existing_ctx)
@@ -219,11 +245,12 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         ai_hits = len(tracks) - len(missing_ai)
 
                         if missing_ai:
-                            if provider is None:
+                            if state.demo_mode:
                                 raise HTTPException(
                                     status_code=500,
                                     detail="演示沙盒曲目画像缺失，请重启 `qmss ui --demo`。",
                                 )
+                            provider = _make_provider()
                             prog = LoadProgressState(
                                 stage="analyzing_ai",
                                 current=0,
@@ -240,12 +267,18 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                                     refresh_ai=req.refresh_ai,
                                     auth_scope=(session, bool(state.demo_mode)),
                                     provider_scope=("ai_studio", id(state), id(cfg)),
+                                    lyric_gate=state.outbound_gate(cfg),
+                                    close_after=True,
                                 )
                             except asyncio.CancelledError:
                                 if state.progress.get(dirid) is prog:
                                     prog.stage = "error"
                                     prog.message = "加载已取消"
                                 raise
+                            except OutboundCancelled as exc:
+                                prog.stage = "error"
+                                prog.message = str(exc)
+                                raise HTTPException(409, prog.message) from None
                             except Exception as exc:
                                 prog.stage = "error"
                                 prog.message = format_safe_upstream_error(exc)
@@ -284,8 +317,6 @@ def build_playlists_router(state: StudioState) -> APIRouter:
 
         if state.demo_mode:
             raise HTTPException(status_code=404, detail=f"演示沙盒中不存在 dirid={dirid} 的示例歌单。")
-
-        assert provider is not None
 
         # Cloud Fetch Path
         prog = LoadProgressState(stage="reading_playlist", message="正在从 QQ 音乐云端读取歌单曲目...")
@@ -378,7 +409,8 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     songs=songs,
                     tracks=tracks,
                     db=db,
-                    provider=provider,
+                    provider=_make_provider(),
+                    close_provider=True,
                     fetch_native_fn=_fetch_native_locked,
                     include_lyric=req.include_lyric and cfg.include_lyric,
                     refresh_native=req.refresh_native,
@@ -387,6 +419,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     auth_scope=(session, bool(state.demo_mode)),
                     source_scope=("qqmusic_studio", id(state)),
                     provider_scope=("ai_studio", id(state), id(cfg)),
+                    lyric_gate=state.outbound_gate(cfg),
                 )
                 db.check_session(session)
                 db.check_playlist(dirid, resolved_pl.tid)
@@ -426,6 +459,10 @@ def build_playlists_router(state: StudioState) -> APIRouter:
             prog.stage = "error"
             prog.message = "未读到完整歌单，请刷新。"
             raise HTTPException(409, prog.message) from exc
+        except OutboundCancelled as exc:
+            prog.stage = "error"
+            prog.message = str(exc)
+            raise HTTPException(409, prog.message) from None
         except HTTPException:
             prog.stage = "error"
             raise

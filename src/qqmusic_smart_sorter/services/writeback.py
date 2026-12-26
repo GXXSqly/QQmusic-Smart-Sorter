@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
+import time
 from collections import Counter, defaultdict, deque
 from pathlib import Path
 
@@ -131,7 +134,7 @@ async def prepare_undo(client, journal, snapshot, allow_diff):
     if snapshot.owner != journal.session[0] or (client is not None and snapshot.version != 2):
         raise PlaylistSafetyError("无法确认快照归属，仅可只读查看。")
     d, tid = snapshot.dirid, snapshot.tid
-    await catalog_entry(client, journal.db, d, tid)
+    entry = await catalog_entry(client, journal.db, d, tid)
     current = await read_tracks(client, journal.db, d, tid)
     details = restore_order_details(current, snapshot, allow_diff)
     order = details["order"]
@@ -148,6 +151,8 @@ async def prepare_undo(client, journal, snapshot, allow_diff):
     )
     return {
         "operation_id": key,
+        "playlist_title": entry[1] or snapshot.playlist_title,
+        "total": len(current),
         "message": details["note"],
         "warning": details["warning"],
         "added_count": details["added_count"],
@@ -161,6 +166,34 @@ async def prepare_undo(client, journal, snapshot, allow_diff):
 
 def _pairs(tracks):
     return [(t.song_id, t.song_type) for t in tracks]
+
+
+CONFLICT_TOKEN_TTL_SECONDS = 600
+
+
+def _conflict_digest(issued: int, account: int, dirid: int, key: str, live, kind: str) -> str:
+    payload = json.dumps([issued, account, dirid, key, kind, identities(live)], separators=(",", ":"))
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:24]
+
+
+def issue_conflict_token(account: int, dirid: int, key: str, live, kind: str, *, now: float | None = None) -> str:
+    """Short-lived token binding a dismissal to exactly the cloud order the user was shown."""
+    issued = int(now if now is not None else time.time())
+    return f"{issued}.{_conflict_digest(issued, account, dirid, key, live, kind)}"
+
+
+def conflict_token_matches(
+    token: str, account: int, dirid: int, key: str, live, kind: str, *, now: float | None = None
+) -> bool:
+    try:
+        issued_text, digest = str(token or "").split(".", 1)
+        issued = int(issued_text)
+    except ValueError:
+        return False
+    current = now if now is not None else time.time()
+    if not 0 <= current - issued <= CONFLICT_TOKEN_TTL_SECONDS:
+        return False
+    return digest == _conflict_digest(issued, account, dirid, key, live, kind)
 
 
 def _backup(folder, owner, op, title, live, target):
@@ -264,8 +297,14 @@ async def execute(
     *,
     recover: bool = False,
     acknowledge_conflict: bool = False,
+    conflict_token: str = "",
 ):
-    """Validate inside the lock. A persisted claim can only enter the read-only path."""
+    """Validate inside the lock. A persisted claim can only enter the read-only path.
+
+    Dismissing a pause requires `conflict_token` issued by an earlier read-only check for
+    the very same cloud order; if the cloud changed since, the pause stays and the new
+    difference (with a fresh token) is returned instead.
+    """
     db, session = journal.db, journal.session
     d, tid = confirmation.dirid, confirmation.tid
     if client is not None and (session[0] <= 0 or getattr(client, "account_id", session[0]) != session[0]):
@@ -285,6 +324,7 @@ async def execute(
         local = op.status == "local"
         expected = [tuple(t[:2]) for t in op.plan["target"]]
         cloud_read_failed = False
+        sent = False
         try:
             try:
                 entry = await catalog_entry(client, db, d, tid)
@@ -316,6 +356,7 @@ async def execute(
 
                     guard()
                     hooks = {"before_send": guard} if isinstance(client, SafeQQMusicClient) else {}
+                    sent = True
                     accepted = await client.reorder_songs_safe(
                         dirid=d, tid=tid, current_songs=_pairs(live), target_songs=expected, **hooks
                     )
@@ -362,6 +403,23 @@ async def execute(
                         f"移除 {cloud_diff['removed_count']} 首），绝未自动重试。{snap_hint}"
                     )
                 if recover and acknowledge_conflict:
+                    if not conflict_token_matches(conflict_token, session[0], d, op.key, live, conflict_kind):
+                        return {
+                            "ok": False,
+                            "status": "local" if local else "pending",
+                            "conflict_kind": conflict_kind,
+                            "cloud_diff": cloud_diff,
+                            "can_dismiss": True,
+                            "conflict_token": issue_conflict_token(session[0], d, op.key, live, conflict_kind),
+                            "conflict_changed": True,
+                            "snapshot_id": snapshot,
+                            "operation_id": op.key,
+                            "dirid": d,
+                            "message": (
+                                "云端顺序与你刚才查看的不同（或确认已超时），暂停保持不变。"
+                                "请查看下面的最新差异后再决定是否解除。 " + msg
+                            ),
+                        }, None
                     dismissed = {
                         "ok": True,
                         "dismissed": True,
@@ -381,6 +439,7 @@ async def execute(
                     "conflict_kind": conflict_kind,
                     "cloud_diff": cloud_diff,
                     "can_dismiss": True,
+                    "conflict_token": issue_conflict_token(session[0], d, op.key, live, conflict_kind),
                     "snapshot_id": snapshot,
                     "operation_id": op.key,
                     "dirid": d,
@@ -404,9 +463,18 @@ async def execute(
                 if isinstance(exc, PlaylistSafetyError):
                     raise
                 raise PlaylistSafetyError("未提交。请检查网络、歌单和快照目录后重试。") from None
-            if cloud_read_failed:
+            if cloud_read_failed and sent:
+                conflict_kind = "readback_failed"
+                msg = (
+                    "调整请求已发出，但回读云端未能得到完整结果，云端可能已经改变。"
+                    "结果待核验，已暂停这张歌单的写入；请稍后只读核验，不要重复提交。"
+                )
+            elif cloud_read_failed:
                 conflict_kind = "network_error"
-                msg = "只读核验失败（无法读取完整云端歌单），未修改云端也未解除暂停，请检查网络后再次核验。"
+                msg = (
+                    "只读核验失败（无法读取完整云端歌单）。本次核验没有重发任何写入，"
+                    "暂停保持不变，请检查网络后再次核验。"
+                )
             elif local:
                 conflict_kind = "local_persist_failed"
                 msg = "云端已核验一致，但本地保存失败，仍待恢复。请再次只读核验以补齐本地记录，不要重复提交。"

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
@@ -9,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -145,7 +146,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
             catalog_json TEXT NOT NULL,
             tracks_cache_json TEXT NOT NULL,
             last_state_json TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            last_state_pairs_json TEXT
         );
         """
     )
@@ -161,4 +163,66 @@ def init_schema(conn: sqlite3.Connection) -> None:
     }
     if "song_pairs_json" not in state_cols:
         conn.execute("ALTER TABLE playlist_last_state ADD COLUMN song_pairs_json TEXT")
+    archive_cols = {
+        row[1] for row in conn.execute("PRAGMA table_info(account_playlist_archive)").fetchall()
+    }
+    if "last_state_pairs_json" not in archive_cols:
+        conn.execute("ALTER TABLE account_playlist_archive ADD COLUMN last_state_pairs_json TEXT")
+    _split_wide_archive_rows(conn)
     conn.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+
+
+def split_state_rows(rows) -> tuple[list[list[object]], dict[str, list[object]]]:
+    """Keep archived baselines in the 5-column layout every released version can restore.
+
+    Song types go to a side map `{dirid: [updated_at, song_ids_json, song_pairs_json]}` so an
+    older build that re-archives the account simply leaves stale side data, which is then
+    ignored on restore because it no longer matches the 5-column row.
+    """
+    narrow: list[list[object]] = []
+    pairs: dict[str, list[object]] = {}
+    for row in rows:
+        values = list(row)
+        narrow.append(values[:5])
+        if len(values) >= 6 and values[5]:
+            pairs[str(values[0])] = [values[4], values[3], values[5]]
+    return narrow, pairs
+
+
+def join_state_rows(rows, pairs_json: str | None) -> list[tuple[object, ...]]:
+    """Re-attach song types only when they still describe exactly the same baseline row."""
+    try:
+        side = json.loads(pairs_json) if pairs_json else {}
+    except (TypeError, ValueError):
+        side = {}
+    joined: list[tuple[object, ...]] = []
+    for row in rows:
+        values = list(row)
+        base = values[:5]
+        inline = values[5] if len(values) >= 6 else None
+        extra = side.get(str(base[0])) if isinstance(side, dict) else None
+        pairs = inline
+        if pairs is None and isinstance(extra, list) and len(extra) == 3:
+            if extra[0] == base[4] and extra[1] == base[3]:
+                pairs = extra[2]
+        joined.append((*base, pairs))
+    return joined
+
+
+def _split_wide_archive_rows(conn: sqlite3.Connection) -> None:
+    rows = conn.execute(
+        "SELECT account_id, last_state_json, last_state_pairs_json FROM account_playlist_archive"
+    ).fetchall()
+    for account_id, state_json, pairs_json in rows:
+        try:
+            state = json.loads(state_json)
+        except (TypeError, ValueError):
+            continue
+        if not any(len(r) > 5 for r in state):
+            continue
+        narrow, pairs = split_state_rows(join_state_rows(state, pairs_json))
+        conn.execute(
+            "UPDATE account_playlist_archive SET last_state_json=?, last_state_pairs_json=? "
+            "WHERE account_id=?",
+            (json.dumps(narrow, ensure_ascii=False), json.dumps(pairs, ensure_ascii=False), account_id),
+        )

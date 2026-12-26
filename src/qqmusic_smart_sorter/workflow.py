@@ -44,6 +44,7 @@ from .services import (
     patrol_playlists_diff,
     select_playlist,
 )
+from .services.playlist_loader import resolve_compare_loop_closure
 from .services.writeback import execute, prepare, prepare_undo
 from .sorting import SortResult, compute_fusion_similarity_matrix, sort_playlist
 from .storage import PlaylistSnapshot, SnapshotManager, SongCacheDB
@@ -89,19 +90,68 @@ def parse_lock_specs(specs: Sequence[str], n: int) -> dict[int, int]:
     return locked
 
 
-async def _require_credential(settings: Settings, console: Console) -> Credential:
-    store = KeyringCredentialStore(
+def _credential_store(settings: Settings) -> KeyringCredentialStore:
+    return KeyringCredentialStore(
         service_name=settings.keyring_service_name,
         account_name=settings.keyring_account_name,
     )
+
+
+def _same_login(a: Credential | None, b: Credential | None) -> bool:
+    if a is None or b is None:
+        return a is b
+    return (a.musicid, a.musickey) == (b.musicid, b.musickey)
+
+
+def _safe_load(store: KeyringCredentialStore) -> Credential | None:
+    try:
+        return store.load()
+    except Exception:
+        return None
+
+
+async def _require_credential(settings: Settings, console: Console) -> Credential:
+    """Validate the stored credential online. Never saves: see `_require_account`."""
     cred = await load_or_refresh_credential(
-        store,
+        _credential_store(settings),
         device_path=settings.device_cache_path,
         on_status=console.print,
+        persist_refreshed=False,
     )
     if cred is None:
         raise RuntimeError("未检测到有效本机登录态，请先运行 `qmss login --method wx`（或在网页端点击扫码登录）。")
     return cred
+
+
+async def _require_account(settings: Settings, console: Console) -> tuple[Credential, tuple[int, int]]:
+    """Validate the login, then commit it only if nobody logged in/out meanwhile.
+
+    The account generation and the keyring credential are captured BEFORE validation. After
+    the (slow, networked) check returns, both are re-checked inside the shared short account
+    mutex (SQLite `BEGIN IMMEDIATE`, also used by web/CLI login, logout and refresh). A stale
+    result is never saved to the keyring and never re-activates an old account.
+    """
+    db_path = settings.data_dir / "songs_profile.db"
+    store = _credential_store(settings)
+    with SongCacheDB(db_path) as db:
+        before = db.session()
+    loaded = _safe_load(store)
+    cred = await _require_credential(settings, console)
+    changed = PlaylistSafetyError("登录状态在校验期间发生变化（可能已切换或退出账号），请重新运行命令。")
+    with SongCacheDB(db_path) as db:
+        if db.session() != before:
+            raise changed
+        with db.atomic(before):
+            current = _safe_load(store)
+            if not _same_login(current, loaded):
+                raise changed
+            if current is not None:
+                if current.musicid != cred.musicid:
+                    raise changed
+                if not _same_login(current, cred):
+                    store.save(cred)  # refreshed credential of the very same account
+            session = db.activate(cred.musicid)
+    return cred, session
 
 
 async def _enrich_with_rich_progress(
@@ -180,9 +230,7 @@ async def _load_cli_playlist_tracks(
 async def list_playlists_workflow(settings: Settings, *, console: Console) -> None:
     """Read-only display of all user-created playlists + local SQLite cache stats."""
     settings.ensure_local_dirs()
-    cred = await _require_credential(settings, console)
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
-        session = account_db.activate(cred.musicid)
+    cred, session = await _require_account(settings, console)
 
     async with SafeQQMusicClient(
         cred,
@@ -250,9 +298,7 @@ async def sort_playlist_workflow(
 ) -> SortResult | None:
     """Full sort pipeline backed by shared `services/`: fetch -> cache/enrich -> sort -> dry-run/apply."""
     settings.ensure_local_dirs()
-    cred = await _require_credential(settings, console)
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
-        session = account_db.activate(cred.musicid)
+    cred, session = await _require_account(settings, console)
     if apply and not operation_id:
         raise PlaylistSafetyError("请先预览，再用预览给出的 --operation 操作号确认。")
 
@@ -435,11 +481,13 @@ async def undo_snapshot_workflow(
     mgr = SnapshotManager(settings.snapshot_dir)
     try:
         snapshot = mgr.load_snapshot(snapshot_id)
-    except (FileNotFoundError, ValueError) as exc:
-        raise PlaylistSafetyError(str(exc)) from None
-    cred = await _require_credential(settings, console)
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
-        session = account_db.activate(cred.musicid)
+    except FileNotFoundError:
+        raise PlaylistSafetyError("快照不存在。") from None
+    except ValueError:
+        raise PlaylistSafetyError("快照损坏或版本不兼容，无法还原。") from None
+    except OSError:
+        raise PlaylistSafetyError("快照无法读取，未还原。") from None
+    cred, session = await _require_account(settings, console)
 
     async with SafeQQMusicClient(
         cred,
@@ -487,10 +535,11 @@ async def recover_workflow(
     *,
     dismiss: bool = False,
     operation_id: str = "",
+    conflict_token: str = "",
 ):
-    cred = await _require_credential(settings, console)
+    cred, session = await _require_account(settings, console)
     with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
-        journal = Journal(db, db.activate(cred.musicid))
+        journal = Journal(db, session)
         key = journal.pending(dirid)
         if not key:
             raise PlaylistSafetyError("没有待核验的操作。")
@@ -511,11 +560,13 @@ async def recover_workflow(
                 journal.get(key),
                 recover=True,
                 acknowledge_conflict=dismiss,
+                conflict_token=conflict_token,
             )
             console.print(result["message"], markup=False)
             if not result["ok"] and result.get("can_dismiss"):
                 console.print(
-                    f"确认差异且不自动重试时，可解除暂停：qmss recover {dirid} --dismiss --operation {key}",
+                    "确认以上差异且不自动重试时，可在 10 分钟内解除暂停："
+                    f"qmss recover {dirid} --dismiss --operation {key} --token {result['conflict_token']}",
                     markup=False,
                 )
             return result["ok"]
@@ -534,9 +585,7 @@ async def compare_playlist_workflow(
 ) -> dict[SortMode, SortResult]:
     """Fetch a playlist ONCE, enrich/hit cache ONCE, and compare all 6 full-playlist modes side-by-side."""
     settings.ensure_local_dirs()
-    cred = await _require_credential(settings, console)
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
-        session = account_db.activate(cred.musicid)
+    cred, session = await _require_account(settings, console)
     provider = create_provider(settings, override_mode=override_provider)
 
     async with SafeQQMusicClient(
@@ -576,6 +625,7 @@ async def compare_playlist_workflow(
 
     sim = compute_fusion_similarity_matrix(ordered_natives, ordered_profiles)
     locked_positions = parse_lock_specs(lock_specs, len(songs)) if lock_specs else {}
+    loop_closure = resolve_compare_loop_closure(loop_closure)  # one basis for all 6 rows
     results: dict[SortMode, SortResult] = {}
     for mode in FULL_COMPARE_MODES:
         results[mode] = sort_playlist(
@@ -614,9 +664,7 @@ async def proof_playlist_workflow(
 ) -> dict[str, object]:
     """Read-only empirical sort proof report powered by shared `services.build_sort_proof_report`."""
     settings.ensure_local_dirs()
-    cred = await _require_credential(settings, console)
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
-        session = account_db.activate(cred.musicid)
+    cred, session = await _require_account(settings, console)
     provider = create_provider(settings, override_mode=override_provider)
 
     async with SafeQQMusicClient(
@@ -701,9 +749,7 @@ async def diff_playlists_workflow(
 ) -> list[dict[str, object]]:
     """Patrol tracked playlists with shared `(songnum, update_time)` fingerprint skip."""
     settings.ensure_local_dirs()
-    cred = await _require_credential(settings, console)
-    with SongCacheDB(settings.data_dir / "songs_profile.db") as account_db:
-        session = account_db.activate(cred.musicid)
+    cred, session = await _require_account(settings, console)
 
     with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
         tracked = db.list_playlist_states()

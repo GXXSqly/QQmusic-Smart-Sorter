@@ -4,7 +4,30 @@ from __future__ import annotations
 
 from ..config import AIProviderMode, Settings, endpoint_identity
 from .base import FeatureProvider
+from .keys import gemini_cache_key, openai_cache_key
 from .native import NativeOnlyProvider
+
+
+def provider_cache_key(settings: Settings, *, override_mode: AIProviderMode | None = None) -> str:
+    """Cache key of the provider `create_provider` would build, WITHOUT creating any SDK client."""
+    mode = override_mode or settings.ai_provider
+    if mode == AIProviderMode.NATIVE_ONLY:
+        return NativeOnlyProvider.name
+    if mode in {AIProviderMode.GEMINI_AI_STUDIO, AIProviderMode.GEMINI_VERTEX}:
+        return gemini_cache_key(mode.value, settings.gemini_model, settings.gemini_embedding_model)
+    if mode == AIProviderMode.OPENAI_COMPATIBLE:
+        return openai_cache_key(settings.openai_model or "", settings.openai_embedding_model)
+    raise ValueError(f"Unsupported AI provider mode: {mode}")
+
+
+async def close_provider_quietly(provider: FeatureProvider | None) -> None:
+    """Best-effort release of SDK resources; never raises."""
+    if provider is None:
+        return
+    try:
+        await provider.aclose()
+    except Exception:
+        pass
 
 
 def create_provider(

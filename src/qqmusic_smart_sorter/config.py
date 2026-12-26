@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from pydantic import Field, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from .runtime_paths import default_data_dir, default_snapshot_dir, get_env_file_path
 
@@ -44,6 +44,57 @@ def endpoint_identity(value: str | None) -> str:
         raise ValueError("请填写不含账号、密钥和参数的 HTTP(S) 地址。")
     port = url.port if url.port is not None else (443 if url.scheme == "https" else 80)
     return f"{url.scheme}://{url.hostname}:{port}{url.path.removesuffix('/')}"
+
+
+_KEY_ALIAS = "QMSS_OPENAI_API_KEY"
+_BIND_ALIAS = "QMSS_OPENAI_KEY_ENDPOINT"
+_URL_ALIAS = "QMSS_OPENAI_BASE_URL"
+
+
+class _BoundKeySource(PydanticBaseSettingsSource):
+    """Merge sources by priority, but read the OpenAI key and its binding as one unit.
+
+    The key and the endpoint it is bound to always come from the same source, so an old
+    key left in the process environment can never be paired with a newer endpoint written
+    to `.env`. A legacy unbound key is trusted only when that same source also names the
+    endpoint; otherwise it is dropped and the user must bind it again.
+    """
+
+    def __init__(self, settings_cls, sources) -> None:
+        super().__init__(settings_cls)
+        self._sources = tuple(sources)
+
+    def get_field_value(self, field, field_name):  # pragma: no cover - unused by __call__
+        return None, field_name, False
+
+    def __call__(self) -> dict:
+        layers = [dict(source()) for source in self._sources]  # highest priority first
+        merged: dict = {}
+        for layer in reversed(layers):
+            merged.update(layer)
+        merged.pop(_KEY_ALIAS, None)
+        merged.pop(_BIND_ALIAS, None)
+        # An explicit binding outranks an unbound legacy key from a higher-priority layer.
+        owner = next((x for x in layers if _BIND_ALIAS in x), None) or next(
+            (x for x in layers if _KEY_ALIAS in x), None
+        )
+        if owner is None:
+            return merged
+        key = owner.get(_KEY_ALIAS) or None
+        bound = owner.get(_BIND_ALIAS)
+        if bound is None:
+            url_owner = next((x for x in layers if _URL_ALIAS in x), None)
+            bound = ""
+            if key and url_owner is owner:
+                try:
+                    bound = endpoint_identity(owner.get(_URL_ALIAS))
+                except ValueError:
+                    bound = ""
+            if not bound:
+                key = None
+        merged[_KEY_ALIAS] = key
+        merged[_BIND_ALIAS] = bound
+        return merged
 
 
 class Settings(BaseSettings):
@@ -95,11 +146,27 @@ class Settings(BaseSettings):
     keyring_service_name: str = "qqmusic-smart-sorter"
     keyring_account_name: str = "default-credential"
 
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls,
+        init_settings,
+        env_settings,
+        dotenv_settings,
+        file_secret_settings,
+    ):
+        return (
+            _BoundKeySource(
+                settings_cls, (init_settings, env_settings, dotenv_settings, file_secret_settings)
+            ),
+        )
+
     @model_validator(mode="after")
     def _validate_delay_range(self) -> Settings:
         identity = endpoint_identity(self.openai_base_url)
         if self.openai_key_endpoint is None:
-            self.openai_key_endpoint = identity
+            # Only reachable when no source supplied a key; never claims a key for an endpoint.
+            self.openai_key_endpoint = "" if self.openai_api_key else identity
         if not identity or self.openai_key_endpoint != identity:
             self.openai_api_key = None
         if self.request_delay_max < self.request_delay_min:

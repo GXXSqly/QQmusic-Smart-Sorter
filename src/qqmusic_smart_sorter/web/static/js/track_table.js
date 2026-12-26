@@ -349,6 +349,9 @@ async function applyCustomOrder(order, focusAfter = null) {
         base_mode: state.currentMode,
         locked_positions: state.lockedPositions,
         loop_closure: state.loopClosure,
+        // Keep the chosen old-song source and top-new count across hand tweaks.
+        new_top_count: state.currentMode === 'incremental_insert' ? state.newTopCount : 0,
+        incremental_order_source: state.incrementalOrderSource,
       }),
     });
     if (_callbacks.acceptPreview(data, version) && focusAfter) {

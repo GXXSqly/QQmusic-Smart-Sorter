@@ -8,6 +8,7 @@ from google import genai
 from google.genai import types
 
 from .base import FeatureProvider, SongMusicProfile, SongNativeFeatures
+from .keys import gemini_cache_key
 from .native import build_native_profile
 from .prompts import (
     SYSTEM_INSTRUCTION,
@@ -16,6 +17,15 @@ from .prompts import (
     to_music_profile,
 )
 from .retry import async_retry_with_backoff
+from .send_policy import OutboundCancelled, check_outbound, outbound_songs
+
+_NO_SDK_RETRY = types.HttpOptions(retry_options=types.HttpRetryOptions(attempts=1))
+
+
+def _guarded(send):
+    """Re-check the outbound policy, then start the send (used for lyric-free requests)."""
+    check_outbound()
+    return send()
 
 
 class GeminiProvider(FeatureProvider):
@@ -52,23 +62,27 @@ class GeminiProvider(FeatureProvider):
                 raise ValueError(
                     "GOOGLE_CLOUD_PROJECT must be set in `.env` when using `gemini_vertex` mode."
                 )
-            self._client = genai.Client(vertexai=True, project=project, location=location)
+            self._client = genai.Client(
+                vertexai=True, project=project, location=location, http_options=_NO_SDK_RETRY
+            )
         else:
             if not api_key:
                 raise ValueError(
                     "GEMINI_API_KEY must be set in `.env` when using `gemini_ai_studio` mode "
                     "(or pass `--provider native_only` for zero-API-key mode)."
                 )
-            self._client = genai.Client(api_key=api_key)
+            self._client = genai.Client(api_key=api_key, http_options=_NO_SDK_RETRY)
 
     @property
     def cache_key(self) -> str:
-        emb_part = f"+{self._embedding_model}@{self._embedding_dim}" if self._embedding_model else ""
-        return f"{self._mode}:{self._model}{emb_part}"
+        return gemini_cache_key(self._mode, self._model, self._embedding_model, self._embedding_dim)
 
     @property
     def embedding_model_name(self) -> str:
         return self._embedding_model
+
+    async def aclose(self) -> None:
+        await self._client.aio.aclose()
 
     async def analyze_songs(
         self,
@@ -81,12 +95,14 @@ class GeminiProvider(FeatureProvider):
 
         for start in range(0, len(songs), self._batch_size):
             batch = songs[start : start + self._batch_size]
-            payload_json = serialize_songs_for_prompt(batch)
-            prompt = (
-                "请分析以下歌曲列表，按 JSON Schema 返回每首歌的音乐风格画像（每首 input song_id 都必须输出一条）：\n"
-                f"{payload_json}"
-            )
-            response = await self._generate_batch(prompt)
+
+            def _prompt(b=batch) -> str:
+                return (
+                    "请分析以下歌曲列表，按 JSON Schema 返回每首歌的音乐风格画像（每首 input song_id 都必须输出一条）：\n"
+                    f"{serialize_songs_for_prompt(outbound_songs(b))}"
+                )
+
+            response = await self._generate_batch(_prompt)
             parsed = self._parse_batch_response(response)
             for item in parsed.profiles:
                 results_by_id[item.song_id] = to_music_profile(item, provider_tag=self.cache_key)
@@ -110,7 +126,11 @@ class GeminiProvider(FeatureProvider):
             return None
         return types.ThinkingConfig(thinking_level=getattr(level_enum, self._thinking_level))
 
-    async def _generate_batch(self, prompt: str) -> types.GenerateContentResponse:
+    async def _generate_batch(self, build_prompt) -> types.GenerateContentResponse:
+        def prompt() -> str:
+            # Rebuilt for every single send so a lyric switch-off applies to retries too.
+            return build_prompt() if callable(build_prompt) else str(build_prompt)
+
         thinking_cfg = self._build_thinking_config()
         base_kwargs = {
             "system_instruction": SYSTEM_INSTRUCTION,
@@ -123,13 +143,15 @@ class GeminiProvider(FeatureProvider):
                 return await async_retry_with_backoff(
                     lambda: self._client.aio.models.generate_content(
                         model=self._model,
-                        contents=prompt,
+                        contents=prompt(),
                         config=types.GenerateContentConfig(**base_kwargs, thinking_config=thinking_cfg),
                     ),
                     max_retries=self._max_retries,
                     base_delay=self._retry_base_delay,
                     op_name=f"gemini.generate_content({self._model})",
                 )
+            except OutboundCancelled:
+                raise
             except Exception as exc:
                 # Gracefully fall back if a user switches .env to a non-thinking model
                 if "thinking" not in str(exc).lower():
@@ -137,7 +159,7 @@ class GeminiProvider(FeatureProvider):
         return await async_retry_with_backoff(
             lambda: self._client.aio.models.generate_content(
                 model=self._model,
-                contents=prompt,
+                contents=prompt(),
                 config=types.GenerateContentConfig(**base_kwargs),
             ),
             max_retries=self._max_retries,
@@ -174,11 +196,11 @@ class GeminiProvider(FeatureProvider):
                 types.Content(parts=[types.Part.from_text(text=t)]) for t in batch_texts
             ]
             resp = await async_retry_with_backoff(
-                lambda bc=batch_contents: self._client.aio.models.embed_content(
+                lambda bc=batch_contents: _guarded(lambda: self._client.aio.models.embed_content(
                     model=self._embedding_model,
                     contents=bc,
                     config=embed_cfg,
-                ),
+                )),
                 max_retries=self._max_retries,
                 base_delay=self._retry_base_delay,
                 op_name=f"gemini.embed_content({self._embedding_model})",
@@ -196,11 +218,11 @@ class GeminiProvider(FeatureProvider):
             fallback_dim: int | None = None
             for single_text in batch_texts:
                 single_resp = await async_retry_with_backoff(
-                    lambda st=single_text: self._client.aio.models.embed_content(
+                    lambda st=single_text: _guarded(lambda: self._client.aio.models.embed_content(
                         model=self._embedding_model,
                         contents=st,
                         config=embed_cfg,
-                    ),
+                    )),
                     max_retries=self._max_retries,
                     base_delay=self._retry_base_delay,
                     op_name=f"gemini.embed_content.single({self._embedding_model})",

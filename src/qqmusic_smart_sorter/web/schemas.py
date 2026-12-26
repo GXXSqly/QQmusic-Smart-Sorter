@@ -52,6 +52,7 @@ class UndoSnapshotRequest(BaseModel):
 class RecoverRequest(BaseModel):
     acknowledge_conflict: bool = False
     operation_id: str = ""
+    conflict_token: str = ""
 
 
 class RefreshVersionsRequest(BaseModel):
@@ -67,6 +68,8 @@ class EvaluateCustomOrderRequest(BaseModel):
     base_mode: SortMode = SortMode.SMOOTH_FLOW
     locked_positions: dict[int, int] = Field(default_factory=dict)
     loop_closure: bool | None = None
+    new_top_count: int = Field(default=0, ge=0)
+    incremental_order_source: Literal["current", "history"] = "current"
 
 
 class SortProofRequest(BaseModel):

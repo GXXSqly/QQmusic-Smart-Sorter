@@ -102,6 +102,7 @@ function conflictKindLabel(kind) {
   if (kind === 'still_source') return '云端仍是原始顺序（未生效或发送前中断）';
   if (kind === 'third_order') return '云端处于第三种顺序（既非原序也非目标）';
   if (kind === 'cloud_drifted_after_verify') return '云端曾核验一致，但之后在外部再次变动';
+  if (kind === 'readback_failed') return '调整请求已发出，但回读结果不完整（待核验）';
   return '云端顺序与待核验目标不一致';
 }
 
@@ -178,7 +179,11 @@ export async function openApplyModal() {
       }
       renderPendingWriteBanner(p, result.message);
       if (result.can_dismiss) {
-        pendingRecoverContext = { dirid: p.dirid, operation_id: result.operation_id };
+        pendingRecoverContext = {
+          dirid: p.dirid,
+          operation_id: result.operation_id,
+          conflict_token: result.conflict_token || '',
+        };
         const diff = result.cloud_diff || {};
         const snapLine = result.snapshot_id
           ? `<br/>• 已保留写前快照：<code>${escapeHtml(result.snapshot_id)}</code>（解除暂停后可在「历史快照 / 还原」中预览还原）`
@@ -303,9 +308,28 @@ export async function confirmDismissRecover() {
   try {
     const res = await api(`/api/playlists/${ctx.dirid}/recover`, {
       method: 'POST',
-      body: JSON.stringify({ acknowledge_conflict: true, operation_id: ctx.operation_id }),
+      body: JSON.stringify({
+        acknowledge_conflict: true,
+        operation_id: ctx.operation_id,
+        conflict_token: ctx.conflict_token || '',
+      }),
     });
     if (!res.ok) {
+      if (res.conflict_changed && res.can_dismiss) {
+        // Cloud changed after the user looked: keep paused and show the NEW difference.
+        pendingRecoverContext = {
+          dirid: ctx.dirid,
+          operation_id: res.operation_id,
+          conflict_token: res.conflict_token || '',
+        };
+        const diff = res.cloud_diff || {};
+        document.getElementById('recoverSummary').innerHTML = `
+          <strong>冲突类型：</strong>${escapeHtml(conflictKindLabel(res.conflict_kind))}<br/>
+          • ${escapeHtml(res.message)}<br/>
+          • 最新云端共 <strong>${diff.live_count ?? '-'}</strong> 首（较确认目标新增 ${diff.added_count ?? 0} 首、移除 ${diff.removed_count ?? 0} 首、位移 ${diff.moved_positions ?? 0} 处）<br/>
+          • <strong>安全保证：</strong>暂停仍保持，未修改云端。确认新的差异后可再次解除。
+        `;
+      }
       setInlineError('recoverInlineError', res.message || '未能解除暂停，请稍后重试。');
       showToast(res.message, true);
       return;
@@ -326,8 +350,11 @@ export async function confirmDismissRecover() {
   }
 }
 
+let undoRequestSeq = 0;
+
 export async function openSnapshotsModal() {
   pendingUndoPreview = null;
+  undoRequestSeq += 1; // drop any in-flight preview from a previous open
   document.getElementById('snapshotsModal').style.display = 'flex';
   const body = document.getElementById('snapshotsBody');
   body.innerHTML = '<div style="padding:14px;color:var(--muted);">正在读取本地快照...</div>';
@@ -380,6 +407,8 @@ export async function undoSnapshot(snapshotId) {
   const allowDiffEl = document.getElementById('undoAllowDiffCheck');
   const allowDiff = Boolean(allowDiffEl && allowDiffEl.checked);
   const box = document.getElementById('undoPreviewContainer');
+  const seq = ++undoRequestSeq;
+  pendingUndoPreview = null;
   if (box) {
     box.innerHTML = '<div class="undo-preview-box">正在实时拉取云端曲序并生成还原差异预览...</div>';
   }
@@ -388,20 +417,29 @@ export async function undoSnapshot(snapshotId) {
     const preview = await api(base + '/preview', {
       method: 'POST', body: JSON.stringify({ allow_diff: allowDiff }),
     });
+    // A newer preview, a re-open or a close happened meanwhile: never show/confirm a stale one.
+    if (seq !== undoRequestSeq || document.getElementById('snapshotsModal').style.display === 'none') return;
     pendingUndoPreview = { snapshotId, allowDiff, operation_id: preview.operation_id };
+    const listTitles = (items) => items.map(t => `《${escapeHtml(t.title)}》`).join('、');
     const addedHtml = (preview.added_tracks && preview.added_tracks.length)
-      ? `<br/>• <strong>新增曲目（将置顶，共 ${preview.added_count} 首）：</strong>${preview.added_tracks.slice(0, 6).map(t => `《${escapeHtml(t.title)}》`).join('、')}`
+      ? `<br/>• <strong>新增曲目（将置顶，共 ${preview.added_count} 首）：</strong>${listTitles(preview.added_tracks)}`
       : '';
     const removedHtml = (preview.removed_tracks && preview.removed_tracks.length)
-      ? `<br/>• <strong>已移除曲目（共 ${preview.removed_count} 首，无法找回）：</strong>${preview.removed_tracks.slice(0, 6).map(t => `《${escapeHtml(t.title)}》`).join('、')}`
+      ? `<br/>• <strong>已移除曲目（共 ${preview.removed_count} 首，无法找回）：</strong>${listTitles(preview.removed_tracks)}`
+      : '';
+    const titles = preview.titles || [];
+    const totalCount = Number(preview.total || titles.length);
+    const head = escapeHtml(titles.slice(0, 10).join(' → '));
+    const fullList = titles.length > 10
+      ? ` …<details style="margin-top:4px;"><summary>展开全部 ${titles.length} 首还原后顺序</summary><ol style="margin:6px 0 0 18px;">${titles.map(t => `<li>${escapeHtml(t)}</li>`).join('')}</ol></details>`
       : '';
     if (box) {
       box.innerHTML = `
         <div class="undo-preview-box">
-          <strong>还原前差异预览 · ${escapeHtml(preview.playlist_title || '')}（快照 ${escapeHtml(snapshotId)}）</strong><br/>
+          <strong>还原前差异预览 · 「${escapeHtml(preview.playlist_title || '未命名歌单')}」（共 ${totalCount} 首 · 快照 ${escapeHtml(snapshotId)}）</strong><br/>
           • ${escapeHtml(preview.message)}${addedHtml}${removedHtml}<br/>
           • <strong>边界说明：</strong>还原操作前也会先自动保存一份当前顺序的新快照；快照仅能恢复仍存在曲目的顺序，无法找回已删除歌曲。<br/>
-          • <strong>还原后顺序预览：</strong>${escapeHtml((preview.titles || []).slice(0, 10).join(' → '))}${(preview.titles || []).length > 10 ? ' …' : ''}
+          • <strong>还原后顺序预览：</strong>${head}${fullList}
           <div id="undoInlineError" class="inline-error-box" style="display:none;margin-top:10px;margin-bottom:0;" role="alert"></div>
           <div class="undo-preview-actions">
             <button class="btn sm" type="button" onclick="cancelUndoPreview()">取消</button>
@@ -411,6 +449,7 @@ export async function undoSnapshot(snapshotId) {
       box.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     }
   } catch (err) {
+    if (seq !== undoRequestSeq) return;
     if (box) {
       box.innerHTML = `<div class="inline-error-box">无法预览还原：${escapeHtml(err.message)}</div>`;
     }
@@ -424,6 +463,7 @@ export async function undoSnapshot(snapshotId) {
 
 export function cancelUndoPreview() {
   pendingUndoPreview = null;
+  undoRequestSeq += 1;
   const box = document.getElementById('undoPreviewContainer');
   if (box) box.innerHTML = '';
 }

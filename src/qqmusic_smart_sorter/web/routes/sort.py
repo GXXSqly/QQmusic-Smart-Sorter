@@ -16,6 +16,7 @@ from ...services import (
     get_or_compute_sort,
     refresh_context_after_apply,
 )
+from ...services.playlist_loader import resolve_compare_loop_closure
 from ...services.writeback import execute, identities
 from ...sorting import default_loop_closure_for_mode
 from ...storage import SongCacheDB
@@ -76,6 +77,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 base_mode=req.base_mode,
                 locked_positions=req.locked_positions,
                 loop_closure=req.loop_closure,
+                new_top_count=req.new_top_count,
+                incremental_order_source=req.incremental_order_source,
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -152,7 +155,13 @@ def build_sort_router(state: StudioState) -> APIRouter:
             locked_positions=req.locked_positions,
             loop_closure=req.loop_closure,
         )
-        return {"dirid": dirid, "title": ctx.title, "comparisons": comparisons}
+        return {
+            "dirid": dirid,
+            "title": ctx.title,
+            "loop_closure": resolve_compare_loop_closure(req.loop_closure),
+            "shuffle_seed": req.shuffle_seed,
+            "comparisons": comparisons,
+        }
 
     @router.post("/api/playlists/{dirid}/apply")
     async def apply_sort(dirid: int, req: ApplySortRequest) -> dict[str, Any]:
@@ -213,6 +222,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
                     journal.get(key),
                     recover=True,
                     acknowledge_conflict=acknowledge,
+                    conflict_token=req.conflict_token if req else "",
                 )
                 if live is not None or result.get("dismissed"):
                     state.loaded.pop(dirid, None)

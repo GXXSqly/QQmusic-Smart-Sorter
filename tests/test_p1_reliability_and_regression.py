@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import re
 import sqlite3
 from collections import Counter
 from contextlib import closing
@@ -168,7 +169,11 @@ def test_recovery_distinguishes_conflicts_and_requires_explicit_dismiss(tmp_path
         # Explicit user-confirmed dismiss unblocks without auto-retrying cloud write
         dismissed = client.post(
             BASE + "recover",
-            json={"acknowledge_conflict": True, "operation_id": body["operation_id"]},
+            json={
+                "acknowledge_conflict": True,
+                "operation_id": body["operation_id"],
+                "conflict_token": rec["conflict_token"],
+            },
         ).json()
         assert dismissed["ok"] is True
         assert dismissed["dismissed"] is True
@@ -204,7 +209,11 @@ def test_recovery_distinguishes_conflicts_and_requires_explicit_dismiss(tmp_path
         assert rec_third["snapshot_id"]
         assert client2.post(
             BASE + "recover",
-            json={"acknowledge_conflict": True, "operation_id": b_third["operation_id"]},
+            json={
+                "acknowledge_conflict": True,
+                "operation_id": b_third["operation_id"],
+                "conflict_token": rec_third["conflict_token"],
+            },
         ).json()["dismissed"] is True
         assert cloud2.reorder_calls == 1
 
@@ -844,8 +853,11 @@ def test_cli_snapshots_and_recover_dismiss_end_to_end(tmp_path: Path, monkeypatc
     assert "--dismiss --operation" in rec1.output
     assert body["operation_id"] in rec1.output
     assert cloud.reorder_calls == 0
+    token = re.search(r"--token (\S+)", rec1.output).group(1)
 
-    rec2 = runner.invoke(cli_app, ["recover", "54", "--dismiss", "--operation", body["operation_id"]])
+    rec2 = runner.invoke(
+        cli_app, ["recover", "54", "--dismiss", "--operation", body["operation_id"], "--token", token]
+    )
     assert rec2.exit_code == 0
     assert "解除暂停" in rec2.output
     assert cloud.reorder_calls == 0

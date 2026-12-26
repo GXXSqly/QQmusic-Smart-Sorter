@@ -97,7 +97,9 @@ def _extract_status_code(exc: BaseException) -> int | None:
 
 def is_retryable_api_error(exc: BaseException) -> bool:
     """Return True when `exc` represents a transient 429/5xx/network error safe to retry."""
-    if isinstance(exc, (ValueError, TypeError, KeyError)):
+    from .send_policy import OutboundCancelled
+
+    if isinstance(exc, (ValueError, TypeError, KeyError, OutboundCancelled)):
         return False
 
     status = _extract_status_code(exc)

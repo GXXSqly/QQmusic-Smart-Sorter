@@ -91,7 +91,7 @@ def login(
         cred = asyncio.run(
             qr_login_interactive(
                 qr_type,
-                store=store,
+                store=None,
                 open_viewer=not no_open,
                 timeout_seconds=timeout,
                 on_status=console.print,
@@ -101,9 +101,12 @@ def login(
         console.print(f"[bold red]登录失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
         raise typer.Exit(code=1) from exc
 
-    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db:
-        db.activate(cred.musicid)
+    # Keyring write + generation bump + account switch share one short account mutex.
+    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db, db.atomic():
+        store.save(cred)
         db.renew_session()
+        db.activate(cred.musicid)
+    console.print(f"登录凭证已加密保存至本机系统钥匙串（{store.backend_description()}），未写入任何明文文件。")
     summary = summarize_credential(cred)
     console.print(
         f"[bold green]登录成功！[/bold green] musicid={summary.musicid} "
@@ -116,16 +119,35 @@ def whoami() -> None:
     """Verify current credential stored in OS keyring (and auto-refresh if expired)."""
     settings = get_settings()
     store = _build_store()
+    with SongCacheDB(settings.data_dir / "songs_profile.db") as db:
+        before = db.session()
+    loaded = store.load()
     cred = asyncio.run(
         load_or_refresh_credential(
             store,
             device_path=settings.device_cache_path,
             on_status=console.print,
+            persist_refreshed=False,
         )
     )
     if cred is None:
         console.print("[yellow]当前未登录或本机凭证已失效，请运行 `qmss login` 重新扫码登录。[/yellow]")
         raise typer.Exit(code=1)
+    if loaded is not None and (loaded.musicid, loaded.musickey) != (cred.musicid, cred.musickey):
+        # Save a refreshed credential only if nobody logged in/out while we were checking.
+        with SongCacheDB(settings.data_dir / "songs_profile.db") as db, db.atomic():
+            current = store.load()
+            still_same = (
+                db.session() == before
+                and current is not None
+                and (current.musicid, current.musickey) == (loaded.musicid, loaded.musickey)
+                and current.musicid == cred.musicid
+            )
+            if still_same:
+                store.save(cred)
+        if not still_same:
+            console.print("[yellow]登录状态在校验期间发生变化，未保存刷新结果，请重新运行。[/yellow]")
+            raise typer.Exit(code=1)
 
     summary = summarize_credential(cred)
     table = Table(title="当前本机加密登录态（脱敏视图）", show_header=False)
@@ -143,9 +165,9 @@ def whoami() -> None:
 def logout() -> None:
     """Delete saved QQ Music credential from the local OS keyring."""
     store = _build_store()
-    removed = store.delete()
-    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db:
+    with SongCacheDB(get_settings().data_dir / "songs_profile.db") as db, db.atomic():
         db.renew_session()
+        removed = store.delete()
     if removed:
         console.print(f"[green]已从本机钥匙串（{store.backend_description()}）清除登录凭证。[/green]")
     else:
@@ -313,7 +335,7 @@ def compare(
     loop: bool | None = typer.Option(
         None,
         "--loop/--no-loop",
-        help="Compare all 6 modes under a unified cyclic wrap-around (#N -> #1) or linear denominator (default: auto by mode).",
+        help="Compare all 6 modes under a unified cyclic wrap-around (#N -> #1) or linear denominator (default: unified cyclic).",
     ),
 ) -> None:
     """Fetch a playlist once and compare all 6 full-playlist listening modes side-by-side."""
@@ -650,6 +672,11 @@ def recover(
         "--operation",
         help="Pending operation ID required together with --dismiss.",
     ),
+    token: str = typer.Option(
+        "",
+        "--token",
+        help="Conflict token printed by the last read-only check (binds --dismiss to what you saw).",
+    ),
 ) -> None:
     """Check an interrupted sync or restore without sending a reorder."""
     try:
@@ -660,6 +687,7 @@ def recover(
                 console,
                 dismiss=dismiss,
                 operation_id=operation,
+                conflict_token=token,
             )
         )
     except PlaylistSafetyError as exc:
@@ -706,12 +734,13 @@ def undo(
         raise typer.Exit(code=0 if ok else 1)
     except typer.Exit:
         raise
-    except (PlaylistSafetyError, FileNotFoundError, ValueError) as exc:
+    except PlaylistSafetyError as exc:
+        # Only our own reviewed safety messages are shown verbatim; everything else is summarized.
         console.print(str(exc), markup=False)
         raise typer.Exit(1) from None
     except Exception as exc:
         console.print(f"[bold red]回滚失败：[/bold red]{format_safe_upstream_error(exc, action='请求失败')}")
-        raise typer.Exit(code=1) from exc
+        raise typer.Exit(code=1) from None
 
 
 @app.command()

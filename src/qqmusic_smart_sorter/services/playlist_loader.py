@@ -18,6 +18,8 @@ from ..sorting import (
     compute_fusion_similarity_matrix,
     default_loop_closure_for_mode,
     evaluate_order_smoothness,
+    find_lock_order_conflicts,
+    pair_incremental_tracks,
 )
 from ..storage import PlaylistCatalogItem, PlaylistStateRecord, SongCacheDB
 from .models import (
@@ -160,8 +162,14 @@ def evaluate_custom_order_result(
     base_mode: SortMode,
     locked_positions: dict[int, int] | None = None,
     loop_closure: bool | None = None,
+    new_top_count: int = 0,
+    incremental_order_source: str = "current",
 ) -> SortResult:
-    """Validate and score a user-tweaked drag-and-drop track permutation."""
+    """Validate and score a user-tweaked drag-and-drop track permutation.
+
+    The chosen old-song order source and top-new count are kept, so a hand tweak never
+    silently switches the incremental preview back to the history order.
+    """
     n = len(ctx.tracks)
     custom_order = list(ordered_indices)
     if len(custom_order) != n or sorted(custom_order) != list(range(n)):
@@ -190,12 +198,21 @@ def evaluate_custom_order_result(
     loop_after = round(float(ctx.sim[custom_order[-1], custom_order[0]]), 4) if n >= 2 else None
 
     inserted_indices: list[int] = []
-    if ctx.anchor_song_ids is not None or ctx.anchor_song_pairs is not None:
-        _a, _r, inserted_indices, _ambig, _drifted = compute_track_baseline_diff(
-            [(t.song_id, t.song_type) for t in ctx.tracks],
-            ctx.anchor_song_ids,
-            ctx.anchor_song_pairs,
+    source = "history" if incremental_order_source == "history" else "current"
+    has_conflict = False
+    ambiguous = False
+    lock_conflicts: list[int] = []
+    pairs = [(t.song_id, t.song_type) for t in ctx.tracks]
+    if new_top_count > 0 or ctx.anchor_song_ids is not None or ctx.anchor_song_pairs is not None:
+        current_old, history_old, inserted_indices, has_conflict, ambiguous = pair_incremental_tracks(
+            pairs,
+            anchor_song_ids=ctx.anchor_song_ids,
+            anchor_song_pairs=ctx.anchor_song_pairs,
+            new_top_count=new_top_count if base_mode == SortMode.INCREMENTAL_INSERT else 0,
         )
+        if base_mode == SortMode.INCREMENTAL_INSERT:
+            chosen_old = current_old if source == "current" else history_old
+            lock_conflicts = find_lock_order_conflicts(custom_order, chosen_old, cleaned_locks)
 
     return SortResult(
         mode=base_mode,
@@ -212,7 +229,19 @@ def evaluate_custom_order_result(
         block_labels=None,
         inserted_indices=inserted_indices,
         locked_positions=cleaned_locks,
+        incremental_order_source=source,
+        has_old_order_conflict=has_conflict,
+        baseline_ambiguous=ambiguous,
+        lock_conflict_indices=lock_conflicts,
     )
+
+
+COMPARE_DEFAULT_LOOP_CLOSURE = True
+
+
+def resolve_compare_loop_closure(loop_closure: bool | None) -> bool:
+    """One shared scoring basis for all 6 compared modes (default: include the #N -> #1 seam)."""
+    return COMPARE_DEFAULT_LOOP_CLOSURE if loop_closure is None else bool(loop_closure)
 
 
 def compare_playlist_modes(
@@ -222,7 +251,11 @@ def compare_playlist_modes(
     locked_positions: dict[int, int] | None = None,
     loop_closure: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """Compute side-by-side comparison summaries across all 6 full-playlist sorting modes."""
+    """Compute side-by-side comparison summaries across all 6 full-playlist sorting modes.
+
+    All rows share ONE loop basis, so every row has the same "before" score.
+    """
+    loop_closure = resolve_compare_loop_closure(loop_closure)
     comparisons: list[dict[str, Any]] = []
     for mode in FULL_COMPARE_MODES:
         res = get_or_compute_sort(
