@@ -39,16 +39,25 @@ def serialize_catalog_items(
     return items
 
 
+def source_version(state, session, ctx):
+    return state.page_version(
+        session, ctx.dirid, ctx.tid, (ctx.analysis_id, ctx.provider_key, identities(ctx.tracks))
+    )
+
+
 def confirmable_preview(state, session, ctx, result, *, load_source, params=None):
     from ..storage import SongCacheDB
     payload = serialize_preview(ctx, result, load_source=load_source)
-    payload["source_version"] = state.page_version(session, ctx.dirid, ctx.tid, identities(ctx.tracks))
+    payload["source_version"] = source_version(state, session, ctx)
     if not session[0] and not state.demo_mode:
         return dict(payload, read_only=True, pending=False, operation_id=None)
     state.check_config()
     with SongCacheDB(state.db_path) as db, db.atomic(session):
         db.check_source_order(ctx.dirid, ctx.tid, [(t.song_id, t.song_type) for t in ctx.tracks])
         journal = Journal(db, session)
+        if params and params.get("operation_id"):
+            # Compare and replace in one transaction, including competing processes.
+            journal.get(params["operation_id"])
         ctx.operation_id = prepare(
             journal, ctx.dirid, ctx.tid, ctx.tracks, result.ordered_indices,
             mode=result.mode.value, provider=ctx.provider_key, before=result.score_before,

@@ -6,6 +6,7 @@ from collections import Counter, defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from uuid import uuid4
 
 import numpy as np
 from qqmusic_api.models.base import Song
@@ -115,6 +116,7 @@ class LoadedPlaylistContext:
     cached_at: str = ""
     degraded_native_count: int = 0
     operation_id: str = ""
+    analysis_id: str = field(default_factory=lambda: uuid4().hex)
     sort_cache: dict[tuple[Any, ...], SortResult] = field(default_factory=dict)
 
 

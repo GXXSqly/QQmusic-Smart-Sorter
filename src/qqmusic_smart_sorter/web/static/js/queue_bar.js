@@ -2,6 +2,25 @@
 
 import { escapeHtml, showToast, state } from './api.js';
 
+let queueSession = null;
+
+export function resetPatrol() {
+  queueSession = null;
+  state.newSongsQueue = [];
+  state.diffsByDirid = {};
+  renderBatchNewQueueBar();
+  renderQueueProgressRibbon();
+}
+
+function queueCurrent() {
+  return queueSession && queueSession.every(item => state.playlists.some(p =>
+    p.dirid === item.dirid && p.tid === item.tid && p.catalog_version === item.catalog_version));
+}
+
+export function queueTicket(dirid) {
+  return queueCurrent() && state.newSongsQueue.includes(dirid) ? queueSession : null;
+}
+
 let _callbacks = {
   selectPlaylist: async () => {},
 };
@@ -17,7 +36,10 @@ export function getPendingNewSongPlaylists() {
     const dirid = Number(rawDirid);
     if (!diff || !(diff.added_count > 0)) continue;
     const pl = byDirid.get(dirid);
+    if (!pl || !diff.catalog_version || diff.catalog_version !== pl.catalog_version || diff.tid !== pl.tid) continue;
     pending.push({
+      tid: pl.tid,
+      catalog_version: pl.catalog_version,
       dirid,
       title: (pl && pl.title) || diff.title || '未命名歌单',
       added_count: diff.added_count,
@@ -107,6 +129,7 @@ export async function startNewSongsQueue(firstDirid = null) {
     showToast('当前没有待归位的新歌歌单。');
     return;
   }
+  queueSession = pending;
   const ids = pending.map(p => p.dirid);
   if (firstDirid !== null && ids.includes(firstDirid)) {
     state.newSongsQueue = [firstDirid, ...ids.filter(id => id !== firstDirid)];
@@ -117,7 +140,7 @@ export async function startNewSongsQueue(firstDirid = null) {
 }
 
 export async function skipQueueNext() {
-  if (state.newSongsQueue.length <= 1) {
+  if (!queueCurrent() || state.newSongsQueue.length <= 1) {
     exitNewSongsQueue();
     return;
   }
@@ -127,16 +150,18 @@ export async function skipQueueNext() {
 }
 
 export function exitNewSongsQueue() {
+  queueSession = null;
   state.newSongsQueue = [];
   renderQueueProgressRibbon();
 }
 
-export async function onPlaylistApplied(dirid, title) {
-  const wasQueued = state.newSongsQueue.includes(dirid);
+export async function onPlaylistApplied(dirid, title, ticket) {
+  if (!ticket || queueSession !== ticket || !queueCurrent() || state.currentDirid !== dirid
+      || state.preview?.dirid !== dirid || state.preview.pending) return;
   state.newSongsQueue = state.newSongsQueue.filter(id => id !== dirid);
   renderBatchNewQueueBar();
   renderQueueProgressRibbon();
-  if (!wasQueued) return;
+
 
   const pendingMap = new Map(getPendingNewSongPlaylists().map(p => [p.dirid, p]));
   state.newSongsQueue = state.newSongsQueue.filter(id => pendingMap.has(id));

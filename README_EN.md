@@ -65,8 +65,8 @@ flowchart LR
 | Common Concern | Actual Auditable Mechanism |
 | :--- | :--- |
 | **1. Does any author or relay server see my account?** | **No intermediary server exists.** The backend binds strictly to loopback **`127.0.0.1`** (unreachable from LAN or internet). QR sessions are initiated directly from your machine to official QQ Music endpoints (see [`auth/qr_login.py`](src/qqmusic_smart_sorter/auth/qr_login.py) and [`qqmusic/client.py`](src/qqmusic_smart_sorter/qqmusic/client.py)). |
-| **2. Does it see my password or store plaintext cookies?** | **Never touches your password.** Only the temporary session token is stored inside your OS native encrypted vault (Windows Credential Manager / macOS Keychain): **never written to plaintext files, never returned to browser JS, and never sent to any AI provider** (AI only receives public track metadata). You can sign out anytime with one click (see [`auth/keyring_store.py`](src/qqmusic_smart_sorter/auth/keyring_store.py)). |
-| **3. Can scanning immediately alter or delete my playlists?** | **100% read-only after login, and delete APIs are never invoked on user playlists.** Cloud writes happen only when you explicitly confirm sync via QQ Music's in-place reorder API `SeqSonglist`, guarded by **4 safety locks**: live cloud refetch asserting exact track count & multiset equality → mandatory pre-write JSON snapshot in `snapshots/` → post-write read-back verification → one-click lossless Undo (see [`services/playlist_service.py`](src/qqmusic_smart_sorter/services/playlist_service.py)). |
+| **2. Does it see my password or store plaintext cookies?** | **Never touches your password.** Only the temporary session token is stored inside your OS native encrypted vault (Windows Credential Manager / macOS Keychain): **never written to plaintext files, never returned to browser JS, and never sent to any AI provider** (analysis can include track metadata, up to 140 lyric characters and four related playlist titles). You can sign out anytime with one click (see [`auth/keyring_store.py`](src/qqmusic_smart_sorter/auth/keyring_store.py)). |
+| **3. Can scanning immediately alter or delete my playlists?** | **100% read-only after login, and delete APIs are never invoked on user playlists.** Cloud writes happen only when you explicitly confirm sync via QQ Music's in-place reorder API `SeqSonglist`, guarded by **4 safety locks**: live cloud refetch asserting exact track count & multiset equality → mandatory pre-write JSON snapshot in `snapshots/` → post-write read-back verification → preview and confirm any membership differences before restoring order. Deleted songs cannot be recovered (see [`services/playlist_service.py`](src/qqmusic_smart_sorter/services/playlist_service.py)). |
 | **4. How can I verify this myself?** | The entire codebase is **GPL-3.0 open source**, compact, modular, and guarded on CI by [`scripts/audit_privacy.py`](scripts/audit_privacy.py). You can inspect the source, monitor outbound network connections, or test on a fresh 5-track throwaway playlist first. |
 
 ---
@@ -177,8 +177,8 @@ flowchart LR
       <p align="center"><strong>⑤ 4-Lock Cloud Sync Confirmation</strong><br/><sub>Never writes silently; verifies exact multiset & creates a JSON backup before syncing (including My Favorites)</sub></p>
     </td>
     <td width="50%" valign="top">
-      <p align="center"><img src="docs/images/studio-snapshots-undo.png" alt="Snapshot history and one-click lossless undo" width="100%" /></p>
-      <p align="center"><strong>⑥ Snapshot History & One-Click Lossless Undo</strong><br/><sub>Every sync archives a full pre-sort JSON snapshot with one-click restore (supports diff-aware undo)</sub></p>
+      <p align="center"><img src="docs/images/studio-snapshots-undo.png" alt="Snapshot history and order restoration" width="100%" /></p>
+      <p align="center"><strong>⑥ Snapshot History & Order Restoration</strong><br/><sub>Only the order of remaining tracks can be restored. Preview and confirm membership changes. Deleted songs cannot be recovered.</sub></p>
     </td>
   </tr>
 </table>
@@ -241,6 +241,10 @@ uv sync --locked --python 3.12 --all-extras
 # Run full offline engineering & privacy quality checks
 uv run python scripts/check_all.py
 ```
+
+Fields saved in the web settings are listed in `QMSS_SAVED_FIELDS` in the local configuration. They take precedence over matching process variables on restart and in the CLI. Clearing a key leaves the system environment unchanged. Refresh older windows after settings change.
+
+Library backfills cover either tracks linked to this account or the whole shared library. Search filters and paging affect display only. Confirm the service, scope and count before starting. Changes to the account, configuration or target tracks require fresh confirmation.
 
 Web and CLI processes using the same data directory share the lyrics setting. Turning it off stops old tasks before their next request. Requests already sent cannot be recalled. Use Web settings to enable lyrics again.
 

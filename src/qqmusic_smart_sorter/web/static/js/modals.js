@@ -2,6 +2,7 @@
 
 import { api, closeModal, escapeHtml, showToast, state } from './api.js';
 import { openCompareModal, openProofModal } from './proof_modal.js';
+import { queueTicket } from './queue_bar.js';
 import { openAuthModal } from './qr_auth.js';
 
 export { openCompareModal, openProofModal };
@@ -20,6 +21,13 @@ export function configureModalCallbacks(cbs) {
 let confirmedPreview;
 let pendingUndoPreview = null;
 const _pendingDetailByDirid = {};
+
+export function clearOperationNotices() {
+  for (const id of Object.keys(_pendingDetailByDirid)) delete _pendingDetailByDirid[id];
+  dismissPostApplyBanner();
+  renderPendingWriteBanner(null);
+  closeModal('recoverModal');
+}
 
 const FALLBACK_MODE_LABELS = {
   smooth_flow: '丝滑渐变流',
@@ -266,6 +274,7 @@ export async function executeApply() {
   if (closeBtn) closeBtn.disabled = true;
   btn.textContent = '正在校验云端并备份快照...';
   try {
+    const ticket = queueTicket(p.dirid);
     const res = await api(`/api/playlists/${p.dirid}/apply`, {
       method: 'POST',
       body: JSON.stringify({
@@ -295,10 +304,12 @@ export async function executeApply() {
     state.lockedPositions = {};
     state.newTopCount = 0;
     delete state.diffsByDirid[p.dirid];
-    await _callbacks.reloadCurrentPlaylist(false);
-    await _callbacks.loadPlaylists();
-    if (res.ok && typeof _callbacks.onPlaylistApplied === 'function') {
-      await _callbacks.onPlaylistApplied(p.dirid, p.title);
+    const refreshed = await _callbacks.reloadCurrentPlaylist(false);
+    if (refreshed === false || state.currentDirid !== p.dirid) return;
+    const current = state.preview;
+    const catalogReady = await _callbacks.loadPlaylists();
+    if (refreshed && catalogReady && current === state.preview && typeof _callbacks.onPlaylistApplied === 'function') {
+      await _callbacks.onPlaylistApplied(p.dirid, p.title, ticket);
     }
   } catch (err) {
     setInlineError('applyInlineError', `写入未完成：${err.message}`);

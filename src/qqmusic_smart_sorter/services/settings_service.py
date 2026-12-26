@@ -135,7 +135,11 @@ def update_env_file(
         if privacy_db and choice == "false":
             set_lyric_privacy(privacy_db, False)
         if updates:
-            _write_env_updates(env_path, updates)
+            previous = dotenv_values(env_path, encoding="utf-8-sig") if env_path.exists() else {}
+            saved = next((v for k, v in reversed(previous.items()) if k.upper() == "QMSS_SAVED_FIELDS"), "")
+            fields = set((saved or "").split(",")) | {k.upper() for k in updates}
+            known = {f.alias for f in Settings.model_fields.values() if f.alias}
+            _write_env_updates(env_path, {**updates, "QMSS_SAVED_FIELDS": ",".join(sorted(known & fields))})
         if privacy_db and choice == "true":
             set_lyric_privacy(privacy_db, True)
         return env_fingerprint(env_path)
@@ -167,6 +171,8 @@ def _write_env_updates(env_path: Path, updates: dict[str, str]) -> None:
         effective = {k.lower(): v for k, v in dotenv_values(tmp_path).items()}
         if any(effective.get(k.lower()) != v for k, v in clean_updates.items()):
             raise ValueError("配置回读不一致，未替换原文件。")
+        # Validate the candidate with startup precedence before publishing it.
+        Settings(_env_file=tmp_path)
         os.replace(tmp_path, env_path)
     finally:
         if tmp_path.exists():
@@ -197,6 +203,7 @@ def build_settings_view(settings: Settings, *, env_path: Path) -> dict[str, Any]
         "openai_api_key_masked": mask_secret(settings.openai_api_key),
         "request_delay_min": settings.request_delay_min,
         "request_delay_max": settings.request_delay_max,
+        "environment_fields": list(settings._environment_fields),
         "env_path": str(env_path.resolve()),
         "env_exists": env_path.exists(),
         "thinking_levels": list(VALID_THINKING_LEVELS),

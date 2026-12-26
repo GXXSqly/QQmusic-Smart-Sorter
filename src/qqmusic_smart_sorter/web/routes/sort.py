@@ -29,7 +29,7 @@ from ..schemas import (
     RecoverRequest,
     SortProofRequest,
 )
-from ..serializers import confirmable_preview
+from ..serializers import confirmable_preview, source_version
 from ..state import StudioState
 
 
@@ -39,12 +39,14 @@ def build_sort_router(state: StudioState) -> APIRouter:
 
     def check_source(req, session, ctx):
         state.check_config()
-        expected = state.page_version(session, ctx.dirid, ctx.tid, identities(ctx.tracks))
-        if ((session[0] and not req.source_version)
+        expected = source_version(state, session, ctx)
+        if ((session[0] and (not req.source_version or not req.operation_id))
                 or (req.source_version and req.source_version != expected)
                 or (req.operation_id and req.operation_id != ctx.operation_id)):
             raise HTTPException(409, "歌单源顺序已变化，请重新加载。")
         with SongCacheDB(db_path) as db, db.atomic(session):
+            if req.operation_id and Journal(db, session).get(req.operation_id).status != "preview":
+                raise HTTPException(409, "预览已处理，请重新加载。")
             db.check_source_order(ctx.dirid, ctx.tid, [(t.song_id, t.song_type) for t in ctx.tracks])
 
     @router.post("/api/playlists/{dirid}/preview")

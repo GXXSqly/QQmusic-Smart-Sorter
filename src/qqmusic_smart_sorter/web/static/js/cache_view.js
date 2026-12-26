@@ -92,9 +92,26 @@ export function setCacheScope(scope) {
   loadCacheLibrary();
 }
 
+let libraryPage = null;
+
+function confirmBackfill(vector) {
+  const page = libraryPage;
+  if (!page || page.scope !== (state.cacheScope || 'all')) {
+    showToast('请等待曲库刷新后再选择补全。', true);
+    return null;
+  }
+  const count = vector ? page.missing_embedding_count : page.missing_version_count;
+  const scope = page.scope === 'all' ? '本机全部账号的共享曲库' : '当前账号关联曲库';
+  const lyric = !vector && page.include_lyric ? '可能包含最多 140 字歌词和 4 个关联歌单标题。' : '';
+  if (!count || !confirm(`要为${scope}中缺少${vector ? '向量' : '版本'}的 ${count} 首歌补全吗？搜索和分页只影响展示。\n服务 ${page.service} · ${page.default_provider_key}\n${lyric}可能产生费用。`)) return null;
+  return { scope: page.scope, task_version: page.task_version, confirm_all: page.scope === 'all' };
+}
+
 export async function loadCacheLibrary(options = {}) {
   const append = Boolean(options && options.append);
   if (append && (_cacheLoadingMore || _cacheLoadedCount >= _cacheTotalMatched)) return;
+  const previousPage = libraryPage;
+  libraryPage = null;
   const seq = ++_cacheRequestSeq;
   const q = encodeURIComponent(document.getElementById('cacheSearchInput').value || '');
   const ver = encodeURIComponent(state.cacheVersionFilter || '');
@@ -119,6 +136,8 @@ export async function loadCacheLibrary(options = {}) {
       `/api/cache/songs?q=${q}&version=${ver}&scope=${scope}&limit=${CACHE_PAGE_SIZE}&offset=${reqOffset}`
     );
     if (seq !== _cacheRequestSeq) return;
+    if (append && previousPage?.task_version !== data.task_version) return loadCacheLibrary();
+    libraryPage = data;
     updateCacheIndicators(data.stats);
     const totalAll = Number(data.total_native_count ?? data.stats.native_songs ?? 0);
     const totalAcc = Number(data.account_song_count ?? 0);
@@ -135,8 +154,8 @@ export async function loadCacheLibrary(options = {}) {
     const scopeHint = document.getElementById('cacheScopeHint');
     if (scopeHint) {
       scopeHint.innerHTML = data.active_account_logged_in
-        ? `💡 <strong>共享与隔离说明：</strong>底层歌曲资料与 AI 画像属于公共音乐知识（不含账号隐私），同设备多账号共享复用、0 重复计费；当前账号（<strong>${escapeHtml(data.active_account_label || '已登录')}</strong>）已打开或整理过的歌单共关联 <strong>${totalAcc} 首</strong> 曲目，各账号歌单目录与基线严格隔离存档。`
-        : '💡 <strong>共享与隔离说明：</strong>底层歌曲资料与 AI 画像属于公共音乐知识（不含账号隐私），同设备多账号共享复用；扫码登录后可按当前账号歌单筛选对应曲目。';
+        ? `💡 <strong>共享与隔离说明：</strong>本机歌曲资料与画像跨账号共享，补全按所选范围处理；当前账号（<strong>${escapeHtml(data.active_account_label || '已登录')}</strong>）已打开或整理过的歌单共关联 <strong>${totalAcc} 首</strong> 曲目，各账号歌单目录与基线严格隔离存档。`
+        : '💡 <strong>共享与隔离说明：</strong>本机歌曲资料与画像跨账号共享；扫码登录后可按当前账号歌单筛选对应曲目。';
     }
 
     document.getElementById('cacheTotalBadge').textContent = data.scope === 'account'
@@ -195,6 +214,11 @@ export async function loadCacheLibrary(options = {}) {
     updateCachePaginationUi();
   } catch (err) {
     if (seq !== _cacheRequestSeq) return;
+    if (err.status === 409 && !options.reloaded) {
+      await api('/api/settings');
+      if (seq === _cacheRequestSeq) return loadCacheLibrary({reloaded: true});
+      return;
+    }
     if (append) {
       showToast(err.message, true);
     } else {
@@ -213,6 +237,8 @@ export async function loadMoreCacheSongs() {
 }
 
 export async function backfillMissingVersions() {
+  const task = confirmBackfill(false);
+  if (!task) return;
   const btn = document.getElementById('cacheUpgradeBtn');
   const progressWrap = document.getElementById('cacheUpgradeProgressWrap');
   const progressText = document.getElementById('cacheUpgradeProgressText');
@@ -245,7 +271,7 @@ export async function backfillMissingVersions() {
   try {
     const res = await api('/api/cache/refresh_versions', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(task),
     });
     if (barFill) barFill.style.width = '100%';
     if (progressPct) progressPct.textContent = '100%';
@@ -255,6 +281,11 @@ export async function backfillMissingVersions() {
     renderBackfillResultModal(res);
   } catch (err) {
     showToast(err.message, true);
+    if (err.status === 409) {
+      libraryPage = null;
+      await api('/api/settings');
+      await loadCacheLibrary();
+    }
   } finally {
     clearInterval(pollTimer);
     btn.disabled = false;
@@ -264,6 +295,8 @@ export async function backfillMissingVersions() {
 }
 
 export async function backfillMissingEmbeddings() {
+  const task = confirmBackfill(true);
+  if (!task) return;
   const btn = document.getElementById('cacheEmbBtn');
   const progressWrap = document.getElementById('cacheEmbProgressWrap');
   const progressText = document.getElementById('cacheEmbProgressText');
@@ -296,7 +329,7 @@ export async function backfillMissingEmbeddings() {
   try {
     const res = await api('/api/cache/refresh_embeddings', {
       method: 'POST',
-      body: JSON.stringify({}),
+      body: JSON.stringify(task),
     });
     if (res.ok) {
       if (barFill) barFill.style.width = '100%';
@@ -314,6 +347,11 @@ export async function backfillMissingEmbeddings() {
     await loadCacheLibrary();
   } catch (err) {
     showToast(err.message, true);
+    if (err.status === 409) {
+      libraryPage = null;
+      await api('/api/settings');
+      await loadCacheLibrary();
+    }
   } finally {
     clearInterval(pollTimer);
     btn.disabled = false;

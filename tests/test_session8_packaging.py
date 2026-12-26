@@ -327,7 +327,9 @@ def test_r03_upstream_error_sanitization_never_leaks_secret_to_browser_or_progre
 
     monkeypatch.setattr("qqmusic_smart_sorter.web.routes.cache.refresh_missing_embeddings", _boom)
     with TestClient(app) as client:
-        resp = client.post("/api/cache/refresh_embeddings", json={})
+        resp = client.post("/api/cache/refresh_embeddings", json={
+            "task_version": client.get("/api/cache/songs").json()["task_version"], "confirm_all": True
+        })
         assert resp.status_code == 500
         assert secret not in resp.text
         assert "HTTP 401" in resp.text

@@ -403,7 +403,9 @@ def test_legacy_cache_version_backfill_endpoint(tmp_path: Path, monkeypatch: pyt
         assert r_prog_idle.status_code == 200
         assert r_prog_idle.json()["running"] is False
 
-        r_refresh = client.post("/api/cache/refresh_versions", json={})
+        r_refresh = client.post("/api/cache/refresh_versions", json={
+            "task_version": client.get("/api/cache/songs").json()["task_version"], "confirm_all": True
+        })
         assert r_refresh.status_code == 200
         body = r_refresh.json()
         assert body["ok"] is True
@@ -654,6 +656,8 @@ def test_web_diff_fingerprint_skip_apply_latch_and_undo_allow_diff(
             cached = db.load_playlist_tracks_cache(54)
             assert cached is not None and cached.cloud_update_time == 1700001000
 
+        # Like the browser, reload after completing an operation, including a no-op.
+        assert client.post("/api/playlists/54/load", json={}).is_success
         # 6) Real reorder apply succeeds, writes snapshot, latches NEW cloud_update_time!
         r_apply = client.post(
             "/api/playlists/54/apply",

@@ -270,7 +270,8 @@ def test_cancel_then_interrupt_undo(studio, monkeypatch):
         load = dict(catalog_version=catalog(c))
         p = c.post(BASE + "load", json=load).json()
         custom = c.post(
-            BASE + "evaluate_custom", json=dict(ordered_indices=[2, 1, 0], source_version=p["source_version"])
+            BASE + "evaluate_custom", json=dict(ordered_indices=[2, 1, 0], source_version=p["source_version"],
+                                                operation_id=p["operation_id"])
         ).json()
         body = {k: custom[k] for k in ("mode", "ordered_indices", "operation_id")}
         snap = c.post(BASE + "apply", json=body).json()["snapshot_id"]
@@ -408,7 +409,9 @@ def test_web_batch_switch(studio, monkeypatch, vector):
         db.upsert_profiles([SongMusicProfile(song_id=i) for i in range(20, 33)], "mock")
     with TestClient(app) as c:
         suffix = "embeddings" if vector else "versions"
-        response = c.post("/api/cache/refresh_" + suffix, json={})
+        monkeypatch.setattr("qqmusic_smart_sorter.web.routes.cache.provider_cache_key", lambda cfg: "mock")
+        page = c.get("/api/cache/songs").json()
+        response = c.post("/api/cache/refresh_" + suffix, json=dict(task_version=page["task_version"], confirm_all=True))
         assert response.status_code == 409 and len(calls) == 1
         if not vector:
             assert calls == [12]

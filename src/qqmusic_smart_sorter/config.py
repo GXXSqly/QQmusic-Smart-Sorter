@@ -74,6 +74,10 @@ class _BoundKeySource(PydanticBaseSettingsSource):
 
     def __call__(self) -> dict:
         layers = [dict(source()) for source in self._sources]  # highest priority first
+        # Explicit UI choices survive restart, even when the parent process
+        # still exports an older value. Never import the process key to disk.
+        for alias in saved_fields():
+            layers[1].pop(alias, None)
         # A caller constructing a pair in one call supplies a new binding. Persistent
         # sources, including process environment variables, require the explicit marker.
         init = layers[0]
@@ -113,9 +117,15 @@ def env_fingerprint(env_path: Path) -> str:
 _dotenv_snapshot: ContextVar[dict | None] = ContextVar("qmss_dotenv_snapshot", default=None)
 
 
+def saved_fields() -> set[str]:
+    raw = (_dotenv_snapshot.get() or {}).get("qmss_saved_fields") or ""
+    return set(raw.split(","))
+
+
 class Settings(BaseSettings):
     """Runtime settings for qqmusic_smart_sorter."""
 
+    _environment_fields: tuple[str, ...] = PrivateAttr(default=())
     _env_snapshot: tuple[Path, str] | None = PrivateAttr(default=None)
 
     def __init__(self, **values):
@@ -134,6 +144,13 @@ class Settings(BaseSettings):
             try:
                 values["_env_file"] = None
                 super().__init__(**values)
+                import os
+                env_names = {key.upper() for key in os.environ}
+                self._environment_fields = tuple(sorted(
+                    f.alias for f in type(self).model_fields.values()
+                    if f.alias and f.alias in env_names and f.alias not in saved_fields()
+                    and f.alias not in values
+                ))
             finally:
                 _dotenv_snapshot.reset(token)
             self._env_snapshot = (path, version)
@@ -209,6 +226,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _validate_delay_range(self) -> Settings:
+        self.gemini_api_key = self.gemini_api_key or None
         identity = endpoint_identity(self.openai_base_url)
         if self.openai_key_endpoint is None:
             # Only reachable when no source supplied a key; never claims a key for an endpoint.

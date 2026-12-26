@@ -107,3 +107,54 @@ for (const cancel of [true, false]) {
     closeModal('recoverModal');
   }
 }
+
+// Queues belong to the directory seen during patrol. Reload can prune the
+// completed item before the completion callback runs.
+const queue = await import('../src/qqmusic_smart_sorter/web/static/js/queue_bar.js');
+function queueFixture() {
+  state.playlists = [1,2].map(id => ({dirid:id, tid:10+id, catalog_version:'A'+id, title:'A'+id}));
+  state.diffsByDirid = Object.fromEntries(state.playlists.map(p => [p.dirid,{...p, added_count:1}]));
+}
+queueFixture();
+state.playlists[1] = {dirid:2,tid:90,catalog_version:'B2',title:'B'};
+assert.deepEqual(queue.getPendingNewSongPlaylists().map(p=>p.dirid), [1]);
+const opened = [];
+queue.configureQueueCallbacks({selectPlaylist: async id => { select(id); opened.push(id); }});
+for (const scenario of ['ok', 'switched', 'gone', 'left', 'pending', 'exit', 'reload-failed']) {
+  queueFixture();
+  await queue.startNewSongsQueue();
+  Object.assign(state.preview,{pending:false,score_before:0,score_after:0,min_seam_before:0,min_seam_after:0,
+    ordered_indices:[0,1], title:'A1'});
+  opened.length = 0;
+  configureModalCallbacks({
+    reloadCurrentPlaylist:async () => {
+      queue.renderQueueProgressRibbon();
+      if (scenario === 'switched') state.playlists[1].catalog_version='B2';
+      if (scenario === 'gone') state.playlists.shift();
+      if (scenario === 'left') select(3);
+      if (scenario === 'exit') queue.exitNewSongsQueue();
+      return scenario !== 'reload-failed';
+    },
+    loadPlaylists:async () => true, onPlaylistApplied:queue.onPlaylistApplied,
+  });
+  await openApplyModal();
+  const pending = executeApply();
+  resolve({ok:scenario!=='pending',message:'test'});
+  await pending;
+  assert.deepEqual(opened, scenario==='ok' ? [2] : [], scenario);
+}
+clearTimeout(element('toast')._t);
+
+// Rapid previews must chain on the operation returned by this same tab.
+const {api} = await import('../src/qqmusic_smart_sorter/web/static/js/api.js');
+select(1);
+state.preview.source_version='analysis';
+const sent = [];
+globalThis.fetch = async (url, opts) => {
+  sent.push(JSON.parse(opts.body));
+  return {ok:true, json:async () => ({operation_id:'op'+sent.length})};
+};
+await Promise.all(['preview','evaluate_custom','proof','compare'].map(action =>
+  api('/api/playlists/1/'+action, {method:'POST',body:'{}'})));
+assert.deepEqual(sent.map(x=>x.operation_id),['preview','op1','op2','op3']);
+assert.ok(sent.every(x=>x.source_version==='analysis'));

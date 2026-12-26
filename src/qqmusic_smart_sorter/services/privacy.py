@@ -10,6 +10,7 @@ anything else (`OutboundCancelled`). Requests that already left cannot be recall
 from __future__ import annotations
 
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 
 from ..domain import PlaylistSafetyError
@@ -57,12 +58,13 @@ def shared_lyric_gate(
         with SongCacheDB(db_path) as db:
             _, start_version = db.lyric_privacy()
 
-    def _gate() -> bool:
+    def _gate(active_db=None) -> bool:
         local_ok = True if extra is None else bool(extra())
         if not local_ok:
             raise OutboundCancelled("配置已变化，请重新选择。")
         try:
-            with SongCacheDB(db_path) as db, db.atomic(session):
+            connection = nullcontext(active_db) if active_db is not None else SongCacheDB(db_path)
+            with connection as db, db.atomic(session):
                 if playlist is not None:
                     dirid, tid, revision = playlist
                     db.check_playlist(dirid, tid)
@@ -74,4 +76,5 @@ def shared_lyric_gate(
             raise OutboundCancelled("歌词隐私设置已在其他窗口或进程中变更，已停止旧任务，请重新开始。")
         return bool(include_lyric) and value is not False and local_ok
 
+    _gate.in_transaction = _gate
     return _gate

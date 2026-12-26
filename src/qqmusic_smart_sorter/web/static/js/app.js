@@ -41,6 +41,7 @@ import {
   openProofModal,
   openSnapshotsModal,
   renderPendingWriteBanner,
+  clearOperationNotices,
   undoSnapshot,
 } from './modals.js';
 import {
@@ -53,6 +54,7 @@ import {
 } from './qr_auth.js';
 import {
   configureQueueCallbacks,
+  resetPatrol,
   exitNewSongsQueue,
   onPlaylistApplied,
   renderBatchNewQueueBar,
@@ -269,6 +271,21 @@ function clearMissingPreview(playlists) {
   return true;
 }
 
+function resetDirectoryState() {
+  resetPatrol();
+  clearOperationNotices();
+  clearMissingPreview([]);
+}
+
+function installDirectory(items) {
+  const prior = state.playlists;
+  state.playlists = items || [];
+  const changed = prior.some(old => !state.playlists.some(p =>
+    old.dirid === p.dirid && old.tid === p.tid && old.catalog_version === p.catalog_version));
+  if (changed) resetDirectoryState();
+  return changed;
+}
+
 let catalogVersion = 0;
 async function loadPlaylists({ forceCloud = false } = {}) {
   const version = ++catalogVersion;
@@ -276,12 +293,20 @@ async function loadPlaylists({ forceCloud = false } = {}) {
     const url = forceCloud ? '/api/playlists?force_cloud=true' : '/api/playlists';
     const data = await api(url);
     if (version !== catalogVersion) return;
-    state.playlists = data.playlists || [];
-    clearMissingPreview(data.playlists);
+    const changed = installDirectory(data.playlists);
     document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     updateCacheIndicators(data.cache_stats);
     renderPlaylists();
+    if (changed) {
+      state.status = await api('/api/status');
+      renderAuthPill(state.status.auth);
+      showToast('账号、配置或目录已变化，请重新选择并检查云端变化。', true);
+    }
+    return !changed;
   } catch (err) {
+    if (version !== catalogVersion) return false;
+    resetDirectoryState();
+    state.playlists = [];
     if (err.status === 401) {
       document.getElementById('playlistList').innerHTML = `
         <div style="padding:18px;text-align:center;display:flex;flex-direction:column;gap:10px;align-items:center;">
@@ -352,11 +377,8 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
     });
     if (version !== catalogVersion) return;
     if (Array.isArray(data.playlists)) {
-      const previous = state.playlists.find(pl => pl.dirid === state.currentDirid);
-      const current = data.playlists.find(pl => pl.dirid === state.currentDirid);
-      state.playlists = data.playlists;
-      if (current && previous && current.catalog_version !== previous.catalog_version) {
-        clearMissingPreview([]);
+      if (installDirectory(data.playlists)) {
+        document.getElementById('tabPlCount').textContent = String(state.playlists.length);
         state.status = await api('/api/status');
         renderAuthPill(state.status.auth);
         renderPlaylists();
@@ -365,6 +387,7 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
       }
       document.getElementById('tabPlCount').textContent = String(state.playlists.length);
     }
+    resetPatrol();
     const missing = clearMissingPreview(data.playlists);
     if (data.stale) {
       renderPlaylists();
@@ -375,7 +398,9 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
     state.diffsByDirid = {};
     let changedCount = 0;
     for (const d of (data.diffs || [])) {
-      state.diffsByDirid[d.dirid] = d;
+      const item = state.playlists.find(p => p.dirid === d.dirid);
+      if (!item) continue;
+      state.diffsByDirid[d.dirid] = { ...d, tid: item.tid, catalog_version: item.catalog_version };
       if (d.added_count > 0 || d.removed_count > 0 || d.order_drifted) changedCount++;
     }
     renderPlaylists();
@@ -406,8 +431,15 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
       showToast(`已同步云端${skipHint}，发现 ${changedCount} 个歌单有变动，已在左侧标出！`);
     }
     api('/api/status').then(st => updateCacheIndicators(st.cache_stats)).catch(() => {});
+    return true;
   } catch (err) {
     showToast(err.message, true);
+    if (version !== catalogVersion) return;
+    if (err.status === 401 || err.status === 409) {
+      resetDirectoryState();
+      state.playlists = [];
+      renderPlaylists();
+    }
     if (err.status === 401 && !fromLogin) {
       openAuthModal({ autoStartQr: true });
     }
@@ -523,17 +555,18 @@ async function reloadCurrentPlaylist(forceCloud = false) {
       method: 'POST',
       body: JSON.stringify({ provider, force_cloud: Boolean(forceCloud) }),
     });
-    if (!acceptPreview(data, version)) return;
+    if (!acceptPreview(data, version)) return false;
     stopProgressPolling();
     if (data.degraded_native_count > 0) {
       showToast(`提示：有 ${data.degraded_native_count} 首曲目原生信号抓取受限，未写入永久缓存，下次加载会自动重试。`);
     }
     api('/api/status').then(st => updateCacheIndicators(st.cache_stats)).catch(() => {});
+    return true;
   } catch (err) {
     if (version !== requestVersion) return;
     stopProgressPolling();
     if (err.status === 409 || err.status === 401) {
-      clearMissingPreview([]);
+      resetDirectoryState();
       const refresh = requestVersion;
       showToast(err.message, true);
       await api('/api/settings');
@@ -639,7 +672,7 @@ async function refreshPreview() {
     acceptPreview(data, version);
   } catch (err) {
     if (version !== requestVersion) return;
-    if (state.preview) document.getElementById('applyBtn').disabled = Boolean(state.preview?.read_only);
+    if (state.preview) document.getElementById('applyBtn').disabled = err.status === 409 || Boolean(state.preview.read_only);
     showToast(err.message, true);
   }
 }
@@ -869,6 +902,7 @@ setAuthChangedHandler(async (loggedIn, auth) => {
   closeModal('recoverModal');
   closeModal('applyModal');
   closeModal('snapshotsModal');
+  resetDirectoryState();
   state.playlists = [];
   renderPlaylists();
   if (!loggedIn) {

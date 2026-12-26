@@ -65,8 +65,8 @@ flowchart LR
 | 你最担心的风险 | 本项目的真实底层机制（全部源码可自查） |
 | :--- | :--- |
 | **1. 会不会有作者服务器盗取我的账号或 Cookie？** | **绝对没有中间服务器。** 程序完全运行在你自己电脑上，Web 服务严格只绑定回环地址 **`127.0.0.1`**（局域网和外网根本连不上）。扫码二维码由你本机直接向 QQ 音乐官方接口申请，数据全程只在 **「你的电脑 ↔ QQ 音乐官方」** 之间直连，不经过作者或任何第三方节点（源码见 [`auth/qr_login.py`](src/qqmusic_smart_sorter/auth/qr_login.py) 与 [`qqmusic/client.py`](src/qqmusic_smart_sorter/qqmusic/client.py)）。 |
-| **2. 扫码会拿到我的密码吗？登录态存哪了？** | **全程不碰你的微信 / QQ 密码。** 扫码只换取 QQ 音乐临时登录凭证，并直接加密锁进操作系统原生钥匙串（Windows 凭据管理器 / macOS Keychain），做到 **“三不外传”**：① **不落明文文件**（项目文件夹绝不存明文 Cookie）；② **不回传浏览器网页**（前端 JS 看不到真实凭证）；③ **绝不发给 AI 模型**（AI 仅收到公开的歌名、歌手、曲风、BPM 等纯文本）。随时可点右上角「退出登录」一键清除本机凭证，也可在手机微信/QQ 端直接下线（源码见 [`auth/keyring_store.py`](src/qqmusic_smart_sorter/auth/keyring_store.py)）。 |
-| **3. 扫完码会不会直接乱改或误删我的歌单？** | **扫码后默认 100% 只读，且全代码库永不调用删歌接口。** 登录后软件只会只读拉取你的歌单列表，绝不会静默改动任何内容。只有当你亲手预览、验完指标、手动点击确认同步后，才会调用官方原地重排接口 `SeqSonglist`（该接口只调整顺序、不删歌），并强制经过 **4 道安全锁**：写前重拉云端核验曲目 100% 不增不减 → 本地 `snapshots/` 自动落盘完整 JSON 原顺序备份 → 写后延迟回读逐首校验 → 随时一键无损还原（源码见 [`services/playlist_service.py`](src/qqmusic_smart_sorter/services/playlist_service.py)）。 |
+| **2. 扫码会拿到我的密码吗？登录态存哪了？** | **全程不碰你的微信 / QQ 密码。** 扫码只换取 QQ 音乐临时登录凭证，并直接加密锁进操作系统原生钥匙串（Windows 凭据管理器 / macOS Keychain），做到 **“三不外传”**：① **不落明文文件**（项目文件夹绝不存明文 Cookie）；② **不回传浏览器网页**（前端 JS 看不到真实凭证）；③ **绝不发给 AI 模型**（外部分析可能包含歌曲资料、最多 140 字歌词和 4 个关联歌单标题）。随时可点右上角「退出登录」一键清除本机凭证，也可在手机微信/QQ 端直接下线（源码见 [`auth/keyring_store.py`](src/qqmusic_smart_sorter/auth/keyring_store.py)）。 |
+| **3. 扫完码会不会直接乱改或误删我的歌单？** | **扫码后默认 100% 只读，且全代码库永不调用删歌接口。** 登录后软件只会只读拉取你的歌单列表，绝不会静默改动任何内容。只有当你亲手预览、验完指标、手动点击确认同步后，才会调用官方原地重排接口 `SeqSonglist`（该接口只调整顺序、不删歌），并强制经过 **4 道安全锁**：写前重拉云端核验曲目 100% 不增不减 → 本地 `snapshots/` 自动落盘完整 JSON 原顺序备份 → 写后延迟回读逐首校验 → 还原前预览并确认顺序差异，已删除歌曲无法找回（源码见 [`services/playlist_service.py`](src/qqmusic_smart_sorter/services/playlist_service.py)）。 |
 | **4. 我怎么验证你说的都是真的？** | 本项目采用 **GPL-3.0 协议 100% 开源**，核心代码不到几千行且模块化清晰，内置自动化隐私审计脚本 [`scripts/audit_privacy.py`](scripts/audit_privacy.py)。你可以自己审源码、用系统网络监视器看本机外连目标，也完全可以先在 QQ 音乐里新建一个 5 首歌的临时小歌单试排一次，亲眼确认无误后再整理主力歌单。 |
 
 ---
@@ -185,8 +185,8 @@ flowchart LR
       <p align="center"><strong>⑤ 四道安全锁写回确认（绝不静默改歌单）</strong><br/><sub>写前实时核验总数与多重集、强制备份快照，同样安全支持「我喜欢」红心歌单</sub></p>
     </td>
     <td width="50%" valign="top">
-      <p align="center"><img src="docs/images/studio-snapshots-undo.png" alt="历史快照与一键无损还原弹窗" width="100%" /></p>
-      <p align="center"><strong>⑥ 历史快照管理与一键无损还原（Undo）</strong><br/><sub>每次同步自动留档 JSON 快照，不满意随时一键复原（支持差异还原保留后续新歌）</sub></p>
+      <p align="center"><img src="docs/images/studio-snapshots-undo.png" alt="历史快照与顺序还原弹窗" width="100%" /></p>
+      <p align="center"><strong>⑥ 历史快照管理与顺序还原（Undo）</strong><br/><sub>仅还原仍在歌单中的曲目顺序。成员变化时须预览并确认差异，无法找回已删除歌曲</sub></p>
     </td>
   </tr>
 </table>
@@ -293,6 +293,10 @@ qmss ui --app --auto-exit  # 可选独立无地址栏窗口 + 关窗 14 秒自�
 
 仅在 `incremental_insert`（增量精准插空）模式下，默认优先保留 QQ 音乐云端最新的老歌相对顺序（保留手机手调），冲突时可在网页切换或通过 `--base-order history` 切回上次整理顺序；其他六种模式及默认模式不变。
 
+网页保存过的字段由本地配置中的 `QMSS_SAVED_FIELDS` 记录，重启和 CLI 读取时优先于同名进程变量。设置页显示仍由环境提供的字段。清除密钥不会删除系统中的环境变量。切换配置后请刷新旧窗口。
+
+曲库补全按当前账号关联范围或全部本机缓存统计。搜索、版本筛选和分页只影响展示。请在确认框核对服务、范围和数量。账号、配置或待处理曲目变化后须重新确认。
+
 歌词默认开启。使用外部 AI 时，分析与版本补全可能发送歌曲资料、最多 140 字歌词及 4 个关联歌单标题。设置中关闭歌词或配置 `QMSS_INCLUDE_LYRIC=false` 可跳过抓取并排除旧片段，保留本地缓存。单次排序可加 `--no-lyric`。原生模式不调用外部 AI。使用相同数据目录的网页与 CLI 共享歌词开关。关闭后，旧任务会在下一次请求前停止，已发出的请求无法撤回。重新开启请在网页设置中勾选并保存。
 
 更换兼容接口地址或路径后请重新填写密钥。旧版未绑定的密钥会被忽略。在网页设置里重新保存一次即可绑定。手动配置时，请在同一来源填写 `QMSS_OPENAI_API_KEY` 和 `QMSS_OPENAI_KEY_ENDPOINT`，后者填与 `QMSS_OPENAI_BASE_URL` 相同的完整服务地址。
@@ -330,7 +334,7 @@ qmss recover 53 --dismiss --operation <operation_id> --token <token>  # 确认�
 1. **开源协议（GPL-3.0）**：底层依赖 [`L-1124/QQMusicApi`](https://github.com/L-1124/QQMusicApi)（GPL-3.0），本项目同步遵循 **GPL-3.0** 协议开源。
 2. **严格的能力边界**：本项目**仅用于个人自建歌单的元数据分析、智能排序与顺序同步**；**绝不包含**任何音频下载、VIP/绿钻破解、付费绕过或音频直链暴露功能。
 3. **本机隐私与仓库审计守卫**：`.env`、`data/`、`snapshots/`、`docs/LOCAL_CONTEXT.md` 均被 `.gitignore` 严格隔离，并由 GitHub Actions CI 自动运行 [`scripts/audit_privacy.py`](scripts/audit_privacy.py) 守卫零密钥与零私人信息泄露。
-4. **写回云端四道安全锁（`SeqSonglist` 铁律）**：① 实时重拉断言曲目总数与多重集 100% 严格一致 → ② 写前强制在 `snapshots/` 落盘 JSON 原顺序快照 → ③ 默认只读预览、显式确认才写回 → ④ 写后延迟回读校验，随时支持 `undo` 一键无损还原。
+4. **写回云端四道安全锁（`SeqSonglist` 铁律）**：① 实时重拉断言曲目总数与多重集 100% 严格一致 → ② 写前强制在 `snapshots/` 落盘 JSON 原顺序快照 → ③ 默认只读预览、显式确认才写回 → ④ 写后延迟回读校验，`undo` 仅还原现有歌曲的顺序。成员变化时须预览并确认差异，无法找回已删除歌曲。
 
 ---
 

@@ -533,6 +533,19 @@ class _SongStoreMixin:
 
     # --- Incremental backfill queries ---
 
+    def backfill_rows(self, provider_key, scope_ids=None):
+        """Snapshot of eligible inputs. Never deserialize vectors for the library view."""
+        if not provider_key or provider_key.startswith("native_only"):
+            return []
+        rows = self._conn.execute(
+            f"""SELECT p.song_id, COALESCE(g.generation,'legacy'), p.updated_at,
+                       ({_SQL_MISSING_VERSION_PRED}), ({_SQL_MISSING_EMBEDDING_PRED})
+                FROM songs_profile p JOIN songs_native n USING(song_id)
+                LEFT JOIN native_generation g USING(song_id)
+                WHERE p.provider_key=? ORDER BY p.song_id""", (provider_key,)
+        )
+        return [row for row in rows if (scope_ids is None or row[0] in scope_ids) and (row[3] or row[4])]
+
     def list_natives_missing_version(self, provider_key: str) -> list[SongNativeFeatures]:
         """Return native features for songs whose cached AI profile under `provider_key` lacks `detected_version`."""
         if provider_key.startswith("native_only"):

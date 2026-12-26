@@ -93,6 +93,37 @@ def build_cache_router(state: StudioState) -> APIRouter:
         _invalidate_loaded_for_songs(outcome.updated_song_ids)
         return outcome
 
+    def _snapshot(db, session, key, scope, ids):
+        cfg = state.settings
+        rows = db.backfill_rows(key, ids if scope == "account" else None)
+        policy = db.lyric_privacy()
+        source = ("backfill", scope, key, cfg.model_dump_json(), policy, rows)
+        return rows, state.page_version(session, 0, 0, source), policy
+
+    def _authorize(req, column):
+        state.check_config()
+        if (not req or not req.task_version or req.scope not in ("account", "all")
+                or req.scope == "all" and not req.confirm_all
+                or req.provider and req.provider != state.settings.ai_provider):
+            raise HTTPException(409, "请刷新曲库并重新确认补全范围。")
+        cred, session = state.sync_account()
+        key = provider_cache_key(state.settings)
+
+        def validate(db, actual_key):
+            ids = db.get_active_account_song_ids() if cred and req.scope == "account" else set()
+            rows, version, policy = _snapshot(db, session, actual_key, req.scope, ids)
+            if session != db.session() or version != req.task_version:
+                raise OutboundCancelled("账号、设置或曲库已变化，请刷新并重新确认。")
+            return {row[0] for row in rows if row[column]}, policy[1]
+
+        try:
+            with SongCacheDB(db_path) as db, db.atomic(session):
+                _, privacy_version = validate(db, key)
+        except OutboundCancelled as exc:
+            raise HTTPException(409, str(exc)) from None
+        gate = state.outbound_gate(state.settings, session=session, start_version=privacy_version)
+        return gate, lambda db, key: validate(db, key)[0]
+
     @router.get("/api/cache/songs")
     async def list_cache_songs(
         q: str = Query(default=""),
@@ -101,6 +132,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
         limit: int = Query(default=300, ge=1, le=1000),
         offset: int = Query(default=0, ge=0),
     ) -> dict[str, Any]:
+        state.check_config()
         cfg = state.settings
         normalized_scope = "account" if scope.strip().lower() == "account" else "all"
         cred, session = state.sync_account()  # keyring read + activation in one account mutex
@@ -132,10 +164,14 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 if state.demo_mode
                 else str(db.db_path.resolve())
             )
-            missing_ver_count, missing_emb_count = db.count_missing_profile_fields(
-                default_provider_key
-            )
+            rows, version_token, policy = _snapshot(db, session, default_provider_key, normalized_scope, account_song_ids)
+            missing_ver_count = sum(r[3] for r in rows)
+            missing_emb_count = sum(r[4] for r in rows)
         return {
+            "task_version": version_token,
+            "include_lyric": cfg.include_lyric and policy[0] is not False,
+            "service": (cfg.openai_base_url if cfg.ai_provider.value == "openai_compatible"
+                        else cfg.ai_provider.value) if not state.demo_mode else "演示",
             "songs": songs,
             "stats": stats,
             "scope": normalized_scope,
@@ -187,8 +223,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
             prog.total = outcome.updated_count
             prog.message = outcome.message
 
-        session = state.sync_account()[1]
-        gate = state.outbound_gate(state.settings, session=session)
+        gate, selection = _authorize(req, 3)
         outcome = await _run_backfill_job(
             conflict_detail="已有版本识别补全任务正在进行中，请等待当前进度完成。",
             start_message="正在扫描缺少 AI 版本识别的旧缓存曲目...",
@@ -200,6 +235,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 override_mode=override_mode,
                 on_progress=cb,
                 lyric_gate=gate,
+                selection=selection,
             ),
             on_done=_done,
         )
@@ -237,8 +273,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
             prog.total = outcome.updated_count + outcome.remaining_missing
             prog.message = outcome.message
 
-        session = state.sync_account()[1]
-        gate = state.outbound_gate(state.settings, session=session)
+        gate, selection = _authorize(req, 4)
         outcome = await _run_backfill_job(
             conflict_detail="已有缓存补全任务正在进行中，请等待当前进度完成。",
             start_message="正在扫描缺少语义向量的缓存曲目...",
@@ -250,6 +285,7 @@ def build_cache_router(state: StudioState) -> APIRouter:
                 override_mode=override_mode,
                 on_progress=cb,
                 lyric_gate=gate,
+                selection=selection,
             ),
             on_done=_done,
         )

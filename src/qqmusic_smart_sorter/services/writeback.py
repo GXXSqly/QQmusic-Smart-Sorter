@@ -333,6 +333,7 @@ async def execute(
         snapshot = op.snapshot
         local = op.status == "local"
         expected = [tuple(t[:2]) for t in op.plan["target"]]
+        revision = db.playlist_revision(d)
         cloud_read_failed = False
         sent = False
         try:
@@ -347,9 +348,17 @@ async def execute(
             db.check_playlist(d, tid)
             if not pending:
                 changed = _pairs(live) != expected
-                if changed and identities(live) != op.plan["source"]:
+                drift = changed and identities(live) != op.plan["source"]
+                inconsistent = Counter(_pairs(live)) != Counter(expected) or entry[2] != len(live)
+                if drift or inconsistent:
+                    with db.atomic(session):
+                        db.check_playlist(d, tid)
+                        db.check_revision(d, revision)
+                        db.mark_tracks_stale(d)
+                        journal.invalidate_previews(d, tid)
+                if drift:
                     raise PlaylistSafetyError("云端曲目或顺序已变化，请刷新并重新预览。")
-                if Counter(_pairs(live)) != Counter(expected) or entry[2] != len(live):
+                if inconsistent:
                     raise PlaylistSafetyError("曲目总数或成员不一致，请重新预览。")
                 target = [live[i] for i in op.plan["order"]]
                 if changed:

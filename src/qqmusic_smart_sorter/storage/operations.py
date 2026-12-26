@@ -45,6 +45,12 @@ class Journal:
             )
         return key
 
+    def invalidate_previews(self, dirid, tid):
+        self.sql(
+            "DELETE FROM playlist_operations WHERE owner=? AND dirid=? AND tid=? AND status='preview'",
+            (self.session[0], dirid, tid),
+        )
+
     def pending(self, dirid: int, tid: int | None = None) -> str | None:
         if tid is None:
             row = self.sql("SELECT tid FROM playlist_catalog WHERE dirid=?", (dirid,)).fetchone()

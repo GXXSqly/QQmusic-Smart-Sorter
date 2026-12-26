@@ -60,15 +60,42 @@ export function closeModal(id) {
   if (el) el.style.display = 'none';
 }
 
+// Chain only requests sharing this tab's analysis. A queued edit can use the
+// preceding edit's operation ID, never one from a different load or tab.
+let edits = null;
 export async function api(url, opts = {}) {
   const match = url.match(/^\/api\/playlists\/(\d+)\/(load|preview|evaluate_custom|compare|proof)$/);
   if (match && opts.body) {
     const id = Number(match[1]);
-    const version = match[2] === 'load'
-      ? { catalog_version: state.playlists.find(item => item.dirid === id)?.catalog_version }
-      : { source_version: state.preview?.dirid === id ? state.preview.source_version : null };
-    opts = { ...opts, body: JSON.stringify({ ...JSON.parse(opts.body), ...version }) };
+    if (match[2] === 'load') {
+      edits = null;
+      const catalog_version = state.playlists.find(item => item.dirid === id)?.catalog_version;
+      opts = { ...opts, body: JSON.stringify({ ...JSON.parse(opts.body), catalog_version }) };
+    } else {
+      const p = state.preview;
+      if (!p || p.dirid !== id) throw new Error('请重新选择歌单。');
+      if (!edits || edits.source !== p.source_version || edits.dirid !== id) {
+        edits = { source: p.source_version, dirid: id, op: p.operation_id, tail: Promise.resolve() };
+      }
+      const chain = edits;
+      const next = chain.tail.then(async () => {
+        if (edits !== chain || state.preview?.source_version !== chain.source || state.currentDirid !== id)
+          throw new Error('预览已变化，请重新选择。');
+        const body = { ...JSON.parse(opts.body), source_version: chain.source, operation_id: chain.op };
+        const data = await request(url, { ...opts, body: JSON.stringify(body) });
+        if (edits !== chain || state.preview?.source_version !== chain.source || state.currentDirid !== id)
+          throw new Error('预览已变化，请重新选择。');
+        if (data.operation_id) chain.op = data.operation_id;
+        return data;
+      });
+      chain.tail = next.catch(() => {});
+      return next;
+    }
   }
+  return request(url, opts);
+}
+
+async function request(url, opts) {
   const res = await fetch(url, {
     headers: { 'Content-Type': 'application/json' },
     ...opts,

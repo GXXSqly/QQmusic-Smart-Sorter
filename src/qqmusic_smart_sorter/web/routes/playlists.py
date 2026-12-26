@@ -31,7 +31,7 @@ from ...services import (
     patrol_playlists_diff,
     update_context_baseline,
 )
-from ...services.playlist_service import coalesce_ai_enrichment, ordered_identity
+from ...services.playlist_service import checked_cache_update, coalesce_ai_enrichment, ordered_identity
 from ...storage import PlaylistCatalogItem, SongCacheDB
 from ..schemas import DiffPatrolRequest, LoadPlaylistRequest
 from ..serializers import confirmable_preview, serialize_catalog_items
@@ -311,6 +311,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                         try:
                             new_profiles = await coalesce_ai_enrichment(
                                 missing_ai=missing_ai,
+                                versions=versions,
                                 db=db,
                                 provider=provider,
                                 include_lyric=req.include_lyric and cfg.include_lyric,
@@ -334,14 +335,13 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                             prog.message = format_safe_upstream_error(exc)
                             raise HTTPException(502, prog.message) from None
                         prog.stage = "error"
-                        with db.atomic(session):
-                            db.check_playlist(dirid, cached_pl.tid)
-                            db.check_revision(dirid, revision)
-                            if state.progress.get(dirid) is not prog or state.settings is not cfg:
-                                raise HTTPException(409, "加载请求已失效。")
-                            if db.native_versions(song_ids) != versions:
-                                raise HTTPException(409, "歌曲缓存已变化，已丢弃过期分析。")
-                            db.upsert_profiles(new_profiles, provider_key)
+                        try:
+                            with checked_cache_update(
+                                db, lyric_gate, versions, song_ids, lambda: state.progress.get(dirid) is prog
+                            ):
+                                db.upsert_profiles(new_profiles, provider_key)
+                        except OutboundCancelled as exc:
+                            raise HTTPException(409, str(exc)) from None
                         for p in new_profiles:
                             profile_map[p.song_id] = p
                         prog.stage = "done"
@@ -474,6 +474,7 @@ def build_playlists_router(state: StudioState) -> APIRouter:
                     db=db,
                     provider_key=provider_key,
                     provider_factory=_make_provider,
+                    is_current=lambda: state.progress.get(dirid) is prog,
                     close_provider=True,
                     fetch_native_fn=_fetch_native_locked,
                     include_lyric=req.include_lyric and cfg.include_lyric,

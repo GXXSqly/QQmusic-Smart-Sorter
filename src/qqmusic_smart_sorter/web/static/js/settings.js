@@ -118,7 +118,7 @@ export async function openSettingsModal() {
     const metaEl = document.getElementById('settingsStorageMeta');
     if (metaEl && s.cache_stats) {
       metaEl.textContent =
-        `配置文件：${s.env_path} · 本地已缓存 ${s.cache_stats.native_songs} 首歌 / ${s.cache_stats.ai_profiles} 条 AI 画像（${s.db_size_kb} KB）`;
+        `配置文件：${s.env_path}${s.environment_fields?.length ? ' · 环境变量提供 ' + s.environment_fields.join('、') + '。网页明确保存的字段优先。' : ''} · 本地已缓存 ${s.cache_stats.native_songs} 首歌 / ${s.cache_stats.ai_profiles} 条 AI 画像（${s.db_size_kb} KB）`;
     }
 
     updateProviderFieldsets();

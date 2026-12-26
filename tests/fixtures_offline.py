@@ -139,9 +139,11 @@ class StudioClient(TestClient):
                     if item["dirid"] == int(dirid):
                         data["catalog_version"] = item["catalog_version"]
         elif action != "load":
+            data.setdefault("operation_id", getattr(self, "_ops", {}).get(dirid))
             data.setdefault("source_version", getattr(self, "_sources", {}).get(dirid))
         kwargs["json"] = data
         result = super().post(url, **kwargs)
         if result.is_success and "source_version" in result.json():
+            self._ops = {**getattr(self, '_ops', {}), dirid: result.json().get('operation_id')}
             self._sources = {**getattr(self, "_sources", {}), dirid: result.json()["source_version"]}
         return result

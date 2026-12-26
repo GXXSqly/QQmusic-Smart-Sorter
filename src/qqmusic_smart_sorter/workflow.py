@@ -248,7 +248,12 @@ async def check_ai_workflow(
     console: Console,
 ) -> None:
     """Verify configured AI provider with a single sanitized sample track."""
+    from .providers.send_policy import reset_lyric_gate, set_lyric_gate
+
+    gate = shared_lyric_gate(settings.data_dir / "songs_profile.db", False, extra=settings.config_current)
+    gate()
     provider = create_provider(settings, override_mode=override_provider)
+    token = set_lyric_gate(gate)
     try:
         console.print(f"正在校验特征引擎：[bold cyan]{provider.cache_key}[/bold cyan] ...")
 
@@ -266,8 +271,10 @@ async def check_ai_workflow(
             official_labels=["华语流行", "校园怀旧"],
         )
         enriched = await provider.enrich_profiles([sample])
+        gate()
         render_ai_check_result(provider.cache_key, enriched[0], console=console)
     finally:
+        reset_lyric_gate(token)
         await close_provider_quietly(provider)
 
 

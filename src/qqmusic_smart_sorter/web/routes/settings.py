@@ -83,7 +83,7 @@ def build_settings_router(state: StudioState) -> APIRouter:
             )
             if not state.demo_mode:
                 # Locked read-check-write: refuses if `.env` changed since this process read it.
-                state.env_fingerprint = update_env_file(
+                saved_fingerprint = update_env_file(
                     state.env_path, env_updates, expected_fingerprint=state.env_fingerprint,
                     privacy_db=state.db_path,
                 )
@@ -100,7 +100,20 @@ def build_settings_router(state: StudioState) -> APIRouter:
             # Explicit user choice: shared by every CLI / web process / task on this data dir.
             set_lyric_privacy(state.db_path, new_settings.include_lyric)
         if not state.demo_mode:
-            new_settings._env_snapshot = (state.env_path.resolve(), state.env_fingerprint)
+            # Re-read through the same source rules as a fresh CLI or web instance.
+            with env_file_lock(state.env_path):
+                if env_fingerprint(state.env_path) != saved_fingerprint:
+                    _reload_from_file()
+                    raise HTTPException(409, "配置已再次变化，请重新打开设置。")
+                fresh = Settings(_env_file=state.env_path)
+                saved = {
+                    name: getattr(fresh, name) for name, field in Settings.model_fields.items()
+                    if field.alias in env_updates
+                }
+                new_settings = new_settings.model_copy(update=saved)
+                new_settings._environment_fields = fresh._environment_fields
+                new_settings._env_snapshot = fresh._env_snapshot
+                state.env_fingerprint = saved_fingerprint
         state.apply_updated_settings(new_settings)
         view = build_settings_view(state.settings, env_path=state.env_path)
         view["config_version"] = state.env_fingerprint

@@ -63,6 +63,9 @@ class RecoverRequest(BaseModel):
 
 
 class RefreshVersionsRequest(BaseModel):
+    scope: str = "all"
+    task_version: str | None = None
+    confirm_all: bool = False
     provider: AIProviderMode | None = None
 
 
