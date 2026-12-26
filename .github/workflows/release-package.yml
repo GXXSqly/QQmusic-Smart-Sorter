@@ -68,12 +68,13 @@ jobs:
       - name: Lint with Ruff
         run: uv run ruff check src tests scripts
 
-      - name: Verify frontend ES module syntax (Node)
+      - name: Verify frontend ES module syntax & modal race checks (Node)
         run: |
           set -euo pipefail
           for f in src/qqmusic_smart_sorter/web/static/js/*.js; do
             node --check "$f"
           done
+          node tests/recovery_modal.mjs
 
       - name: Run full unit & integration test suite
         env:

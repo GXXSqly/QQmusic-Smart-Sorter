@@ -50,7 +50,7 @@ CONTENT_RULES: list[tuple[str, re.Pattern[str]]] = [
 
 TEXT_EXTENSIONS = {
     ".py", ".md", ".txt", ".toml", ".yml", ".yaml", ".json", ".ini", ".cfg",
-    ".html", ".css", ".js", ".bat", ".vbs", ".command", ".sh", ".example",
+    ".html", ".css", ".js", ".mjs", ".bat", ".vbs", ".command", ".sh", ".example",
     ".gitignore", ".gitattributes",
 }
 

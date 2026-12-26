@@ -117,7 +117,7 @@
    - **渐进式架构重构（ADR-029）**：纯领域层 `domain.py`、SQLite 四仓储拆分、`services/playlist_loader.py`、`cli_views.py`、前端三模块拆分与 AST 依赖守卫、`docs/MODULE_BOUNDARIES.md`。
    - **P2 工程规范、体验与性能（11、12、13）**：锁定依赖 CI（`uv.lock`）+ 浮动兼容巡检 + 发版前置门禁 + 一键全检 `scripts/check_all.py`；首屏提密与变动/新歌直达定位、走势图默认折叠、跨模式新歌保留、读写方向明示、常驻恢复条、键盘焦点与 1024px 窄屏适配；并发冷抓取/AI Singleflight 去重合并（双冷原生抓取 80→40 次）、SQLite JSON1 曲库分页筛选下推（千首 288ms→93.6ms / 峰值内存 16.27→0.062 MiB）、写回后矩阵零重算、SQLite 索引 + `PRAGMA user_version` 快路径初始化及前端「已缓存库」真分页加载。
 2. **部分完成（Partially Completed）**：
-   - **07（综合回归与双平台验证）**：已完成全部离线回归（295 项全绿）、旧库升级/回退（含基线 v0.1.0 真实 5 列归档切号往返）、42 组排序矩阵、文档校准与 Windows 便携包冒烟；**macOS 新版 `.dmg` 打包与实机冒烟**留待 MacBook 真机或发布前 macOS CI 验证。
+   - **07（综合回归与双平台验证）**：已完成全部离线回归（317 项 pytest + `tests/recovery_modal.mjs` 全绿）、旧库升级/回退（含基线 v0.1.0 真实 5 列归档切号往返与 v5 活动表降级兼容）、42 组排序矩阵、文档校准；**当前提交的 Windows 与 macOS 冻结包及 Mac 真机冒烟**留待回归测试与发布前验证。
    - **10（任务取消与分片凭证切换）**：已完成加载与补全任务的 `CancelledError`/异常忙态清理并补齐钥匙串分片读写边界测试；**钥匙串新一代分片原子双写切换**未纳入本轮批准主线，保留后续按需增强。
 3. **受阻 / 外部未验证边界（Blocked / External）**：
    - macOS 新版 `.dmg` 实机验证（受限于当前开发机为 Windows）；

@@ -151,3 +151,7 @@
 - 接续未提交改动，对照 `17a2532` 复审的 3 高、5 中、2 低问题，修复配置并发保存、跨进程歌词授权、账号校验、歌单修订和类型、CLI 脱敏、核验弹窗、Gemini 释放与发布草稿提交绑定。详见 ADR-032 和 CURRENT_STATE。
 - 新增 `services/account_service.py`、`services/privacy.py`、`tests/test_second_review.py` 和 `tests/recovery_modal.mjs`。旧测试补齐假钥匙串和按类型抓取，验证未绑定的环境密钥失效及显式绑定后的正常读取。双语说明补充密钥绑定、歌词开关及解除暂停参数。
 - `scripts/check_all.py` 通过，pytest 从 295 增至 317 项。Kettu 离线演示验证设置及只读巡检。未访问真实账号、歌单写入或外部 AI。仅本地提交，后续重新集成、独立审查并验收本版双平台包和远端流程。
+
+### 2026-12-26（第 3 轮集成复核与 CI/隐私审计一致性收口）
+- 复核 `82c084a` 全部 42 个返修文件（`services/account_service.py`、`services/privacy.py`、`storage/playlist_store.py` v5、`services/settings_service.py` 文件锁、同 ID 异类型分轨、Gemini 双端关闭、迟到核验弹窗与 `scripts/release_guard.py` 草稿标签校验），确认 `.env.lock` 已被 `.gitignore` 与隐私规则覆盖且无残留调试输出。
+- 顺手对齐两处工程门禁细节：`scripts/audit_privacy.py` 将 `.mjs` 纳入正文隐私扫描范围；`.github/workflows/{ci,macos-ci,release-package}.yml` 的 Node 校验步骤同步执行 `node tests/recovery_modal.mjs` 与 `scripts/check_all.py` 保持一致；同步 `docs/CURRENT_STATE.md` 任务清单测试数（317 项）。`scripts/check_all.py` 全绿，仅本地提交，未推送。
