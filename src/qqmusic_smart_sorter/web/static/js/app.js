@@ -26,6 +26,7 @@ import {
 import {
   hidePointTip,
   initChartPanelState,
+  isChartExpanded,
   renderCurveSvg,
   setChartMode,
   showPointTip,
@@ -74,6 +75,7 @@ import {
   testAiSettings,
 } from './settings.js';
 import {
+  cancelPendingCustomOrder,
   configureTrackTableCallbacks,
   jumpToNextChangedTrack,
   jumpToNextNewTrack,
@@ -219,7 +221,7 @@ function switchWorkspaceTab(tab) {
 async function handleSystemWake() {
   try {
     const st = await api('/api/status');
-    state.status = st;
+    state.status = { ...(state.status || {}), ...st };
     renderAuthPill(st.auth);
     renderAiPill(st);
     updateCacheIndicators(st.cache_stats);
@@ -469,24 +471,39 @@ async function runDiffPatrol({ fromLogin = false } = {}) {
   }
 }
 
+let _progressPollToken = 0;
+
 function startProgressPolling(
   dirid,
   { immediate = false, initialMessage = '正在读取歌单曲目并查询本地缓存...' } = {},
 ) {
   const box = document.getElementById('progressBox');
   const txt = document.getElementById('progressText');
+  const token = ++_progressPollToken;
   clearTimeout(state.progressShowTimer);
-  clearInterval(state.progressTimer);
+  clearTimeout(state.progressTimer);
+  state.progressTimer = null;
   txt.textContent = initialMessage;
 
+  const pollOnce = async () => {
+    if (token !== _progressPollToken || dirid !== state.currentDirid) return;
+    try {
+      const p = await api(`/api/playlists/${dirid}/load_progress`);
+      if (token !== _progressPollToken || dirid !== state.currentDirid) return;
+      if (p.message) txt.textContent = p.message;
+    } catch (_) {
+      // Ignore transient progress errors
+    } finally {
+      if (token === _progressPollToken && dirid === state.currentDirid) {
+        state.progressTimer = setTimeout(pollOnce, 600);
+      }
+    }
+  };
+
   const showAndPoll = () => {
+    if (token !== _progressPollToken) return;
     box.style.display = 'flex';
-    state.progressTimer = setInterval(async () => {
-      try {
-        const p = await api(`/api/playlists/${dirid}/load_progress`);
-        if (p.message) txt.textContent = p.message;
-      } catch (_) {}
-    }, 600);
+    pollOnce();
   };
 
   if (immediate) {
@@ -497,8 +514,10 @@ function startProgressPolling(
 }
 
 function stopProgressPolling() {
+  _progressPollToken += 1;
   clearTimeout(state.progressShowTimer);
-  clearInterval(state.progressTimer);
+  clearTimeout(state.progressTimer);
+  state.progressTimer = null;
   document.getElementById('progressBox').style.display = 'none';
 }
 
@@ -525,6 +544,7 @@ async function selectPlaylist(dirid) {
 
 let requestVersion = 0;
 function beginPreview() {
+  cancelPendingCustomOrder();
   document.getElementById('applyBtn').disabled = true;
   closeModal('recoverModal');
   closeModal('applyModal');
@@ -876,7 +896,7 @@ function renderEditor() {
     }
   }
 
-  renderCurveSvg(p);
+  if (isChartExpanded()) renderCurveSvg(p);
   renderTrackTable(p);
 }
 

@@ -441,7 +441,7 @@ table.tracks tbody tr:hover td { background: #f3ede0; }
 table.tracks tbody tr.inserted-row td { background: #f5e6dc; }
 table.tracks tbody tr.inserted-row td:first-child { box-shadow: inset 4px 0 0 #b54522; }
 table.tracks tbody tr.locked-row td { background: #fbf1d8; }
-table.tracks tbody tr.track-row { cursor: grab; transition: background 0.14s, opacity 0.12s; }
+table.tracks tbody tr.track-row { cursor: grab; transition: background 0.14s, opacity 0.12s; content-visibility: auto; contain-intrinsic-size: auto 62px; }
 table.tracks tbody tr.track-row:active { cursor: grabbing; }
 table.tracks tbody tr.track-row.dragging { opacity: 0.42; background: #ede5d6 !important; }
 table.tracks tbody tr.track-row.drag-over-top td { box-shadow: inset 0 2.5px 0 var(--forest); }

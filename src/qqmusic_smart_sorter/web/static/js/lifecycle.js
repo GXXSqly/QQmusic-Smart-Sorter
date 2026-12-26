@@ -137,6 +137,8 @@ export function startLifecycleHeartbeat({ onWake = null } = {}) {
     _closing = true;
     clearTimeout(_reconnectTimer);
     clearTimeout(_offlineBannerTimer);
+    _reconnectTimer = null;
+    _offlineBannerTimer = null;
     if (_ws && _ws.readyState === WebSocket.OPEN) {
       try {
         _ws.close(1000, 'pagehide');
@@ -149,6 +151,8 @@ export function stopLifecycleHeartbeat() {
   _closing = true;
   clearTimeout(_reconnectTimer);
   clearTimeout(_offlineBannerTimer);
+  _reconnectTimer = null;
+  _offlineBannerTimer = null;
   if (_ws) {
     try {
       _ws.close(1000, 'stop');

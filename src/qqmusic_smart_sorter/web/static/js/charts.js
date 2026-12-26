@@ -3,10 +3,23 @@
 import { escapeHtml, state, versionPillHtml } from './api.js';
 
 const CHART_EXPANDED_KEY = 'qmss_chart_expanded';
+const SVG_W = 920;
+const SVG_H = 225;
+const PAD_L = 54;
+const PAD_R = 22;
+const PAD_T = 20;
+const PAD_B = 30;
+const LARGE_DOT_THRESHOLD = 60;
+
+let _lastHoverIdx = -1;
 
 export function isChartExpanded() {
   const card = document.getElementById('chartCard');
-  return Boolean(card && !card.classList.contains('collapsed'));
+  if (!card) return false;
+  if (card.classList && typeof card.classList.contains === 'function') {
+    return !card.classList.contains('collapsed');
+  }
+  return true;
 }
 
 export function setChartExpanded(expanded, { persist = true } = {}) {
@@ -49,23 +62,82 @@ export function setChartMode(mode, { autoExpand = false } = {}) {
     setChartExpanded(true, { persist: true });
     return;
   }
-  if (state.preview) renderCurveSvg(state.preview);
+  if (state.preview && isChartExpanded()) renderCurveSvg(state.preview);
+}
+
+function xOfIndex(i, n) {
+  return n <= 1 ? SVG_W / 2 : PAD_L + (i / (n - 1)) * (SVG_W - PAD_L - PAD_R);
+}
+
+function yOfValue(val) {
+  return PAD_T + (1 - Math.max(0, Math.min(10, val)) / 10) * (SVG_H - PAD_T - PAD_B);
+}
+
+function bindSvgDelegation(svg) {
+  if (!svg || svg._qmssDelegated) return;
+  svg._qmssDelegated = true;
+
+  svg.addEventListener('mousemove', evt => {
+    const p = state.preview;
+    if (!p || !p.tracks || !p.tracks.length) return;
+    const n = p.tracks.length;
+    const targetCircle = evt.target && evt.target.tagName === 'circle' && evt.target.dataset.idx !== undefined
+      ? evt.target
+      : null;
+    let idx = -1;
+    if (targetCircle) {
+      idx = Number(targetCircle.dataset.idx);
+    } else if (n > LARGE_DOT_THRESHOLD) {
+      const rect = svg.getBoundingClientRect();
+      if (rect.width <= 0) return;
+      const svgX = ((evt.clientX - rect.left) / rect.width) * SVG_W;
+      if (svgX < PAD_L - 8 || svgX > SVG_W - PAD_R + 8) {
+        hidePointTip();
+        return;
+      }
+      const frac = Math.max(0, Math.min(1, (svgX - PAD_L) / (SVG_W - PAD_L - PAD_R)));
+      idx = Math.round(frac * (n - 1));
+    } else {
+      return;
+    }
+
+    if (idx < 0 || idx >= n) return;
+    const hoverDot = svg.querySelector('#curveHoverDot');
+    if (hoverDot) {
+      const t = p.tracks[idx];
+      const val = state.chartMode === 'valence' ? t.valence : t.energy;
+      hoverDot.setAttribute('cx', xOfIndex(idx, n).toFixed(1));
+      hoverDot.setAttribute('cy', yOfValue(val).toFixed(1));
+      hoverDot.style.display = '';
+    }
+    if (idx !== _lastHoverIdx) {
+      _lastHoverIdx = idx;
+      showPointTip(evt, idx);
+    }
+  });
+
+  svg.addEventListener('mouseleave', () => {
+    _lastHoverIdx = -1;
+    const hoverDot = svg.querySelector('#curveHoverDot');
+    if (hoverDot) hoverDot.style.display = 'none';
+    hidePointTip();
+  });
 }
 
 export function renderCurveSvg(p) {
   const svg = document.getElementById('curveSvg');
   const legendEl = document.getElementById('chartLegend');
   if (!svg || !legendEl) return;
-  const W = 920, H = 225, padL = 54, padR = 22, padT = 20, padB = 30;
+  bindSvgDelegation(svg);
+  _lastHoverIdx = -1;
+
   const n = p.count;
   if (n <= 0) {
     legendEl.innerHTML = '';
-    svg.innerHTML = `<text x="${W / 2}" y="${H / 2}" text-anchor="middle" fill="#a8a29e" font-size="13">当前歌单暂无曲目走势</text>`;
+    svg.innerHTML = `<text x="${SVG_W / 2}" y="${SVG_H / 2}" text-anchor="middle" fill="#a8a29e" font-size="13">当前歌单暂无曲目走势</text>`;
     return;
   }
-  const xOf = i => (n <= 1 ? W / 2 : padL + (i / (n - 1)) * (W - padL - padR));
-  const yOf = val => padT + (1 - Math.max(0, Math.min(10, val)) / 10) * (H - padT - padB);
-  const toPath = arr => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${xOf(i).toFixed(1)},${yOf(v).toFixed(1)}`).join(' ');
+  const toPath = arr => arr.map((v, i) => `${i === 0 ? 'M' : 'L'}${xOfIndex(i, n).toFixed(1)},${yOfValue(v).toFixed(1)}`).join(' ');
 
   const isEnergy = state.chartMode === 'energy';
   const isValence = state.chartMode === 'valence';
@@ -118,37 +190,46 @@ export function renderCurveSvg(p) {
 
   const gridValues = [0, 2.5, 5, 7.5, 10];
   const gridLines = gridValues.map(v => {
-    const y = yOf(v).toFixed(1);
+    const y = yOfValue(v).toFixed(1);
     const label = v === 10 ? topHint : (v === 0 ? botHint : String(v));
     return `
-      <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#e7e2d8" stroke-dasharray="${v === 0 ? '0' : '4 4'}"/>
-      <text x="${padL - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#a8a29e" font-size="11" font-weight="600">${label}</text>
+      <line x1="${PAD_L}" y1="${y}" x2="${SVG_W - PAD_R}" y2="${y}" stroke="#e7e2d8" stroke-dasharray="${v === 0 ? '0' : '4 4'}"/>
+      <text x="${PAD_L - 8}" y="${Number(y) + 4}" text-anchor="end" fill="#a8a29e" font-size="11" font-weight="600">${label}</text>
     `;
   }).join('');
 
   const step = Math.max(1, Math.ceil(n / 16));
-  const xLabels = Array.from({ length: n }, (_, i) => i)
-    .filter(i => i % step === 0 || i === n - 1)
-    .map(i => `<text x="${xOf(i).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#a8a29e" font-size="11" font-weight="600">#${i + 1}</text>`)
-    .join('');
+  const xLabels = [];
+  for (let i = 0; i < n; i += 1) {
+    if (i % step === 0 || i === n - 1) {
+      xLabels.push(`<text x="${xOfIndex(i, n).toFixed(1)}" y="${SVG_H - 8}" text-anchor="middle" fill="#a8a29e" font-size="11" font-weight="600">#${i + 1}</text>`);
+    }
+  }
 
   const mainPath = toPath(primaryArr);
-  const areaPath = mainPath + ` L${xOf(n - 1).toFixed(1)},${(H - padB).toFixed(1)} L${xOf(0).toFixed(1)},${(H - padB).toFixed(1)} Z`;
+  const areaPath = mainPath + ` L${xOfIndex(n - 1, n).toFixed(1)},${(SVG_H - PAD_B).toFixed(1)} L${xOfIndex(0, n).toFixed(1)},${(SVG_H - PAD_B).toFixed(1)} Z`;
 
   const secondCurve = dashedArr
     ? `<path d="${toPath(dashedArr)}" fill="none" stroke="#a8a29e" stroke-width="2" stroke-dasharray="6 5" />`
     : `<path d="${toPath(p.after_valences)}" fill="none" stroke="#7c3aed" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" />`;
 
-  const dots = p.tracks.map((t, i) => {
-    const cx = xOf(i).toFixed(1);
-    const val = isValence ? t.valence : t.energy;
-    const cy = yOf(val).toFixed(1);
+  // For large playlists (>60), draw only key anchor dots + one reusable hover cursor dot
+  const dotParts = [];
+  const compactDots = n > LARGE_DOT_THRESHOLD;
+  for (let i = 0; i < n; i += 1) {
+    const t = p.tracks[i];
     const isNew = Boolean(t.is_new_since_baseline || t.is_inserted);
+    if (compactDots && !t.is_locked && !isNew) continue;
+    const cx = xOfIndex(i, n).toFixed(1);
+    const val = isValence ? t.valence : t.energy;
+    const cy = yOfValue(val).toFixed(1);
     const fill = t.is_locked ? '#c26d0a' : (isNew ? '#b54522' : mainColor);
     const r = t.is_locked ? 6 : 4.5;
-    return `<circle cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="#fdfcf9" stroke-width="2"
-              style="cursor:pointer;" onmouseenter="showPointTip(event, ${i})" onmouseleave="hidePointTip()"/>`;
-  }).join('');
+    dotParts.push(`<circle data-idx="${i}" cx="${cx}" cy="${cy}" r="${r}" fill="${fill}" stroke="#fdfcf9" stroke-width="2" style="cursor:pointer;"/>`);
+  }
+  const hoverDotHtml = compactDots
+    ? `<circle id="curveHoverDot" cx="0" cy="0" r="5.5" fill="${mainColor}" stroke="#fdfcf9" stroke-width="2" style="display:none;pointer-events:none;"/>`
+    : '';
 
   svg.innerHTML = `
     <defs>
@@ -162,17 +243,19 @@ export function renderCurveSvg(p) {
       </linearGradient>
     </defs>
     ${gridLines}
-    ${xLabels}
+    ${xLabels.join('')}
     <path d="${areaPath}" fill="url(#${gradId})" />
     ${secondCurve}
     <path d="${mainPath}" fill="none" stroke="${mainColor}" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
-    ${dots}
+    ${dotParts.join('')}
+    ${hoverDotHtml}
   `;
 }
 
 export function showPointTip(evt, idx) {
-  const t = state.preview.tracks[idx];
+  const t = state.preview && state.preview.tracks ? state.preview.tracks[idx] : null;
   const tip = document.getElementById('chartTooltip');
+  if (!t || !tip || !tip.parentElement) return;
   const wrap = tip.parentElement.getBoundingClientRect();
   tip.innerHTML = `
     <div style="font-weight:800;font-size:14px;color:var(--ink);margin-bottom:4px;">
@@ -195,5 +278,6 @@ export function showPointTip(evt, idx) {
 }
 
 export function hidePointTip() {
-  document.getElementById('chartTooltip').style.display = 'none';
+  const tip = document.getElementById('chartTooltip');
+  if (tip) tip.style.display = 'none';
 }
