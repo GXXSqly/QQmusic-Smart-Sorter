@@ -9,12 +9,14 @@ Security invariants:
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -36,6 +38,21 @@ from .state import StudioState
 STATIC_DIR = get_static_dir()
 STATIC_INDEX_PATH = STATIC_DIR / "index.html"
 APP_ICON_PATH = get_asset_path("assets", "app_icon.ico")
+
+_STATIC_VER_RE = re.compile(r'(["\'])(/static/[^"\'?]+)\1')
+_INDEX_HTML_CACHE: tuple[int, str] | None = None
+
+
+def _get_cached_index_html() -> str:
+    global _INDEX_HTML_CACHE
+    stat = STATIC_INDEX_PATH.stat()
+    mtime_ns = stat.st_mtime_ns
+    if _INDEX_HTML_CACHE is not None and _INDEX_HTML_CACHE[0] == mtime_ns:
+        return _INDEX_HTML_CACHE[1]
+    raw = STATIC_INDEX_PATH.read_text(encoding="utf-8")
+    rendered = _STATIC_VER_RE.sub(rf"\1\2?v={__version__}\1", raw)
+    _INDEX_HTML_CACHE = (mtime_ns, rendered)
+    return rendered
 
 
 def create_web_app(
@@ -71,6 +88,7 @@ def create_web_app(
         version=__version__,
         lifespan=lifespan,
     )
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.state.studio = state
 
     @app.exception_handler(PlaylistSafetyError)
@@ -98,7 +116,12 @@ def create_web_app(
         finally:
             if not is_lifecycle:
                 state.in_flight_requests = max(0, state.in_flight_requests - 1)
-        if path.startswith("/static/") or path == "/":
+        if path.startswith("/static/"):
+            if request.query_params.get("v"):
+                response.headers["Cache-Control"] = "public, max-age=86400"
+            else:
+                response.headers["Cache-Control"] = "no-cache"
+        elif path == "/":
             response.headers["Cache-Control"] = "no-cache"
         return response
 
@@ -108,7 +131,7 @@ def create_web_app(
     async def index_page() -> HTMLResponse:
         if not STATIC_INDEX_PATH.exists():
             raise HTTPException(status_code=500, detail="Web UI asset missing.")
-        return HTMLResponse(STATIC_INDEX_PATH.read_text(encoding="utf-8"))
+        return HTMLResponse(_get_cached_index_html())
 
     @app.get("/favicon.ico", include_in_schema=False)
     async def favicon() -> FileResponse:

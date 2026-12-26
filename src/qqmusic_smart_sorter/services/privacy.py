@@ -64,7 +64,7 @@ def shared_lyric_gate(
             raise OutboundCancelled("配置已变化，请重新选择。")
         try:
             connection = nullcontext(active_db) if active_db is not None else SongCacheDB(db_path)
-            with connection as db, db.atomic(session):
+            with connection as db, db.read_atomic(session):
                 if playlist is not None:
                     dirid, tid, revision = playlist
                     db.check_playlist(dirid, tid)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from secrets import randbelow
 from typing import Any
 
@@ -44,7 +45,7 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 or (req.source_version and req.source_version != expected)
                 or (req.operation_id and req.operation_id != ctx.operation_id)):
             raise HTTPException(409, "歌单源顺序已变化，请重新加载。")
-        with SongCacheDB(db_path) as db, db.atomic(session):
+        with SongCacheDB(db_path) as db, db.read_atomic(session):
             if req.operation_id and Journal(db, session).get(req.operation_id).status != "preview":
                 raise HTTPException(409, "预览已处理，请重新加载。")
             if not ctx.inputs_current(db):
@@ -61,7 +62,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
         if req.mode == SortMode.SMART_SHUFFLE and req.shuffle_seed is None:
             req.shuffle_seed = randbelow(2**31)
         try:
-            res = get_or_compute_sort(
+            res = await asyncio.to_thread(
+                get_or_compute_sort,
                 ctx,
                 mode=req.mode,
                 new_top_count=req.new_top_count,
@@ -72,8 +74,14 @@ def build_sort_router(state: StudioState) -> APIRouter:
             )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return confirmable_preview(
-            state, session, ctx, res, load_source="memory", params=req.model_dump(mode="json")
+        return await asyncio.to_thread(
+            confirmable_preview,
+            state,
+            session,
+            ctx,
+            res,
+            load_source="memory",
+            params=req.model_dump(mode="json"),
         )
 
     @router.post("/api/playlists/{dirid}/evaluate_custom")
@@ -87,7 +95,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
         check_source(req, session, ctx)
 
         try:
-            res = evaluate_custom_order_result(
+            res = await asyncio.to_thread(
+                evaluate_custom_order_result,
                 ctx,
                 req.ordered_indices,
                 base_mode=req.base_mode,
@@ -99,8 +108,14 @@ def build_sort_router(state: StudioState) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
-        payload = confirmable_preview(
-            state, session, ctx, res, load_source="memory", params=req.model_dump(mode="json")
+        payload = await asyncio.to_thread(
+            confirmable_preview,
+            state,
+            session,
+            ctx,
+            res,
+            load_source="memory",
+            params=req.model_dump(mode="json"),
         )
         payload["is_custom_order"] = True
         payload["mode_label"] = f"{MODE_LABELS.get(req.base_mode, req.base_mode.value)}（已手动微调）"
@@ -126,7 +141,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
                 raise HTTPException(status_code=400, detail="提交的曲目顺序不是合法全排列。")
         else:
             try:
-                res = get_or_compute_sort(
+                res = await asyncio.to_thread(
+                    get_or_compute_sort,
                     ctx,
                     mode=req.mode,
                     new_top_count=req.new_top_count,
@@ -144,7 +160,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
         if req.is_custom_order and "已手动微调" not in mode_label:
             mode_label = f"{mode_label}（已手动微调）"
 
-        return build_sort_proof_report(
+        return await asyncio.to_thread(
+            build_sort_proof_report,
             dirid=ctx.dirid,
             title=ctx.title,
             mode_value=req.mode.value,
@@ -167,7 +184,8 @@ def build_sort_router(state: StudioState) -> APIRouter:
             raise HTTPException(status_code=404, detail="请先加载目标歌单。")
 
         check_source(req, session, ctx)
-        comparisons = compare_playlist_modes(
+        comparisons = await asyncio.to_thread(
+            compare_playlist_modes,
             ctx,
             shuffle_seed=req.shuffle_seed,
             locked_positions=req.locked_positions,

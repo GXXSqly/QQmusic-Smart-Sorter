@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from collections import Counter, defaultdict, deque
+import threading
+from collections import Counter, OrderedDict, defaultdict, deque
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Literal
@@ -118,7 +119,10 @@ class LoadedPlaylistContext:
     operation_id: str = ""
     native_versions: dict[int, str] | None = None
     analysis_id: str = field(default_factory=lambda: uuid4().hex)
-    sort_cache: dict[tuple[Any, ...], SortResult] = field(default_factory=dict)
+    sort_cache: OrderedDict[tuple[Any, ...], SortResult] = field(default_factory=OrderedDict)
+    _sort_lock: threading.Lock = field(default_factory=threading.Lock, repr=False, compare=False)
+    baseline_added_set: set[int] | None = field(default=None, repr=False)
+    version_cache: list[tuple[str, str]] | None = field(default=None, repr=False)
 
     def inputs_current(self, db) -> bool:
         return (self.native_versions is None or
@@ -330,9 +334,11 @@ def get_or_compute_sort(
             shuffle_seed,
             effective_loop,
         )
-        cached = ctx.sort_cache.get(cache_key)
-        if cached is not None:
-            return cached
+        with ctx._sort_lock:
+            cached = ctx.sort_cache.get(cache_key)
+            if cached is not None:
+                ctx.sort_cache.move_to_end(cache_key)
+                return cached
 
     res = sort_playlist(
         ctx.natives,
@@ -349,9 +355,11 @@ def get_or_compute_sort(
         loop_closure=effective_loop,
     )
     if cache_key is not None:
-        if len(ctx.sort_cache) > 64:
-            ctx.sort_cache.clear()
-        ctx.sort_cache[cache_key] = res
+        with ctx._sort_lock:
+            ctx.sort_cache[cache_key] = res
+            ctx.sort_cache.move_to_end(cache_key)
+            while len(ctx.sort_cache) > 64:
+                ctx.sort_cache.popitem(last=False)
     return res
 
 

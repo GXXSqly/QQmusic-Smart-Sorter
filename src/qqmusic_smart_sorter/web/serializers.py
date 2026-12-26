@@ -83,16 +83,20 @@ def serialize_preview(
     locked_set = set(result.locked_positions.keys())
 
     # Preserve baseline new-song markers even when previewing non-incremental modes
-    baseline_added_set: set[int] = set()
-    if ctx.anchor_song_ids is not None or ctx.anchor_song_pairs is not None:
+    if ctx.baseline_added_set is not None:
+        baseline_added_set = ctx.baseline_added_set
+    elif ctx.anchor_song_ids is not None or ctx.anchor_song_pairs is not None:
         _added_cnt, _removed_cnt, added_indices, _ambig, _drifted = compute_track_baseline_diff(
             [(t.song_id, t.song_type) for t in ctx.tracks],
             ctx.anchor_song_ids,
             ctx.anchor_song_pairs,
         )
         baseline_added_set = set(added_indices)
+        ctx.baseline_added_set = baseline_added_set
     else:
         baseline_added_set = set(inserted_set)
+
+    ver_cache = ctx.version_cache if (ctx.version_cache and len(ctx.version_cache) == len(ctx.tracks)) else None
 
     for new_pos, orig_idx in enumerate(result.ordered_indices):
         track = ctx.tracks[orig_idx]
@@ -100,14 +104,17 @@ def serialize_preview(
         prof = ctx.profiles[orig_idx]
         seam_next = result.seams_after[new_pos] if new_pos < len(result.seams_after) else None
         singers_list = list(track.singers) or list(native.singers) or ["未知歌手"]
-        ver_code, ver_label = detect_song_version(
-            track.title,
-            subtitle=track.subtitle or native.subtitle,
-            album=track.album or native.album,
-            singers=singers_list,
-            is_original=track.ov if track.ov is not None else native.is_original,
-            ai_detected_version=prof.detected_version,
-        )
+        if ver_cache is not None:
+            ver_code, ver_label = ver_cache[orig_idx]
+        else:
+            ver_code, ver_label = detect_song_version(
+                track.title,
+                subtitle=track.subtitle or native.subtitle,
+                album=track.album or native.album,
+                singers=singers_list,
+                is_original=track.ov if track.ov is not None else native.is_original,
+                ai_detected_version=prof.detected_version,
+            )
         cover = track.cover_url or native.cover_url
         ordered_tracks.append(
             {

@@ -6,6 +6,7 @@ import asyncio
 import hmac
 import logging
 import time
+from collections import OrderedDict
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -36,6 +37,29 @@ from .lifecycle import StudioLifecycleManager
 
 logger = logging.getLogger(__name__)
 _T = TypeVar("_T")
+_K = TypeVar("_K")
+_V = TypeVar("_V")
+
+
+class _BoundedLRUDict(OrderedDict[_K, _V]):
+    """Drop-in dict with bounded LRU eviction so long-lived sessions never grow unbounded."""
+
+    def __init__(self, maxsize: int) -> None:
+        super().__init__()
+        self.maxsize = max(1, int(maxsize))
+
+    def __setitem__(self, key: _K, value: _V) -> None:
+        if key in self:
+            self.move_to_end(key)
+        super().__setitem__(key, value)
+        while len(self) > self.maxsize:
+            self.popitem(last=False)
+
+    def get(self, key: _K, default: Any = None) -> Any:
+        if key in self:
+            self.move_to_end(key)
+            return self[key]
+        return default
 
 _AUTH_RECOVERABLE_ERRORS = (
     CredentialExpiredError,
@@ -95,7 +119,7 @@ class StudioState:
         self.settings = settings
         self.demo_mode: bool = bool(demo_mode)
         self._demo_cleanup: Callable[[], None] | None = demo_cleanup
-        self.demo_qr_sessions: dict[str, dict[str, Any]] = {}
+        self.demo_qr_sessions: dict[str, dict[str, Any]] = _BoundedLRUDict(16)
         self.env_path: Path = env_path if env_path is not None else get_env_file_path()
         self.settings.ensure_local_dirs()
         self.db_path: Path = self.settings.data_dir / "songs_profile.db"
@@ -107,8 +131,8 @@ class StudioState:
         effective_lyric = sync_lyric_privacy(self.db_path, self.settings.include_lyric)
         if effective_lyric != self.settings.include_lyric:
             self.settings = self.settings.model_copy(update={"include_lyric": effective_lyric})
-        self.loaded: dict[int, LoadedPlaylistContext] = {}
-        self.progress: dict[int, LoadProgressState] = {}
+        self.loaded: dict[int, LoadedPlaylistContext] = _BoundedLRUDict(8)
+        self.progress: dict[int, LoadProgressState] = _BoundedLRUDict(16)
         self.version_backfill_progress = VersionBackfillProgressState()
         self.version_backfill_lock = asyncio.Lock()
         self.io_lock = asyncio.Lock()
@@ -270,7 +294,7 @@ class StudioState:
                 "login_type_label": "体验沙盒",
                 "keyring_backend": "隔离演示沙盒（零真实凭证）",
             }
-        cred, backend = self.load_keyring_credential(force_reload=True)
+        cred, backend = self.load_keyring_credential(force_reload=force_reload)
         auth_info: dict[str, Any] = {
             "logged_in": False,
             "keyring_backend": backend,
@@ -303,19 +327,32 @@ class StudioState:
     def sync_account(self) -> tuple[Credential | None, tuple[int, int]]:
         """Read the keyring AND activate its account inside one short account mutex.
 
-        Login, logout and refresh (web or CLI) take the same SQLite `BEGIN IMMEDIATE` lock,
-        so a credential read here can never be activated after another entry switched away.
+        Fast-paths unchanged sessions with a MVCC read snapshot (`read_atomic`), upgrading
+        to `BEGIN IMMEDIATE` (`atomic`) only when account activation/switching is needed.
         """
-        with SongCacheDB(self.db_path) as db, db.atomic():
-            previous = self._keyring_cred
-            cred, _ = self.load_keyring_credential(force_reload=True)
-            if not account_service.same_login(previous, cred):
-                self._client_stale = True
-            if cred and cred.musicid > 0 and not self.demo_mode:
-                self._adopt_session(db.session(), db.activate(cred.musicid))
-                assert self.account_session is not None
-                return cred, self.account_session
-            return None, db.session()
+        with SongCacheDB(self.db_path) as db:
+            with db.read_atomic():
+                previous = self._keyring_cred
+                cred, _ = self.load_keyring_credential(force_reload=True)
+                if not account_service.same_login(previous, cred):
+                    self._client_stale = True
+                current_session = db.session()
+                if not cred or cred.musicid <= 0 or self.demo_mode:
+                    return None, current_session
+                if current_session[0] == cred.musicid:
+                    self._adopt_session(current_session, current_session)
+                    assert self.account_session is not None
+                    return cred, self.account_session
+            with db.atomic():
+                previous = self._keyring_cred
+                cred, _ = self.load_keyring_credential(force_reload=True)
+                if not account_service.same_login(previous, cred):
+                    self._client_stale = True
+                if cred and cred.musicid > 0 and not self.demo_mode:
+                    self._adopt_session(db.session(), db.activate(cred.musicid))
+                    assert self.account_session is not None
+                    return cred, self.account_session
+                return None, db.session()
 
     def begin_session(self, *, require_login: bool = False) -> tuple[int, int]:
         if self.demo_mode:

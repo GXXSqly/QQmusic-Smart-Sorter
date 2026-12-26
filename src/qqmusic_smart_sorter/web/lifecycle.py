@@ -120,11 +120,24 @@ class StudioLifecycleManager:
         return self.snapshot()
 
     def record_heartbeat(self, client_id: str, *, wake: bool = False) -> dict[str, Any]:
-        """Register or refresh an HTTP fallback heartbeat client."""
+        """Register or refresh an HTTP fallback heartbeat client (prunes expired entries)."""
         now_mono = self._mono()
         self._ever_connected = True
         self._clients[client_id] = now_mono
         self._last_non_empty_at = now_mono
+        if len(self._clients) > 1:
+            stale = [
+                cid
+                for cid, last_seen in self._clients.items()
+                if (now_mono - last_seen) > self.client_ttl_seconds
+            ]
+            for cid in stale:
+                self._clients.pop(cid, None)
+            if len(self._clients) > 64:
+                for cid, _ in sorted(self._clients.items(), key=lambda kv: kv[1])[
+                    : len(self._clients) - 64
+                ]:
+                    self._clients.pop(cid, None)
         if wake:
             self._activate_wake_shield(now_mono, reason="client_wake")
         return self.snapshot()
